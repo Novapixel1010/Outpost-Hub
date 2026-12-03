@@ -115,14 +115,15 @@ What can go wrong:
 
 **Who can edit:** there's no login. Anyone who can open the dashboard can
 change its layout. The server refuses edit requests that come from other
-websites, but if your network has guests, protect `PUT /api/layout` with
+websites, but if your network has guests, protect the two editing
+requests, `PUT /api/layout` and `POST /api/icons` (icon uploads), with
 authentication in Caddy, for example:
 
 ```caddyfile
 home.example.lan {
 	@edit {
-		method PUT
-		path /api/layout
+		method PUT POST
+		path /api/layout /api/icons
 	}
 	basic_auth @edit {
 		admin <hash from `caddy hash-password`>
