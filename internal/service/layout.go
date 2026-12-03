@@ -1,0 +1,262 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/novapixel1010/outpost-hub/internal/caddy"
+	"github.com/novapixel1010/outpost-hub/internal/config"
+)
+
+// Editor is the data Edit mode starts from: every card that could be
+// shown, including hidden ones, plus the config version it was built from.
+type Editor struct {
+	Version      string  `json:"version"`
+	DefaultGroup string  `json:"default_group"`
+	Groups       []Group `json:"groups"`
+	// Hidden lists cards not on the dashboard: hosts with hidden = true,
+	// and hosts without an entry when show_unconfigured is off.
+	Hidden  []Item `json:"hidden"`
+	Warning string `json:"warning,omitempty"`
+}
+
+// BuildEditor returns the editor view for cfg and the discovered hosts.
+func BuildEditor(cfg config.Config, version string, hosts []caddy.Host, discoveryErr error) Editor {
+	visible := Build(cfg, hosts, discoveryErr)
+
+	// The hidden cards are what Build drops; build them as if shown.
+	shown := map[string]bool{}
+	for _, g := range visible.Groups {
+		for _, it := range g.Services {
+			shown[it.Host] = true
+		}
+	}
+	all := cfg.Clone()
+	all.Defaults.ShowUnconfigured = true
+	for host, ov := range all.Services {
+		ov.Hidden = false
+		all.Services[host] = ov
+	}
+	var hidden []Item
+	for _, g := range Build(all, hosts, nil).Groups {
+		for _, it := range g.Services {
+			if !shown[it.Host] {
+				it.Hidden = true
+				hidden = append(hidden, it)
+			}
+		}
+	}
+
+	ed := Editor{
+		Version:      version,
+		DefaultGroup: defaultGroupName(cfg),
+		Groups:       visible.Groups,
+		Hidden:       hidden,
+		Warning:      visible.Warning,
+	}
+	if ed.Groups == nil {
+		ed.Groups = []Group{}
+	}
+	if ed.Hidden == nil {
+		ed.Hidden = []Item{}
+	}
+	return ed
+}
+
+// Layout is a save request from Edit mode.
+type Layout struct {
+	// Version is Editor.Version from when editing started.
+	Version string `json:"version"`
+	// Renames maps old group names to new ones. They are applied to the
+	// whole config first, so services not on screen move with the group.
+	Renames []Rename `json:"renames"`
+	// Groups is the final order of groups and of the cards in each.
+	Groups []LayoutGroup `json:"groups"`
+	// Hidden lists hosts to hide.
+	Hidden []string `json:"hidden"`
+}
+
+// Rename is one group rename.
+type Rename struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// LayoutGroup is a group and its cards, in display order.
+type LayoutGroup struct {
+	Name     string   `json:"name"`
+	Services []string `json:"services"`
+}
+
+// ErrInvalidLayout wraps problems with the request itself.
+var ErrInvalidLayout = errors.New("invalid layout")
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrInvalidLayout, fmt.Sprintf(format, args...))
+}
+
+// OrderStep is the gap between saved order values, leaving room for
+// hand-inserted cards (10, 20, 30...).
+const OrderStep = 10
+
+// ApplyLayout writes l into cfg. known reports whether a host may be
+// placed: it must be discovered or already have a config entry.
+func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool) error {
+	// Validate everything before changing anything.
+	renames := map[string]string{}
+	for _, r := range l.Renames {
+		from, err := config.CleanGroupName(r.From)
+		if err != nil {
+			return invalid("rename: %v", err)
+		}
+		to, err := config.CleanGroupName(r.To)
+		if err != nil {
+			return invalid("rename %q: %v", from, err)
+		}
+		if prev, dup := renames[from]; dup && prev != to {
+			return invalid("group %q renamed twice", from)
+		}
+		renames[from] = to
+	}
+
+	names := make([]string, len(l.Groups))
+	seenGroup := map[string]bool{}
+	seenHost := map[string]bool{}
+	checkHost := func(raw string) (string, error) {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		switch {
+		case h == "":
+			return "", invalid("empty service host")
+		case seenHost[h]:
+			return "", invalid("service %q listed more than once", h)
+		case !known(h):
+			return "", invalid("unknown service %q", h)
+		}
+		seenHost[h] = true
+		return h, nil
+	}
+	hosts := make([][]string, len(l.Groups))
+	for i, g := range l.Groups {
+		name, err := config.CleanGroupName(g.Name)
+		if err != nil {
+			return invalid("%v", err)
+		}
+		if seenGroup[name] {
+			return invalid("group %q appears twice", name)
+		}
+		seenGroup[name] = true
+		names[i] = name
+		for _, raw := range g.Services {
+			h, err := checkHost(raw)
+			if err != nil {
+				return err
+			}
+			hosts[i] = append(hosts[i], h)
+		}
+	}
+	var hide []string
+	for _, raw := range l.Hidden {
+		h, err := checkHost(raw)
+		if err != nil {
+			return err
+		}
+		hide = append(hide, h)
+	}
+
+	if err := cfg.RenameGroups(renames); err != nil {
+		return invalid("%v", err)
+	}
+
+	for i, name := range names {
+		for j, h := range hosts[i] {
+			s := cfg.Services[h]
+			s.Group = name
+			s.Order = (j + 1) * OrderStep
+			s.Hidden = false
+			cfg.Services[h] = s
+		}
+	}
+	for _, h := range hide {
+		s, ok := cfg.Services[h]
+		if !ok && !cfg.Defaults.ShowUnconfigured {
+			// Already off the dashboard; don't add an entry just to say so.
+			continue
+		}
+		s.Hidden = true
+		cfg.Services[h] = s
+	}
+
+	// Saved groups come first in the order shown. Groups that end up with
+	// no cards are dropped; other names already in group_order are kept.
+	used := map[string]bool{}
+	for _, s := range cfg.Services {
+		used[effectiveGroup(s, cfg)] = true
+	}
+	var order []string
+	listed := map[string]bool{}
+	add := func(g string) {
+		if !listed[g] {
+			listed[g] = true
+			order = append(order, g)
+		}
+	}
+	for i, name := range names {
+		if len(hosts[i]) > 0 {
+			add(name)
+		}
+	}
+	for _, g := range cfg.Defaults.GroupOrder {
+		if !seenGroup[g] || used[g] {
+			add(g)
+		}
+	}
+	cfg.Defaults.GroupOrder = order
+	return nil
+}
+
+func effectiveGroup(s config.Service, cfg *config.Config) string {
+	if g := strings.TrimSpace(s.Group); g != "" {
+		return g
+	}
+	return defaultGroupName(*cfg)
+}
+
+func defaultGroupName(cfg config.Config) string {
+	if g := strings.TrimSpace(cfg.Defaults.DefaultGroup); g != "" {
+		return g
+	}
+	return "Services"
+}
+
+// Editor returns the editor view.
+func (a *Aggregator) Editor(ctx context.Context) Editor {
+	cfg, version := a.Store.Snapshot()
+	hosts, err := a.hosts(ctx)
+	return BuildEditor(cfg, version, hosts, err)
+}
+
+// SaveLayout validates l and persists it to config.toml. It returns
+// config.ErrConflict if the file changed since l.Version, and wraps
+// ErrInvalidLayout for bad requests.
+func (a *Aggregator) SaveLayout(ctx context.Context, l Layout) error {
+	discovered := map[string]bool{}
+	hosts, _ := a.hosts(ctx) // on error, the last known hosts are still returned
+	for _, h := range hosts {
+		discovered[h.Name] = true
+	}
+	return a.Store.Update(l.Version, func(cfg *config.Config) error {
+		return ApplyLayout(cfg, l, func(h string) bool {
+			_, configured := cfg.Services[h]
+			return discovered[h] || configured
+		})
+	})
+}
+
+func (a *Aggregator) hosts(ctx context.Context) ([]caddy.Host, error) {
+	if a.Discoverer == nil {
+		return nil, nil
+	}
+	return a.Discoverer.Hosts(ctx)
+}

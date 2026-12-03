@@ -27,7 +27,9 @@ type Item struct {
 	Description string `json:"description,omitempty"`
 	// Discovered is false for config-only links Caddy doesn't report.
 	Discovered bool `json:"discovered"`
-	order      int
+	// Hidden is set only in the editor view (see BuildEditor).
+	Hidden bool `json:"hidden,omitempty"`
+	order  int
 }
 
 // Group is a titled set of cards.
@@ -48,10 +50,7 @@ type Dashboard struct {
 
 // Build combines discovery results with cfg.
 func Build(cfg config.Config, hosts []caddy.Host, discoveryErr error) Dashboard {
-	defaultGroup := strings.TrimSpace(cfg.Defaults.DefaultGroup)
-	if defaultGroup == "" {
-		defaultGroup = "Services"
-	}
+	defaultGroup := defaultGroupName(cfg)
 
 	items := map[string]Item{}
 	for _, h := range hosts {
@@ -161,10 +160,6 @@ type Aggregator struct {
 // Dashboard returns the current dashboard.
 func (a *Aggregator) Dashboard(ctx context.Context) Dashboard {
 	cfg := a.Store.Get()
-	var hosts []caddy.Host
-	var err error
-	if a.Discoverer != nil {
-		hosts, err = a.Discoverer.Hosts(ctx)
-	}
+	hosts, err := a.hosts(ctx)
 	return Build(cfg, hosts, err)
 }

@@ -1,0 +1,513 @@
+// Edit mode: rename and reorder groups, move cards, hide and restore them.
+// The dashboard itself never depends on this script.
+(function () {
+  "use strict";
+
+  var startBtn, actions, saveBtn, cancelBtn, bar, errBox, editor, dashboard, search;
+  var state = null; // working copy while editing; null when not editing
+  var dirty = false;
+  var saving = false;
+  var dragHost = null;
+  var nextGroupId = 1;
+
+  document.addEventListener("DOMContentLoaded", function () {
+    startBtn = document.getElementById("edit-start");
+    actions = document.getElementById("edit-actions");
+    saveBtn = document.getElementById("edit-save");
+    cancelBtn = document.getElementById("edit-cancel");
+    bar = document.getElementById("edit-bar");
+    errBox = document.getElementById("edit-error");
+    editor = document.getElementById("editor");
+    dashboard = document.getElementById("dashboard");
+    search = document.getElementById("filter");
+    if (!startBtn || !editor) return;
+
+    startBtn.hidden = false;
+    startBtn.addEventListener("click", start);
+    cancelBtn.addEventListener("click", cancel);
+    saveBtn.addEventListener("click", save);
+    window.addEventListener("beforeunload", function (e) {
+      if (state && dirty && !saving) { e.preventDefault(); e.returnValue = ""; }
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && state && !e.defaultPrevented &&
+          !(e.target && e.target.matches && e.target.matches("input, select"))) cancel();
+    });
+  });
+
+  // ---- entering and leaving edit mode ----
+
+  function start() {
+    startBtn.disabled = true;
+    fetch("/api/layout", { headers: { Accept: "application/json" }, cache: "no-store" })
+      .then(function (r) {
+        if (!r.ok) throw new Error("Couldn’t load the layout (" + r.status + ").");
+        return r.json();
+      })
+      .then(function (data) {
+        state = fromServer(data);
+        dirty = false;
+        setMode(true);
+        render();
+        var first = editor.querySelector(".group-name");
+        if (first) first.focus();
+      })
+      .catch(function (err) {
+        window.alert(err.message + " Try again in a moment.");
+      })
+      .then(function () { startBtn.disabled = false; });
+  }
+
+  function cancel() {
+    if (!state || saving) return;
+    if (dirty && !window.confirm("Discard your unsaved layout changes?")) return;
+    state = null;
+    dirty = false;
+    setMode(false);
+    startBtn.focus();
+  }
+
+  function setMode(on, keepError) {
+    document.body.classList.toggle("editing", on);
+    startBtn.hidden = on;
+    actions.hidden = !on;
+    bar.hidden = !on && !keepError;
+    editor.hidden = !on;
+    dashboard.hidden = on;
+    if (search) search.disabled = on || !document.querySelector(".card");
+    if (!keepError) showError("");
+    if (!on) editor.innerHTML = "";
+  }
+
+  function showError(msg, withReload) {
+    errBox.textContent = "";
+    errBox.hidden = !msg;
+    if (!msg) return;
+    errBox.appendChild(document.createTextNode(msg + " "));
+    if (withReload) {
+      var b = el("button", { type: "button", class: "btn btn-small" }, "Reload");
+      b.addEventListener("click", function () { dirty = false; location.reload(); });
+      errBox.appendChild(b);
+    }
+    bar.hidden = false;
+  }
+
+  // ---- state ----
+
+  function fromServer(d) {
+    return {
+      version: d.version,
+      defaultGroup: d.default_group,
+      showHidden: false,
+      groups: (d.groups || []).map(function (g) {
+        return { id: nextGroupId++, orig: g.name, name: g.name, items: g.services.map(item) };
+      }),
+      hidden: (d.hidden || []).map(item)
+    };
+  }
+
+  function item(s) {
+    return { host: s.host, name: s.name, icon: s.icon || "", description: s.description || "", group: s.group };
+  }
+
+  function findItem(host) {
+    for (var i = 0; i < state.groups.length; i++) {
+      var items = state.groups[i].items;
+      for (var j = 0; j < items.length; j++) {
+        if (items[j].host === host) return { list: items, index: j, group: state.groups[i] };
+      }
+    }
+    for (var k = 0; k < state.hidden.length; k++) {
+      if (state.hidden[k].host === host) return { list: state.hidden, index: k, group: null };
+    }
+    return null;
+  }
+
+  function groupById(id) {
+    for (var i = 0; i < state.groups.length; i++) if (state.groups[i].id === id) return state.groups[i];
+    return null;
+  }
+
+  function changed(focusKey) {
+    dirty = true;
+    showError("");
+    render(focusKey);
+  }
+
+  // Moves a card to group g (null = hidden) at index (default: end).
+  function moveTo(host, g, index) {
+    var at = findItem(host);
+    if (!at) return;
+    var it = at.list.splice(at.index, 1)[0];
+    var list = g ? g.items : state.hidden;
+    if (g) it.group = g.name;
+    if (index == null || index > list.length) index = list.length;
+    list.splice(index, 0, it);
+  }
+
+  function shift(host, delta) {
+    var at = findItem(host);
+    var to = at.index + delta;
+    if (to < 0 || to >= at.list.length) return;
+    var it = at.list.splice(at.index, 1)[0];
+    at.list.splice(to, 0, it);
+    changed(focusKeyFor(delta < 0 ? "up" : "down", host, to, at.list.length));
+  }
+
+  // After a move, keep focus on the same control, or its twin at the edge.
+  function focusKeyFor(dir, host, index, len) {
+    if (dir === "up" && index === 0) return "down:" + host;
+    if (dir === "down" && index === len - 1) return "up:" + host;
+    return dir + ":" + host;
+  }
+
+  function shiftGroup(g, delta) {
+    var i = state.groups.indexOf(g);
+    var to = i + delta;
+    if (to < 0 || to >= state.groups.length) return;
+    state.groups.splice(i, 1);
+    state.groups.splice(to, 0, g);
+    var dir = delta < 0 ? "gup" : "gdown";
+    if (to === 0) dir = "gdown";
+    if (to === state.groups.length - 1) dir = "gup";
+    changed(dir + ":" + g.id);
+  }
+
+  function addGroup() {
+    var base = "New group", name = base, n = 2;
+    while (state.groups.some(function (g) { return g.name.trim() === name; })) name = base + " " + n++;
+    var g = { id: nextGroupId++, orig: null, name: name, items: [] };
+    state.groups.push(g);
+    changed("gname:" + g.id);
+    var input = editor.querySelector('[data-focus="gname:' + g.id + '"]');
+    if (input) input.select();
+  }
+
+  // Group a restored card goes to by default: its old group, else the
+  // default group, else the first one.
+  function restoreTarget(it) {
+    var names = [it.group, state.defaultGroup];
+    for (var n = 0; n < names.length; n++) {
+      for (var i = 0; i < state.groups.length; i++) {
+        var g = state.groups[i];
+        if (g.name.trim() === names[n] || g.orig === names[n]) return g;
+      }
+    }
+    return state.groups[0] || null;
+  }
+
+  function restore(host, g) {
+    if (!g) {
+      var at = findItem(host);
+      g = { id: nextGroupId++, orig: null, name: at.list[at.index].group || state.defaultGroup || "Services", items: [] };
+      state.groups.push(g);
+    }
+    moveTo(host, g);
+    changed("hide:" + host);
+  }
+
+  // ---- saving ----
+
+  function save() {
+    if (!state || saving) return;
+    showError("");
+    var seen = {};
+    for (var i = 0; i < state.groups.length; i++) {
+      var g = state.groups[i];
+      var name = g.name.trim();
+      var problem = !name ? "Group names can’t be blank."
+        : name.length > 64 ? "“" + name.slice(0, 20) + "…” is too long (64 characters max)."
+        : seen[name] ? "There are two groups called “" + name + "”. Rename one of them."
+        : "";
+      if (problem) {
+        showError(problem);
+        var input = editor.querySelector('[data-focus="gname:' + g.id + '"]');
+        if (input) input.focus();
+        return;
+      }
+      seen[name] = true;
+    }
+
+    var body = {
+      version: state.version,
+      renames: state.groups
+        .filter(function (g) { return g.orig !== null && g.orig !== g.name.trim(); })
+        .map(function (g) { return { from: g.orig, to: g.name.trim() }; }),
+      groups: state.groups.map(function (g) {
+        return { name: g.name.trim(), services: g.items.map(function (it) { return it.host; }) };
+      }),
+      hidden: state.hidden.map(function (it) { return it.host; })
+    };
+
+    saving = true;
+    saveBtn.disabled = cancelBtn.disabled = true;
+    saveBtn.textContent = "Saving…";
+    fetch("/api/layout", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body)
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (data) {
+          if (r.ok) {
+            dirty = false;
+            location.reload();
+            return;
+          }
+          showError(data.error || "Saving failed (" + r.status + ").", r.status === 409);
+        });
+      })
+      .catch(function () {
+        showError("Couldn’t reach Outpost Hub, so nothing was saved. Check the connection and try again.");
+      })
+      .then(function () {
+        saving = false;
+        saveBtn.disabled = cancelBtn.disabled = false;
+        saveBtn.textContent = "Save changes";
+      });
+  }
+
+  // ---- rendering ----
+
+  function render(focusKey) {
+    var frag = document.createDocumentFragment();
+    var groupOptions = state.groups.map(function (g) { return { id: g.id, name: g.name.trim() || "(unnamed)" }; });
+
+    state.groups.forEach(function (g, gi) {
+      var nameInput = el("input", {
+        type: "text", class: "group-name", value: g.name, maxlength: "64",
+        "aria-label": "Group name", "data-focus": "gname:" + g.id, spellcheck: "false"
+      });
+      nameInput.addEventListener("input", function () {
+        g.name = nameInput.value;
+        dirty = true;
+        // Keep the "move to" menus in step without re-rendering mid-typing.
+        editor.querySelectorAll('option[value="' + g.id + '"]').forEach(function (o) {
+          o.textContent = g.name.trim() || "(unnamed)";
+        });
+      });
+      nameInput.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); nameInput.blur(); }
+        if (e.key === "Escape" && g.orig !== null) {
+          e.preventDefault();
+          nameInput.value = g.name = g.orig;
+          nameInput.dispatchEvent(new Event("input"));
+        }
+      });
+
+      var head = el("div", { class: "group-head" }, [
+        nameInput,
+        el("span", { class: "group-count" }, g.items.length + (g.items.length === 1 ? " card" : " cards")),
+        iconButton("↑", "Move group “" + g.name + "” up", "gup:" + g.id, gi === 0, function () { shiftGroup(g, -1); }),
+        iconButton("↓", "Move group “" + g.name + "” down", "gdown:" + g.id, gi === state.groups.length - 1, function () { shiftGroup(g, 1); })
+      ]);
+
+      var grid = el("ul", { class: "grid edit-grid", "aria-label": "Cards in " + (g.name || "group") });
+      g.items.forEach(function (it, i) {
+        grid.appendChild(cardEditor(it, g, i, groupOptions));
+      });
+      if (!g.items.length) {
+        grid.appendChild(el("li", { class: "drop-empty" },
+          g.orig === null ? "Drag cards here, or pick this group in a card’s menu."
+            : "Empty. This group disappears when you save."));
+      }
+      dropZone(grid, g);
+
+      frag.appendChild(el("section", { class: "group edit-group" }, [head, grid]));
+    });
+
+    var addBtn = el("button", { type: "button", class: "btn add-group", "data-focus": "addgroup" }, "+ Add group");
+    addBtn.addEventListener("click", addGroup);
+    frag.appendChild(addBtn);
+
+    // Hidden cards.
+    var n = state.hidden.length;
+    var toggle = el("button", {
+      type: "button", class: "btn hidden-toggle", "aria-expanded": String(state.showHidden),
+      "data-focus": "togglehidden"
+    }, (state.showHidden ? "Hide hidden cards" : "Show hidden") + " (" + n + ")");
+    toggle.addEventListener("click", function () {
+      state.showHidden = !state.showHidden;
+      render("togglehidden");
+    });
+    var hiddenSection = el("section", { class: "group hidden-group" }, [toggle]);
+    if (state.showHidden) {
+      var hgrid = el("ul", { class: "grid edit-grid", "aria-label": "Hidden cards" });
+      state.hidden.forEach(function (it) { hgrid.appendChild(hiddenCard(it, groupOptions)); });
+      if (!n) hgrid.appendChild(el("li", { class: "drop-empty" }, "Nothing is hidden. Drag a card here to hide it."));
+      dropZone(hgrid, null);
+      hiddenSection.appendChild(hgrid);
+    }
+    frag.appendChild(hiddenSection);
+
+    editor.textContent = "";
+    editor.appendChild(frag);
+    attachIconFallbacks(editor);
+
+    if (focusKey) {
+      var f = editor.querySelector('[data-focus="' + focusKey + '"]');
+      if (f) f.focus();
+    }
+  }
+
+  function cardEditor(it, g, i, groupOptions) {
+    var select = groupSelect(groupOptions, g.id, "Move “" + it.name + "” to group", "group:" + it.host);
+    select.addEventListener("change", function () {
+      var target = groupById(Number(select.value));
+      if (target && target !== g) {
+        moveTo(it.host, target);
+        changed("group:" + it.host);
+      }
+    });
+    var hide = el("button", { type: "button", class: "btn btn-small", "data-focus": "hide:" + it.host,
+      "aria-label": "Hide “" + it.name + "”" }, "Hide");
+    hide.addEventListener("click", function () {
+      moveTo(it.host, null);
+      // Focus the next card's Hide button so hiding several is quick.
+      var next = g.items[i] || g.items[i - 1];
+      changed(next ? "hide:" + next.host : "togglehidden");
+    });
+
+    var li = el("li", { class: "card edit-card", draggable: "true", "data-host": it.host }, [
+      cardBody(it),
+      el("div", { class: "card-controls" }, [
+        iconButton("↑", "Move “" + it.name + "” up", "up:" + it.host, i === 0, function () { shift(it.host, -1); }),
+        iconButton("↓", "Move “" + it.name + "” down", "down:" + it.host, i === g.items.length - 1, function () { shift(it.host, 1); }),
+        select,
+        hide
+      ])
+    ]);
+    draggable(li, it.host);
+    return li;
+  }
+
+  function hiddenCard(it, groupOptions) {
+    var target = restoreTarget(it);
+    var select = groupSelect(groupOptions, target ? target.id : null, "Group to restore “" + it.name + "” to", "group:" + it.host);
+    var btn = el("button", { type: "button", class: "btn btn-small btn-primary", "data-focus": "hide:" + it.host,
+      "aria-label": "Show “" + it.name + "” again" }, "Unhide");
+    btn.addEventListener("click", function () {
+      restore(it.host, groupById(Number(select.value)));
+    });
+    var li = el("li", { class: "card edit-card is-hidden", draggable: "true", "data-host": it.host }, [
+      cardBody(it),
+      el("div", { class: "card-controls" }, state.groups.length ? [select, btn] : [btn])
+    ]);
+    draggable(li, it.host);
+    return li;
+  }
+
+  function cardBody(it) {
+    var icon = el("span", { class: "icon", "data-letter": initial(it.name) });
+    if (it.icon) icon.appendChild(el("img", { src: it.icon, alt: "", width: "40", height: "40" }));
+    var text = el("span", { class: "text" }, [el("span", { class: "name" }, it.name)]);
+    if (it.description) text.appendChild(el("span", { class: "desc" }, it.description));
+    text.appendChild(el("span", { class: "host" }, it.host));
+    return el("div", { class: "card-body" }, [icon, text]);
+  }
+
+  function groupSelect(options, selectedId, label, focus) {
+    var s = el("select", { class: "group-select", "aria-label": label, "data-focus": focus });
+    options.forEach(function (o) {
+      var opt = el("option", { value: String(o.id) }, o.name);
+      if (o.id === selectedId) opt.selected = true;
+      s.appendChild(opt);
+    });
+    return s;
+  }
+
+  function iconButton(text, label, focus, disabled, onClick) {
+    var b = el("button", { type: "button", class: "icon-btn icon-btn-small", "aria-label": label, title: label, "data-focus": focus }, text);
+    b.disabled = disabled;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  // ---- drag and drop (mouse); every move also has a button ----
+
+  function draggable(li, host) {
+    li.addEventListener("dragstart", function (e) {
+      if (e.target.closest && e.target.closest("select, input, button")) return;
+      dragHost = host;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", host);
+      li.classList.add("dragging");
+    });
+    li.addEventListener("dragend", function () {
+      dragHost = null;
+      li.classList.remove("dragging");
+      editor.querySelectorAll(".drop-before, .drop-after, .drop-target").forEach(function (n) {
+        n.classList.remove("drop-before", "drop-after", "drop-target");
+      });
+    });
+  }
+
+  function dropZone(grid, g) {
+    function position(e) {
+      var card = e.target.closest && e.target.closest(".edit-card");
+      if (!card || !grid.contains(card) || card.dataset.host === dragHost) return { card: null };
+      var r = card.getBoundingClientRect();
+      // Grids flow left to right, so compare horizontally when cards share a row.
+      var after = r.width < grid.clientWidth * 0.9
+        ? e.clientX > r.left + r.width / 2
+        : e.clientY > r.top + r.height / 2;
+      return { card: card, after: after };
+    }
+    grid.addEventListener("dragover", function (e) {
+      if (!dragHost) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      grid.classList.add("drop-target");
+      grid.querySelectorAll(".drop-before, .drop-after").forEach(function (n) { n.classList.remove("drop-before", "drop-after"); });
+      var p = position(e);
+      if (p.card) p.card.classList.add(p.after ? "drop-after" : "drop-before");
+    });
+    grid.addEventListener("dragleave", function (e) {
+      if (!grid.contains(e.relatedTarget)) grid.classList.remove("drop-target");
+    });
+    grid.addEventListener("drop", function (e) {
+      if (!dragHost) return;
+      e.preventDefault();
+      var host = dragHost;
+      var p = position(e);
+      var list = g ? g.items : state.hidden;
+      var index = list.length;
+      if (p.card) {
+        index = list.findIndex(function (x) { return x.host === p.card.dataset.host; }) + (p.after ? 1 : 0);
+        var from = findItem(host);
+        // Removing the card first shifts later positions in the same list.
+        if (from.list === list && from.index < index) index--;
+      }
+      moveTo(host, g, index);
+      changed();
+    });
+  }
+
+  // ---- helpers ----
+
+  function el(tag, attrs, children) {
+    var n = document.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) {
+      if (k === "value") n.value = attrs[k];
+      else n.setAttribute(k, attrs[k]);
+    });
+    if (children != null) {
+      (Array.isArray(children) ? children : [children]).forEach(function (c) {
+        n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+      });
+    }
+    return n;
+  }
+
+  function initial(name) {
+    var m = /[\p{L}\p{N}]/u.exec(name || "");
+    return m ? m[0].toUpperCase() : "?";
+  }
+
+  function attachIconFallbacks(root) {
+    root.querySelectorAll(".icon img").forEach(function (img) {
+      if (img.complete && img.naturalWidth === 0 && img.src) img.remove();
+      else img.addEventListener("error", function () { img.remove(); });
+    });
+  }
+})();

@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
@@ -22,9 +25,11 @@ import (
 	"github.com/novapixel1010/outpost-hub/web"
 )
 
-// Dashboarder produces the data to render.
+// Dashboarder produces the data to render and saves layout edits.
 type Dashboarder interface {
 	Dashboard(ctx context.Context) service.Dashboard
+	Editor(ctx context.Context) service.Editor
+	SaveLayout(ctx context.Context, l service.Layout) error
 }
 
 // Server is the HTTP front end.
@@ -52,6 +57,8 @@ func New(dash Dashboarder, store *config.Store, version string, log *slog.Logger
 
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /api/services", s.handleAPI)
+	s.mux.HandleFunc("GET /api/layout", s.handleGetLayout)
+	s.mux.HandleFunc("PUT /api/layout", s.handlePutLayout)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	static := http.StripPrefix("/static/", http.FileServerFS(web.Static))
 	s.mux.Handle("GET /static/", cacheFor(time.Hour, static))
@@ -96,12 +103,78 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	d := s.dash.Dashboard(r.Context())
 	for gi := range d.Groups {
-		for si := range d.Groups[gi].Services {
-			it := &d.Groups[gi].Services[si]
-			it.Icon = string(s.iconURL(it.Icon))
-		}
+		s.resolveIcons(d.Groups[gi].Services)
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) resolveIcons(items []service.Item) {
+	for i := range items {
+		items[i].Icon = string(s.iconURL(items[i].Icon))
+	}
+}
+
+func (s *Server) handleGetLayout(w http.ResponseWriter, r *http.Request) {
+	ed := s.dash.Editor(r.Context())
+	for gi := range ed.Groups {
+		s.resolveIcons(ed.Groups[gi].Services)
+	}
+	s.resolveIcons(ed.Hidden)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, ed)
+}
+
+const maxLayoutBody = 1 << 20
+
+func (s *Server) handlePutLayout(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "expected application/json")
+		return
+	}
+	var l service.Layout
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxLayoutBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&l); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	err := s.dash.SaveLayout(r.Context(), l)
+	switch {
+	case err == nil:
+		s.log.Info("layout saved", "path", s.store.Path(), "groups", len(l.Groups), "hidden", len(l.Hidden), "renames", len(l.Renames))
+		writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "version": s.store.Version()})
+	case errors.Is(err, config.ErrConflict):
+		writeError(w, http.StatusConflict, "config.toml was changed somewhere else after you started editing. Reload the page to get the latest version, then make your changes again.")
+	case errors.Is(err, service.ErrInvalidLayout):
+		writeError(w, http.StatusBadRequest, err.Error())
+	default:
+		s.log.Error("save layout", "err", err)
+		writeError(w, http.StatusInternalServerError, "Couldn't save config.toml: "+err.Error())
+	}
+}
+
+// checkSameOrigin rejects writes started by other websites. There is no
+// login, so this is what stops a page elsewhere from posting to the
+// dashboard through a family member's browser.
+func checkSameOrigin(r *http.Request) error {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		return errors.New("cross-site request refused")
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return errors.New("cross-origin request refused")
+		}
+	}
+	return nil
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
