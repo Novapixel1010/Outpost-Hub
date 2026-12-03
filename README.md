@@ -23,6 +23,15 @@ go build -o outpost-hub ./cmd/server
 
 If `config.toml` doesn't exist yet, a commented default is written.
 
+### Docker
+
+```bash
+docker compose -f docker/compose.yaml up -d --build
+```
+
+See [`docker/README.md`](docker/README.md) for config storage and
+connecting to Caddy's admin API from a container.
+
 | Flag | Env | Default | |
 |---|---|---|---|
 | `--port` | `OUTPOST_PORT` | `8080` | HTTP port |
