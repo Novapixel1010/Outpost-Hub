@@ -1,0 +1,183 @@
+// Command server runs the Outpost Hub dashboard.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/novapixel1010/outpost-hub/internal/caddy"
+	"github.com/novapixel1010/outpost-hub/internal/config"
+	"github.com/novapixel1010/outpost-hub/internal/server"
+	"github.com/novapixel1010/outpost-hub/internal/service"
+)
+
+// version is set at build time: -ldflags "-X main.version=v0.1.0".
+var version = "dev"
+
+type options struct {
+	addr     string
+	port     int
+	config   string
+	caddyAPI string
+	debug    bool
+	showVer  bool
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "outpost-hub:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	opts, err := parseFlags(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if opts.showVer {
+		fmt.Println(version)
+		return nil
+	}
+
+	level := slog.LevelInfo
+	if opts.debug {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+
+	store, err := config.Open(opts.config)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	cfg := store.Get()
+	caddyURL := func(c config.Config) string {
+		if opts.caddyAPI != "" {
+			return opts.caddyAPI
+		}
+		return c.CaddyAdminURL
+	}
+	ttl := func(c config.Config) time.Duration { return time.Duration(c.Defaults.RefreshSeconds) * time.Second }
+	disc := caddy.NewClient(caddyURL(cfg), ttl(cfg))
+
+	agg := &service.Aggregator{Store: store, Discoverer: disc}
+	srv, err := server.New(agg, store, version, log)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Pick up config edits without a restart: poll the file, and reload on SIGHUP.
+	go watchConfig(ctx, store, log, func(c config.Config) { disc.Configure(caddyURL(c), ttl(c)) })
+
+	httpSrv := &http.Server{
+		Addr:              net.JoinHostPort(opts.addr, strconv.Itoa(opts.port)),
+		Handler:           srv,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	ln, err := net.Listen("tcp", httpSrv.Addr)
+	if err != nil {
+		return err
+	}
+	log.Info("outpost hub listening", "addr", ln.Addr().String(), "config", store.Path(), "caddy", caddyURL(cfg), "version", version)
+
+	errc := make(chan error, 1)
+	go func() { errc <- httpSrv.Serve(ln) }()
+
+	select {
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	case <-ctx.Done():
+		log.Info("shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown: %w", err)
+		}
+	}
+	return nil
+}
+
+func watchConfig(ctx context.Context, store *config.Store, log *slog.Logger, onChange func(config.Config)) {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	var lastErr string
+	for {
+		var changed bool
+		var err error
+		select {
+		case <-ctx.Done():
+			return
+		case <-hup:
+			changed, err = true, store.Reload()
+		case <-tick.C:
+			changed, err = store.ReloadIfChanged()
+		}
+		switch {
+		case err != nil:
+			// Keep serving the previous config; log each distinct error once.
+			if err.Error() != lastErr {
+				log.Error("config reload failed; keeping previous config", "err", err)
+				lastErr = err.Error()
+			}
+		case changed:
+			lastErr = ""
+			log.Info("config reloaded", "path", store.Path())
+			onChange(store.Get())
+		}
+	}
+}
+
+// parseFlags reads flags, falling back to OUTPOST_* environment variables.
+func parseFlags(args []string) (options, error) {
+	fs := flag.NewFlagSet("outpost-hub", flag.ContinueOnError)
+	var o options
+	fs.StringVar(&o.addr, "addr", env("OUTPOST_ADDR", ""), "listen address (env OUTPOST_ADDR; empty = all interfaces)")
+	port, err := strconv.Atoi(env("OUTPOST_PORT", "8080"))
+	if err != nil {
+		return o, fmt.Errorf("OUTPOST_PORT: %w", err)
+	}
+	fs.IntVar(&o.port, "port", port, "HTTP port (env OUTPOST_PORT)")
+	fs.StringVar(&o.config, "config", env("OUTPOST_CONFIG", "config.toml"), "path to config.toml, created if missing (env OUTPOST_CONFIG)")
+	fs.StringVar(&o.caddyAPI, "caddy-api", env("OUTPOST_CADDY_API", ""), "Caddy admin API URL, overrides caddy_admin_url (env OUTPOST_CADDY_API)")
+	fs.BoolVar(&o.debug, "debug", env("OUTPOST_DEBUG", "") != "", "verbose logging (env OUTPOST_DEBUG)")
+	fs.BoolVar(&o.showVer, "version", false, "print version and exit")
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	if o.port < 1 || o.port > 65535 {
+		return o, fmt.Errorf("invalid port %d", o.port)
+	}
+	return o, nil
+}
+
+func env(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return def
+}
