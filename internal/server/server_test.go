@@ -22,6 +22,12 @@ func (f fakeDisc) Hosts(context.Context) ([]caddy.Host, error) { return f, nil }
 
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
+	s, _ := newTestServerStore(t)
+	return s
+}
+
+func newTestServerStore(t *testing.T) (*Server, *config.Store) {
+	t.Helper()
 	store, err := config.Open(filepath.Join(t.TempDir(), "config.toml"))
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +46,7 @@ func newTestServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s
+	return s, store
 }
 
 func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {

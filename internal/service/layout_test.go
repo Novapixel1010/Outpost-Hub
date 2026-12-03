@@ -1,0 +1,163 @@
+package service
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/novapixel1010/outpost-hub/internal/caddy"
+	"github.com/novapixel1010/outpost-hub/internal/config"
+)
+
+func layoutCfg() config.Config {
+	cfg := config.Default()
+	cfg.Defaults.GroupOrder = []string{"Media", "Home", "Spare"}
+	cfg.Services = map[string]config.Service{
+		"plex.lan":    {Name: "Plex", Group: "Media"},
+		"jelly.lan":   {Name: "Jellyfin", Group: "Media"},
+		"ha.lan":      {Name: "HA", Group: "Home"},
+		"secret.lan":  {Name: "Secret", Group: "Home", Hidden: true},
+		"offline.lan": {Name: "Offline", Group: "Media"}, // not discovered, no url
+	}
+	return cfg
+}
+
+var layoutHosts = []caddy.Host{
+	{Name: "plex.lan"}, {Name: "jelly.lan"}, {Name: "ha.lan"}, {Name: "secret.lan"}, {Name: "new.lan"},
+}
+
+func knownIn(cfg *config.Config) func(string) bool {
+	return func(h string) bool {
+		for _, x := range layoutHosts {
+			if x.Name == h {
+				return true
+			}
+		}
+		_, ok := cfg.Services[h]
+		return ok
+	}
+}
+
+func TestBuildEditorIncludesHidden(t *testing.T) {
+	cfg := layoutCfg()
+	cfg.Defaults.ShowUnconfigured = false
+	ed := BuildEditor(cfg, "v1", layoutHosts, nil)
+	var hidden []string
+	for _, it := range ed.Hidden {
+		hidden = append(hidden, it.Host+"/"+it.Group)
+		if !it.Hidden {
+			t.Errorf("%s not flagged hidden", it.Host)
+		}
+	}
+	// secret is hidden = true; new.lan is unconfigured with show_unconfigured off.
+	if want := []string{"secret.lan/Home", "new.lan/Services"}; !reflect.DeepEqual(hidden, want) {
+		t.Fatalf("hidden %v", hidden)
+	}
+	if ed.Version != "v1" || len(ed.Groups) != 2 {
+		t.Fatalf("%+v", ed)
+	}
+}
+
+func TestApplyLayout(t *testing.T) {
+	cfg := layoutCfg()
+	l := Layout{
+		Renames: []Rename{{From: "Media", To: "Movies & TV"}},
+		Groups: []LayoutGroup{
+			{Name: "Home", Services: []string{"secret.lan", "ha.lan"}}, // unhide secret, put it first
+			{Name: " Movies & TV ", Services: []string{"jelly.lan"}},
+			{Name: "Kids", Services: []string{"new.lan"}}, // new group, unconfigured host
+		},
+		Hidden: []string{"plex.lan"},
+	}
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg)); err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Services
+	check := func(h, group string, order int, hidden bool) {
+		t.Helper()
+		if got := s[h]; got.Group != group || got.Order != order || got.Hidden != hidden {
+			t.Errorf("%s = %+v, want group=%q order=%d hidden=%v", h, got, group, order, hidden)
+		}
+	}
+	check("secret.lan", "Home", 10, false)
+	check("ha.lan", "Home", 20, false)
+	check("jelly.lan", "Movies & TV", 10, false)
+	check("new.lan", "Kids", 10, false)
+	check("plex.lan", "Movies & TV", 0, true) // renamed with its group, then hidden
+	check("offline.lan", "Movies & TV", 0, false)
+	if s["plex.lan"].Name != "Plex" {
+		t.Error("metadata should be kept")
+	}
+	if want := []string{"Home", "Movies & TV", "Kids", "Spare"}; !reflect.DeepEqual(cfg.Defaults.GroupOrder, want) {
+		t.Errorf("group_order %v", cfg.Defaults.GroupOrder)
+	}
+
+	// The result shows what was saved.
+	d := Build(cfg, layoutHosts, nil)
+	var got []string
+	for _, g := range d.Groups {
+		for _, it := range g.Services {
+			got = append(got, g.Name+":"+it.Host)
+		}
+	}
+	want := []string{"Home:secret.lan", "Home:ha.lan", "Movies & TV:jelly.lan", "Kids:new.lan"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("dashboard %v", got)
+	}
+}
+
+func TestApplyLayoutDropsEmptiedGroups(t *testing.T) {
+	cfg := layoutCfg()
+	l := Layout{Groups: []LayoutGroup{
+		{Name: "Media", Services: []string{"plex.lan", "jelly.lan", "ha.lan"}},
+		{Name: "Home"},
+	}}
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg)); err != nil {
+		t.Fatal(err)
+	}
+	// Home still holds the hidden secret.lan, so it stays listed.
+	if want := []string{"Media", "Home", "Spare"}; !reflect.DeepEqual(cfg.Defaults.GroupOrder, want) {
+		t.Errorf("group_order %v", cfg.Defaults.GroupOrder)
+	}
+	cfg.Services["secret.lan"] = config.Service{Group: "Media", Hidden: true}
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Media", "Spare"}; !reflect.DeepEqual(cfg.Defaults.GroupOrder, want) {
+		t.Errorf("empty group kept: %v", cfg.Defaults.GroupOrder)
+	}
+}
+
+func TestApplyLayoutRejects(t *testing.T) {
+	cases := map[string]Layout{
+		"blank group":   {Groups: []LayoutGroup{{Name: "  ", Services: []string{"plex.lan"}}}},
+		"dup group":     {Groups: []LayoutGroup{{Name: "A"}, {Name: " A"}}},
+		"empty host":    {Groups: []LayoutGroup{{Name: "A", Services: []string{" "}}}},
+		"dup host":      {Groups: []LayoutGroup{{Name: "A", Services: []string{"plex.lan"}}}, Hidden: []string{"plex.lan"}},
+		"unknown host":  {Groups: []LayoutGroup{{Name: "A", Services: []string{"evil.example"}}}},
+		"blank rename":  {Renames: []Rename{{From: "Media", To: ""}}},
+		"double rename": {Renames: []Rename{{From: "Media", To: "X"}, {From: "Media", To: "Y"}}},
+	}
+	for name, l := range cases {
+		cfg := layoutCfg()
+		before := cfg.Clone()
+		err := ApplyLayout(&cfg, l, knownIn(&cfg))
+		if !errors.Is(err, ErrInvalidLayout) {
+			t.Errorf("%s: want ErrInvalidLayout, got %v", name, err)
+		}
+		if !reflect.DeepEqual(cfg, before) {
+			t.Errorf("%s: config changed on rejected layout", name)
+		}
+	}
+}
+
+func TestApplyLayoutHideUnconfiguredWhenNotShown(t *testing.T) {
+	cfg := layoutCfg()
+	cfg.Defaults.ShowUnconfigured = false
+	if err := ApplyLayout(&cfg, Layout{Hidden: []string{"new.lan"}}, knownIn(&cfg)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Services["new.lan"]; ok {
+		t.Error("should not add an entry for a host that is already off the dashboard")
+	}
+}

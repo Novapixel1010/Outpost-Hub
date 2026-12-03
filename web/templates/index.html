@@ -8,6 +8,7 @@
 <link rel="icon" href="/static/icons/outpost.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css?v={{.Version}}">
 <script src="/static/app.js?v={{.Version}}" defer></script>
+<script src="/static/edit.js?v={{.Version}}" defer></script>
 </head>
 <body>
 <header class="top">
@@ -23,10 +24,28 @@
     <button id="theme" class="icon-btn" type="button" title="Toggle light/dark" aria-label="Toggle light or dark theme">
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>
     </button>
+    {{- /* Shown by edit.js; editing needs JavaScript. */}}
+    <button id="edit-start" class="btn" type="button" hidden>
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>
+      Edit
+    </button>
+    <span id="edit-actions" class="edit-actions" hidden>
+      <button id="edit-cancel" class="btn" type="button">Cancel</button>
+      <button id="edit-save" class="btn btn-primary" type="button">Save changes</button>
+    </span>
   </div>
 </header>
 
-<main>
+<div id="edit-bar" class="edit-bar" hidden>
+  <div class="edit-bar-inner">
+    <p class="edit-hint"><strong>Editing layout.</strong> Rename groups, move cards with the arrows, the group menu or by dragging, and hide what the family doesn’t need. Nothing changes until you save.</p>
+    <div id="edit-error" class="edit-error" role="alert" hidden></div>
+  </div>
+</div>
+
+<main id="editor" class="editor" aria-label="Layout editor" hidden></main>
+
+<main id="dashboard">
 {{if .Warning}}
   <div class="notice" role="status">
     <strong>Couldn’t reach Caddy.</strong> Showing the last known services.

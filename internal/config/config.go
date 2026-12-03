@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Config is the root of config.toml.
@@ -33,9 +35,9 @@ type Defaults struct {
 	// IconBaseURL resolves named icons (icon = "plex") to
 	// <IconBaseURL>/<name>.svg when no embedded icon of that name exists.
 	// Leave empty to only use embedded icons and letter badges.
-	IconBaseURL string `toml:"icon_base_url,omitempty"`
+	IconBaseURL string `toml:"icon_base_url"`
 	// RefreshSeconds is how long discovered hosts are cached.
-	RefreshSeconds int `toml:"refresh_seconds,omitempty"`
+	RefreshSeconds int `toml:"refresh_seconds"`
 }
 
 // Service is a metadata override for a single host.
@@ -92,6 +94,81 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	return nil
+}
+
+// MaxGroupNameLen bounds group names so a bad request can't bloat the file.
+const MaxGroupNameLen = 64
+
+// CleanGroupName trims a group name and checks it is usable.
+func CleanGroupName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	switch {
+	case name == "":
+		return "", fmt.Errorf("group name must not be blank")
+	case utf8.RuneCountInString(name) > MaxGroupNameLen:
+		return "", fmt.Errorf("group name %q is longer than %d characters", name, MaxGroupNameLen)
+	case strings.ContainsFunc(name, unicode.IsControl):
+		return "", fmt.Errorf("group name %q contains control characters", name)
+	}
+	return name, nil
+}
+
+// RenameGroup renames one group. See RenameGroups.
+func (c *Config) RenameGroup(oldName, newName string) error {
+	return c.RenameGroups(map[string]string{oldName: newName})
+}
+
+// RenameGroups applies several renames at once, so swaps such as
+// A->B plus B->A work instead of merging both groups. For each rename it:
+//   - replaces the old name in group_order, keeping the first position
+//     if the new name is already listed;
+//   - moves every service whose group is the old name to the new name;
+//   - updates default_group when the default group is renamed, so
+//     services without an explicit group follow it.
+func (c *Config) RenameGroups(renames map[string]string) error {
+	clean := make(map[string]string, len(renames))
+	for oldName, newName := range renames {
+		o, err := CleanGroupName(oldName)
+		if err != nil {
+			return fmt.Errorf("rename: %w", err)
+		}
+		n, err := CleanGroupName(newName)
+		if err != nil {
+			return fmt.Errorf("rename %q: %w", o, err)
+		}
+		if o != n {
+			clean[o] = n
+		}
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	mapName := func(g string) string {
+		if n, ok := clean[strings.TrimSpace(g)]; ok {
+			return n
+		}
+		return g
+	}
+
+	seen := map[string]bool{}
+	order := make([]string, 0, len(c.Defaults.GroupOrder))
+	for _, g := range c.Defaults.GroupOrder {
+		g = mapName(g)
+		if !seen[g] {
+			seen[g] = true
+			order = append(order, g)
+		}
+	}
+	c.Defaults.GroupOrder = order
+
+	for host, s := range c.Services {
+		if s.Group != "" {
+			s.Group = mapName(s.Group)
+			c.Services[host] = s
+		}
+	}
+	c.Defaults.DefaultGroup = mapName(c.Defaults.DefaultGroup)
 	return nil
 }
 

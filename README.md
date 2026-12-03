@@ -10,6 +10,9 @@ card's name, group, icon and description, or hides it.
 - Config edits apply live (the file is polled every 2s, or send `SIGHUP`).
   An invalid edit is logged and the previous config stays in use.
 - Light and dark themes, phone-friendly layout, live search (press `/`).
+- **Edit** mode in the browser: rename and reorder groups, move cards
+  between groups, and hide or restore cards. Changes are saved to
+  `config.toml`.
 
 ## Run
 
@@ -47,6 +50,7 @@ over the config file.
 
 - `GET /`: the dashboard
 - `GET /api/services`: the same data as JSON
+- `GET /api/layout`, `PUT /api/layout`: used by Edit mode (see below)
 - `GET /healthz`: liveness check (`{"status":"ok"}`)
 
 ## Configuration
@@ -70,6 +74,58 @@ are the hostnames Caddy serves; they're matched case-insensitively.
 - `refresh_seconds`: how long the host list from Caddy is cached
 
 Unknown keys are rejected, so typos show up in the log instead of being ignored.
+
+## Edit mode
+
+Click **Edit** at the top right. While editing, cards don't open their links.
+In edit mode you can:
+
+- **Rename a group** by typing in its name box. Every service in that group
+  moves with it, including hidden ones and ones Caddy isn't reporting right
+  now. Renaming the default group also updates `default_group`.
+- **Reorder groups** with the ↑ ↓ buttons next to each group name.
+- **Move a card** with its ↑ ↓ buttons, its group menu, or by dragging it.
+  All of these work with the keyboard except dragging. **+ Add group** makes
+  a new group.
+- **Hide a card** with **Hide**. **Show hidden** lists hidden cards, plus
+  hosts kept off the dashboard by `show_unconfigured = false`. **Unhide**
+  puts a card back in the chosen group.
+
+**Save changes** writes everything at once. **Cancel** (or Esc) discards
+your edits.
+
+What a save writes:
+
+- `group_order` and, for each card, `group`, `order` (10, 20, 30…) and
+  `hidden`.
+- The file is written atomically, and the previous version is kept as
+  `config.toml.bak`.
+- **Comments in `config.toml` are not kept** when Edit mode saves.
+
+What can go wrong:
+
+- **Someone changed the file in the meantime:** if `config.toml` was edited
+  by hand after you clicked Edit, the save is refused and you're asked to
+  reload. Nothing is overwritten.
+- **The disk write fails:** the error is shown and nothing changes.
+
+**Who can edit:** there's no login. Anyone who can open the dashboard can
+change its layout. The server refuses edit requests that come from other
+websites, but if your network has guests, protect `PUT /api/layout` with
+authentication in Caddy, for example:
+
+```caddyfile
+home.example.lan {
+	@edit {
+		method PUT
+		path /api/layout
+	}
+	basic_auth @edit {
+		admin <hash from `caddy hash-password`>
+	}
+	reverse_proxy outpost-hub:8080
+}
+```
 
 ### How discovery works
 
