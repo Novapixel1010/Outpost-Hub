@@ -1,0 +1,9 @@
+# Used by BuildKit for builds with -f docker/Dockerfile. Only what the
+# image needs goes into the build context.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!web/
+**/*_test.go
