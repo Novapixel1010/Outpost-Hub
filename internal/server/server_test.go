@@ -1,0 +1,119 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/novapixel1010/outpost-hub/internal/caddy"
+	"github.com/novapixel1010/outpost-hub/internal/config"
+	"github.com/novapixel1010/outpost-hub/internal/service"
+)
+
+type fakeDisc []caddy.Host
+
+func (f fakeDisc) Hosts(context.Context) ([]caddy.Host, error) { return f, nil }
+
+func newTestServer(t *testing.T) *Server {
+	t.Helper()
+	store, err := config.Open(filepath.Join(t.TempDir(), "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := store.Get()
+	cfg.Services["plex.home.arpa"] = config.Service{Name: "Plex", Group: "Media", Icon: "plex", Description: "Movies & TV Shows"}
+	cfg.Services["nas.lan"] = config.Service{Name: "NAS <script>", Icon: "server"}
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	agg := &service.Aggregator{Store: store, Discoverer: fakeDisc{
+		{Name: "plex.home.arpa", URL: "https://plex.home.arpa"},
+		{Name: "nas.lan", URL: "https://nas.lan"},
+	}}
+	s, err := New(agg, store, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	return rec
+}
+
+func TestIndex(t *testing.T) {
+	s := newTestServer(t)
+	rec := get(t, s, "/")
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"<title>Home Portal</title>",
+		`href="https://plex.home.arpa"`,
+		"Movies &amp; TV Shows",
+		`src="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/plex.svg"`,
+		`src="/static/icons/server.svg"`,
+		"NAS &lt;script&gt;",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if rec.Header().Get("Content-Security-Policy") == "" {
+		t.Error("missing CSP")
+	}
+}
+
+func TestHealthAndAPI(t *testing.T) {
+	s := newTestServer(t)
+	if rec := get(t, s, "/healthz"); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ok"`) {
+		t.Fatalf("healthz: %d %s", rec.Code, rec.Body)
+	}
+	rec := get(t, s, "/api/services")
+	var d service.Dashboard
+	if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Total != 2 {
+		t.Fatalf("api total %d", d.Total)
+	}
+}
+
+func TestStaticAndNotFound(t *testing.T) {
+	s := newTestServer(t)
+	if rec := get(t, s, "/static/style.css"); rec.Code != 200 {
+		t.Errorf("static css: %d", rec.Code)
+	}
+	if rec := get(t, s, "/nope"); rec.Code != 404 {
+		t.Errorf("unknown path: %d", rec.Code)
+	}
+}
+
+func TestIconURL(t *testing.T) {
+	s := newTestServer(t)
+	cases := map[string]string{
+		"":                        "",
+		"https://x.example/i.png": "https://x.example/i.png",
+		"/static/icons/home.svg":  "/static/icons/home.svg",
+		"//evil.example/x.svg":    "",
+		"javascript:alert(1)":     "",
+		"home":                    "/static/icons/home.svg",
+		"Plex":                    "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/plex.svg",
+		"plex.png":                "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/plex.png",
+		"../../etc/passwd":        "",
+	}
+	for in, want := range cases {
+		if got := string(s.iconURL(in)); got != want {
+			t.Errorf("iconURL(%q) = %q want %q", in, got, want)
+		}
+	}
+}

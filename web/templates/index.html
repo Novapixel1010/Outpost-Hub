@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}}</title>
+<link rel="icon" href="/static/icons/outpost.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css?v={{.Version}}">
+<script src="/static/app.js?v={{.Version}}" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="/static/icons/outpost.svg" alt="" width="32" height="32">
+    <h1>{{.Title}}</h1>
+  </div>
+  <div class="tools">
+    <label class="search">
+      <span class="visually-hidden">Search services</span>
+      <input id="filter" type="search" placeholder="Search…" autocomplete="off" {{if not .Total}}disabled{{end}}>
+    </label>
+    <button id="theme" class="icon-btn" type="button" title="Toggle light/dark" aria-label="Toggle light or dark theme">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>
+    </button>
+  </div>
+</header>
+
+<main>
+{{if .Warning}}
+  <div class="notice" role="status">
+    <strong>Couldn’t reach Caddy.</strong> Showing the last known services.
+    <details><summary>Details</summary><code>{{.Warning}}</code></details>
+  </div>
+{{end}}
+
+{{range .Groups}}
+  <section class="group" aria-labelledby="g-{{.Name | slug}}">
+    <h2 id="g-{{.Name | slug}}">{{.Name}}</h2>
+    <ul class="grid">
+    {{range .Services}}
+      <li class="card" data-search="{{.Name}} {{.Description}} {{.Host}} {{.Group}}">
+        <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">
+          <span class="icon" data-letter="{{initial .Name}}">
+            {{with iconURL .Icon}}<img src="{{.}}" alt="" loading="lazy" width="40" height="40">{{end}}
+          </span>
+          <span class="text">
+            <span class="name">{{.Name}}</span>
+            {{if .Description}}<span class="desc">{{.Description}}</span>{{end}}
+            <span class="host">{{.Host}}</span>
+          </span>
+        </a>
+      </li>
+    {{end}}
+    </ul>
+  </section>
+{{else}}
+  <div class="empty">
+    <h2>No services yet</h2>
+    <p>Outpost Hub lists the sites your Caddy server proxies.
+    Make sure Caddy’s admin API is reachable, or add services with a
+    <code>url</code> in <code>{{.ConfigPath}}</code>.</p>
+  </div>
+{{end}}
+  <p id="no-match" class="empty" hidden>No services match your search.</p>
+</main>
+
+<footer class="foot">
+  {{.Total}} service{{if ne .Total 1}}s{{end}} · Outpost Hub {{.Version}}
+</footer>
+</body>
+</html>

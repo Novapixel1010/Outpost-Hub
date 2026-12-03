@@ -1,0 +1,33 @@
+title = "Home Portal"
+caddy_admin_url = "http://localhost:2019"
+
+[defaults]
+default_group = "Services"
+show_unconfigured = true
+group_order = ["Media", "Home"]
+icon_base_url = "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg"
+refresh_seconds = 30
+
+[services."plex.home.arpa"]
+name = "Plex"
+group = "Media"
+icon = "plex"
+description = "Movies & TV Shows"
+hidden = false
+
+[services."home-assistant.home.arpa"]
+name = "Home Assistant"
+group = "Home"
+icon = "home-assistant"
+description = "Lights, thermostat & cameras"
+order = 1
+
+[services."caddy-internal.home.arpa"]
+hidden = true
+
+# Not proxied by Caddy: shown because it has a url.
+[services."router"]
+name = "Router"
+group = "Home"
+icon = "router"
+url = "http://192.168.1.1"
