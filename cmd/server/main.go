@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/novapixel1010/outpost-hub/internal/caddy"
 	"github.com/novapixel1010/outpost-hub/internal/config"
+	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/server"
 	"github.com/novapixel1010/outpost-hub/internal/service"
 )
@@ -73,8 +75,10 @@ func run(args []string) error {
 	ttl := func(c config.Config) time.Duration { return time.Duration(c.Defaults.RefreshSeconds) * time.Second }
 	disc := caddy.NewClient(caddyURL(cfg), ttl(cfg))
 
-	agg := &service.Aggregator{Store: store, Discoverer: disc}
-	srv, err := server.New(agg, store, version, log)
+	// Uploaded icons live next to config.toml, e.g. /data/icons.
+	iconStore := icons.NewStore(filepath.Join(filepath.Dir(store.Path()), "icons"))
+	agg := &service.Aggregator{Store: store, Discoverer: disc, Icons: iconStore}
+	srv, err := server.New(agg, store, iconStore, version, log)
 	if err != nil {
 		return err
 	}

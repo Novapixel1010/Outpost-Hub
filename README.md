@@ -6,7 +6,8 @@ serves and shows them as a grouped card grid. A small `config.toml` sets each
 card's name, group, icon and description, or hides it.
 
 - Single static binary: templates, CSS and icons are embedded with `embed.FS`.
-- One dependency outside the standard library (`pelletier/go-toml/v2`).
+- Two dependencies outside the standard library: `pelletier/go-toml/v2`,
+  and `golang.org/x/image` for decoding WebP and resizing icons.
 - Config edits apply live (the file is polled every 2s, or send `SIGHUP`).
   An invalid edit is logged and the previous config stays in use.
 - Light and dark themes, phone-friendly layout, live search (press `/`).
@@ -51,6 +52,7 @@ over the config file.
 - `GET /`: the dashboard
 - `GET /api/services`: the same data as JSON
 - `GET /api/layout`, `PUT /api/layout`: used by Edit mode (see below)
+- `POST /api/icons`: icon upload (see below); `GET /icons/<file>` serves icons
 - `GET /healthz`: liveness check (`{"status":"ok"}`)
 
 ## Configuration
@@ -61,7 +63,7 @@ are the hostnames Caddy serves; they're matched case-insensitively.
 | Key | Meaning |
 |---|---|
 | `name`, `group`, `description` | Card text. Default name comes from the host (`home-assistant.lan` → "Home Assistant"). |
-| `icon` | A bundled icon (`home`, `router`, `server`, `media`, `files`), a [dashboard-icons](https://github.com/homarr-labs/dashboard-icons) name loaded from `icon_base_url`, or a full URL. If an icon fails to load, the card shows a letter badge. |
+| `icon` | One of:<br>• an uploaded icon (`/icons/<file>.png`, see [Custom icons](#custom-icons))<br>• a bundled icon (`home`, `router`, `server`, `media`, `files`)<br>• a [dashboard-icons](https://github.com/homarr-labs/dashboard-icons) name loaded from `icon_base_url`<br>• a full URL<br>If an icon fails to load, the card shows a letter badge. |
 | `hidden` | `true` removes the host from the dashboard. |
 | `url` | Overrides the link. An entry with a `url` is shown even if Caddy doesn't serve the host, so you can add any link. |
 | `order` | Sorts cards within a group (lower first, then by name). |
@@ -90,6 +92,8 @@ In edit mode you can:
 - **Hide a card** with **Hide**. **Show hidden** lists hidden cards, plus
   hosts kept off the dashboard by `show_unconfigured = false`. **Unhide**
   puts a card back in the chosen group.
+
+- **Change a card's icon** by clicking the icon (see below).
 
 **Save changes** writes everything at once. **Cancel** (or Esc) discards
 your edits.
@@ -126,6 +130,32 @@ home.example.lan {
 	reverse_proxy outpost-hub:8080
 }
 ```
+
+### Custom icons
+
+In Edit mode, click a card's icon to open the icon dialog, then choose an
+image. **Recommended: 96×96 px square, PNG or WebP** (JPG and GIF also
+work, up to 5 MB).
+
+- **Processing:** the server shrinks the image to fit 96×96, keeping its
+  shape and transparency, and saves it as a PNG of a few KB. Smaller images
+  keep their size; nothing is enlarged. Metadata is dropped, and for a GIF
+  only the first frame is used.
+- **Saving:** the dialog shows the processed result. **Use this icon**
+  applies it, and **Save changes** writes it to `config.toml` as
+  `icon = "/icons/<name>-<hash>.png"`. **Remove icon** clears a card's icon,
+  so it shows a letter badge.
+- **Where files go:** icons are stored in an `icons/` folder next to
+  `config.toml` (`/data/icons` in Docker).
+- **Caching:** each file name includes a hash of its content, so browsers
+  can cache icons forever and a replaced icon shows up immediately.
+- **Cleanup:** uploads no service uses any more are deleted on a later save,
+  once they're an hour old.
+
+You can also put your own files in the `icons/` folder and reference them
+as `icon = "/icons/myicon.svg"`. Names may use only `a-z`, `0-9`, `-` and
+`_`, with a `.png`, `.webp`, `.jpg`, `.gif`, `.svg` or `.ico` extension.
+Cleanup never deletes these files.
 
 ### How discovery works
 

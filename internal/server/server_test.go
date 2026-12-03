@@ -13,6 +13,7 @@ import (
 
 	"github.com/novapixel1010/outpost-hub/internal/caddy"
 	"github.com/novapixel1010/outpost-hub/internal/config"
+	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/service"
 )
 
@@ -38,11 +39,12 @@ func newTestServerStore(t *testing.T) (*Server, *config.Store) {
 	if err := store.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	agg := &service.Aggregator{Store: store, Discoverer: fakeDisc{
+	iconStore := icons.NewStore(filepath.Join(filepath.Dir(store.Path()), "icons"))
+	agg := &service.Aggregator{Store: store, Icons: iconStore, Discoverer: fakeDisc{
 		{Name: "plex.home.arpa", URL: "https://plex.home.arpa"},
 		{Name: "nas.lan", URL: "https://nas.lan"},
 	}}
-	s, err := New(agg, store, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := New(agg, store, iconStore, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,11 +19,13 @@ type Discoverer interface {
 
 // Item is one dashboard card.
 type Item struct {
-	Host        string `json:"host"`
-	Name        string `json:"name"`
-	URL         string `json:"url"`
-	Group       string `json:"group"`
-	Icon        string `json:"icon,omitempty"`
+	Host  string `json:"host"`
+	Name  string `json:"name"`
+	URL   string `json:"url"`
+	Group string `json:"group"`
+	Icon  string `json:"icon,omitempty"`
+	// IconRef is the icon value from config.toml; Icon may be resolved to a URL.
+	IconRef     string `json:"icon_ref,omitempty"`
 	Description string `json:"description,omitempty"`
 	// Discovered is false for config-only links Caddy doesn't report.
 	Discovered bool `json:"discovered"`
@@ -97,6 +99,7 @@ func apply(it Item, ov config.Service, defaultGroup string) Item {
 	it.Name = firstNonEmpty(ov.Name, prettyName(it.Host))
 	it.Group = firstNonEmpty(strings.TrimSpace(ov.Group), defaultGroup)
 	it.Icon = ov.Icon
+	it.IconRef = ov.Icon
 	it.Description = ov.Description
 	it.order = ov.Order
 	if ov.URL != "" {
@@ -155,6 +158,8 @@ func firstNonEmpty(vals ...string) string {
 type Aggregator struct {
 	Store      *config.Store
 	Discoverer Discoverer
+	// Icons validates uploaded icon references; nil disables icon changes.
+	Icons IconChecker
 }
 
 // Dashboard returns the current dashboard.
