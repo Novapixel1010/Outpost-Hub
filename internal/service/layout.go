@@ -79,6 +79,9 @@ type Layout struct {
 	// Icons sets the icon of the given hosts: an uploaded icon reference
 	// ("/icons/<file>.png") or "" to remove the icon.
 	Icons map[string]string `json:"icons,omitempty"`
+	// Names sets the display name of the given hosts; "" goes back to the
+	// name made from the hostname.
+	Names map[string]string `json:"names,omitempty"`
 }
 
 // Rename is one group rename.
@@ -184,6 +187,22 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		setIcons[h] = ref
 	}
 
+	setNames := map[string]string{}
+	for raw, name := range l.Names {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if h == "" {
+			return invalid("empty service host")
+		}
+		if !known(h) {
+			return invalid("unknown service %q", h)
+		}
+		clean, err := config.CleanTitle(fmt.Sprintf("the name of %q", h), name)
+		if err != nil {
+			return invalid("%v", err)
+		}
+		setNames[h] = clean
+	}
+
 	if err := cfg.RenameGroups(renames); err != nil {
 		return invalid("%v", err)
 	}
@@ -207,6 +226,14 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		cfg.Services[h] = s
 	}
 
+	for h, name := range setNames {
+		s, ok := cfg.Services[h]
+		if !ok && name == "" {
+			continue
+		}
+		s.Name = name
+		cfg.Services[h] = s
+	}
 	for h, ref := range setIcons {
 		s, ok := cfg.Services[h]
 		if !ok && ref == "" {

@@ -22,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/novapixel1010/outpost-hub/internal/auth"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/service"
@@ -40,6 +41,7 @@ type Server struct {
 	dash    Dashboarder
 	store   *config.Store
 	icons   *icons.Store
+	auth    *auth.Authenticator
 	version string
 	log     *slog.Logger
 	tmpl    *template.Template
@@ -47,9 +49,10 @@ type Server struct {
 }
 
 // New wires routes and parses the embedded templates. iconStore may be
-// nil, which disables icon uploads.
-func New(dash Dashboarder, store *config.Store, iconStore *icons.Store, version string, log *slog.Logger) (*Server, error) {
-	s := &Server{dash: dash, store: store, icons: iconStore, version: version, log: log, mux: http.NewServeMux()}
+// nil, which disables icon uploads. Every route that changes anything, and
+// the editor's data, requires signing in through authn.
+func New(dash Dashboarder, store *config.Store, iconStore *icons.Store, authn *auth.Authenticator, version string, log *slog.Logger) (*Server, error) {
+	s := &Server{dash: dash, store: store, icons: iconStore, auth: authn, version: version, log: log, mux: http.NewServeMux()}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"iconURL": s.iconURL,
 		"initial": initial,
@@ -62,9 +65,15 @@ func New(dash Dashboarder, store *config.Store, iconStore *icons.Store, version 
 
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /api/services", s.handleAPI)
-	s.mux.HandleFunc("GET /api/layout", s.handleGetLayout)
-	s.mux.HandleFunc("PUT /api/layout", s.handlePutLayout)
-	s.mux.HandleFunc("POST /api/icons", s.handleUploadIcon)
+	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	s.mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+
+	protected := func(h http.HandlerFunc) http.Handler { return authn.Require(h) }
+	s.mux.Handle("GET /api/layout", protected(s.handleGetLayout))
+	s.mux.Handle("PUT /api/layout", protected(s.handlePutLayout))
+	s.mux.Handle("POST /api/icons", protected(s.handleUploadIcon))
+	s.mux.Handle("PUT /api/settings", protected(s.handlePutSettings))
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	static := http.StripPrefix("/static/", http.FileServerFS(web.Static))
@@ -90,14 +99,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type pageData struct {
 	service.Dashboard
-	Version    string
-	ConfigPath string
+	Version        string
+	ConfigPath     string
+	SignedIn       bool
+	AuthConfigured bool
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	d := s.dash.Dashboard(r.Context())
 	var buf bytes.Buffer
-	if err := s.tmpl.ExecuteTemplate(&buf, "index.html", pageData{d, s.version, s.store.Path()}); err != nil {
+	if err := s.tmpl.ExecuteTemplate(&buf, "index.html", pageData{
+		Dashboard:      d,
+		Version:        s.version,
+		ConfigPath:     s.store.Path(),
+		SignedIn:       s.auth.Authenticated(r),
+		AuthConfigured: s.auth.Configured(),
+	}); err != nil {
 		s.log.Error("render index", "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
@@ -412,4 +429,122 @@ func (s *Server) cleanupIcons() {
 	} else if n > 0 {
 		s.log.Info("removed unused icons", "count", n)
 	}
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]bool{
+		"configured": s.auth.Configured(),
+		"signed_in":  s.auth.Authenticated(r),
+	})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var body struct {
+		Password string `json:"password"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	if err := dec.Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	token, expires, err := s.auth.Login(body.Password, auth.ClientKey(r))
+	var tooMany *auth.TooManyAttemptsError
+	switch {
+	case err == nil:
+		auth.SetCookie(w, r, token, expires)
+		s.log.Info("admin signed in", "client", auth.ClientKey(r))
+		writeJSON(w, http.StatusOK, map[string]bool{"signed_in": true})
+	case errors.Is(err, auth.ErrNotConfigured):
+		writeError(w, http.StatusServiceUnavailable, notConfiguredMsg)
+	case errors.As(err, &tooMany):
+		secs := int(tooMany.RetryAfter.Seconds() + 0.999)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeError(w, http.StatusTooManyRequests,
+			fmt.Sprintf("Too many wrong passwords. Try again in %d seconds.", secs))
+	case errors.Is(err, auth.ErrInvalidPassword):
+		s.log.Warn("failed sign-in", "client", auth.ClientKey(r))
+		writeError(w, http.StatusUnauthorized, "That password isn't right.")
+	default:
+		s.log.Error("sign-in", "err", err)
+		writeError(w, http.StatusInternalServerError, "Couldn't sign in. Try again.")
+	}
+}
+
+const notConfiguredMsg = "Editing is locked because no admin password is set. " +
+	"Set OUTPOST_ADMIN_PASSWORD_HASH (make one with `outpost-hub hash-password`) and restart."
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if c, err := r.Cookie(auth.CookieName); err == nil {
+		s.auth.Logout(c.Value)
+	}
+	auth.ClearCookie(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handlePutSettings changes dashboard-wide settings from the Admin panel.
+// For now that is only the title.
+func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "expected application/json")
+		return
+	}
+	var body struct {
+		Title string `json:"title"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	title, err := config.CleanTitle("The title", body.Title)
+	if err == nil && title == "" {
+		err = errors.New("The title can't be blank")
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error()+".")
+		return
+	}
+
+	// Pick up hand edits first, then change only the title on top of
+	// them. Passing the version makes the write fail rather than
+	// overwrite an edit that lands in between; retry once in that case.
+	var prev string
+	for attempt := 0; ; attempt++ {
+		if _, err := s.store.ReloadIfChanged(); err != nil {
+			writeError(w, http.StatusInternalServerError, "config.toml can't be read: "+err.Error())
+			return
+		}
+		prev = s.store.Version()
+		err = s.store.Update(prev, func(c *config.Config) error { c.Title = title; return nil })
+		if !errors.Is(err, config.ErrConflict) || attempt == 1 {
+			break
+		}
+	}
+	if err != nil {
+		s.log.Error("save title", "err", err)
+		writeError(w, http.StatusInternalServerError, "Couldn't save config.toml: "+err.Error())
+		return
+	}
+	s.log.Info("title changed", "title", title)
+	writeJSON(w, http.StatusOK, map[string]string{
+		"title": title,
+		// Lets an open Edit session keep saving: only the title changed
+		// between these two versions.
+		"previous_version": prev,
+		"version":          s.store.Version(),
+	})
 }

@@ -28,6 +28,26 @@ docker build -f docker/Dockerfile --build-arg VERSION=v0.1.0 -t outpost-hub .
 - `compose.yaml` also makes the root filesystem read-only, drops all Linux
   capabilities and sets `no-new-privileges`. The app only writes to `/data`.
 
+## Setting the admin password
+
+Editing is locked until an admin password is set:
+
+1. Make a hash. Type the password and press Enter:
+
+   ```bash
+   docker run --rm -i outpost-hub hash-password
+   ```
+
+2. Put the hash in `docker/.env`, in **single quotes** so Compose doesn't
+   treat the `$` signs in it as variables:
+
+   ```bash
+   OUTPOST_ADMIN_PASSWORD_HASH='$2a$10$...'
+   ```
+
+   `docker/.env` is in `.gitignore`.
+3. Restart with `docker compose -f docker/compose.yaml up -d`.
+
 ## Where config.toml lives
 
 `compose.yaml` mounts a named volume, `outpost-data`, at `/data`. On the

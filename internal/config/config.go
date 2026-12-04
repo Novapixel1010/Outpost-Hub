@@ -21,6 +21,30 @@ type Config struct {
 	// Services holds per-host overrides keyed by hostname
 	// (e.g. "plex.home.arpa").
 	Services map[string]Service `toml:"services"`
+	// Auth protects Edit mode and the Admin panel.
+	Auth Auth `toml:"auth,omitempty"`
+}
+
+// Auth holds the admin password. The OUTPOST_ADMIN_PASSWORD_HASH and
+// OUTPOST_ADMIN_PASSWORD environment variables take precedence.
+type Auth struct {
+	// PasswordHash is a bcrypt hash, e.g. from `outpost-hub hash-password`.
+	PasswordHash string `toml:"password_hash,omitempty"`
+}
+
+// MaxTitleLen bounds the dashboard title and service names.
+const MaxTitleLen = 100
+
+// CleanTitle trims a dashboard title or service name and checks it.
+func CleanTitle(what, s string) (string, error) {
+	s = strings.TrimSpace(s)
+	switch {
+	case utf8.RuneCountInString(s) > MaxTitleLen:
+		return "", fmt.Errorf("%s is longer than %d characters", what, MaxTitleLen)
+	case strings.ContainsFunc(s, unicode.IsControl):
+		return "", fmt.Errorf("%s contains control characters", what)
+	}
+	return s, nil
 }
 
 // Defaults controls how discovered services are presented.
@@ -79,6 +103,9 @@ func (c *Config) Validate() error {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("caddy_admin_url %q must be an absolute http(s) URL", c.CaddyAdminURL)
 		}
+	}
+	if h := c.Auth.PasswordHash; h != "" && !strings.HasPrefix(h, "$2a$") && !strings.HasPrefix(h, "$2b$") && !strings.HasPrefix(h, "$2y$") {
+		return fmt.Errorf("auth.password_hash must be a bcrypt hash (run `outpost-hub hash-password`)")
 	}
 	if c.Defaults.RefreshSeconds < 0 {
 		return fmt.Errorf("defaults.refresh_seconds must not be negative")
