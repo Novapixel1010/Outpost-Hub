@@ -5,47 +5,49 @@ on:
     branches: [main]
   pull_request:
 
-jobs:
-  web:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web-dist
-          path: server/frontend/dist
+permissions:
+  contents: read
 
+jobs:
   go:
     runs-on: ubuntu-latest
-    needs: web
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: server/frontend/dist
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt on:"; echo "$unformatted"; exit 1
+          fi
       - run: go vet ./...
       - run: go test -race ./...
-      - run: CGO_ENABLED=0 go build -o holocron ./bin/holocron
+      - run: CGO_ENABLED=0 go build -o outpost-hub ./cmd/server
 
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose build
-      - run: docker compose up -d && sleep 15 && docker compose ps && curl -fsS http://localhost:8080/healthz
+      - name: Build and start
+        run: docker compose -f docker/compose.yaml up -d --build
+      - name: Wait for /healthz
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker compose -f docker/compose.yaml logs
+          exit 1
+      - name: Smoke test
+        run: |
+          # The page renders, so the default config.toml was written to the volume.
+          curl -fsS http://localhost:8080/ | grep -q '<title>Home Portal</title>'
+          # Writes are refused without signing in.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' \
+            -d '{"title":"x"}' http://localhost:8080/api/settings)
+          test "$code" = 401
+      - name: Stop
+        if: always()
+        run: docker compose -f docker/compose.yaml down -v
