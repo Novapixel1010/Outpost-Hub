@@ -37,6 +37,7 @@ func upload(h http.Handler, file []byte, name string, hdr map[string]string) *ht
 	mw.Close()
 	req := httptest.NewRequest(http.MethodPost, "/api/icons", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	signIn(req)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -131,6 +132,7 @@ func TestIconUploadRejects(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/icons", strings.NewReader(`{}`))
 	req.Header.Set("Content-Type", "application/json")
+	signIn(req)
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {

@@ -6,14 +6,16 @@ serves and shows them as a grouped card grid. A small `config.toml` sets each
 card's name, group, icon and description, or hides it.
 
 - Single static binary: templates, CSS and icons are embedded with `embed.FS`.
-- Two dependencies outside the standard library: `pelletier/go-toml/v2`,
-  and `golang.org/x/image` for decoding WebP and resizing icons.
+- Three dependencies outside the standard library: `pelletier/go-toml/v2`,
+  `golang.org/x/image` for decoding WebP and resizing icons, and
+  `golang.org/x/crypto` for bcrypt password hashing.
 - Config edits apply live (the file is polled every 2s, or send `SIGHUP`).
   An invalid edit is logged and the previous config stays in use.
 - Light and dark themes, phone-friendly layout, live search (press `/`).
-- **Edit** mode in the browser: rename and reorder groups, move cards
-  between groups, and hide or restore cards. Changes are saved to
-  `config.toml`.
+- **Edit** mode in the browser, behind an admin password: rename and
+  reorder groups, rename and move cards, change icons, and hide or restore
+  cards. A plain **Admin panel** changes the dashboard title. Changes are
+  saved to `config.toml`.
 
 ## Run
 
@@ -43,6 +45,8 @@ connecting to Caddy's admin API from a container.
 | `--config` | `OUTPOST_CONFIG` | `config.toml` | Config file path |
 | `--caddy-api` | `OUTPOST_CADDY_API` | from config | Overrides `caddy_admin_url` |
 | `--debug` | `OUTPOST_DEBUG` | off | Log each request |
+| | `OUTPOST_ADMIN_PASSWORD_HASH` | none | bcrypt hash of the admin password (see [Signing in](#signing-in)) |
+| | `OUTPOST_ADMIN_PASSWORD` | none | Plain admin password, used if no hash is set |
 
 Flags take precedence over environment variables, and both take precedence
 over the config file.
@@ -53,6 +57,12 @@ over the config file.
 - `GET /api/services`: the same data as JSON
 - `GET /api/layout`, `PUT /api/layout`: used by Edit mode (see below)
 - `POST /api/icons`: icon upload (see below); `GET /icons/<file>` serves icons
+- `PUT /api/settings`: the Admin panel (dashboard title)
+- `GET /api/auth/status`, `POST /api/auth/login`, `POST /api/auth/logout`
+
+Everything that changes the dashboard, and the editor's data
+(`/api/layout`), needs a signed-in session; without one these return
+`401`. The dashboard, `/api/services` and `/healthz` stay public.
 - `GET /healthz`: liveness check (`{"status":"ok"}`)
 
 ## Configuration
@@ -77,10 +87,58 @@ are the hostnames Caddy serves; they're matched case-insensitively.
 
 Unknown keys are rejected, so typos show up in the log instead of being ignored.
 
+## Signing in
+
+Editing needs the admin password. Clicking **Edit** while signed out asks
+for it. After you sign in, the header also shows **Admin panel** and
+**Sign out**.
+
+Set the password in one of these ways (the first one found wins):
+
+1. **`OUTPOST_ADMIN_PASSWORD_HASH`**, a bcrypt hash (recommended). Make one
+   with the built-in command, which reads the password from standard input:
+
+   ```bash
+   ./outpost-hub hash-password
+   ```
+
+   In Docker: `docker run --rm -i outpost-hub hash-password`. Hashes
+   contain `$`, so in a `.env` file wrap the value in single quotes.
+2. **`OUTPOST_ADMIN_PASSWORD`**, the plain password. It's hashed at startup
+   and kept only in memory.
+3. **`password_hash`** under `[auth]` in `config.toml`. Changing it there
+   takes effect without a restart.
+
+If no password is set, editing stays locked, the server logs how to set
+one, and **Edit** explains what to do.
+
+How sessions work:
+
+- **Cookie:** signing in sets an `HttpOnly`, `SameSite=Lax` cookie, marked
+  `Secure` when the request came over HTTPS.
+- **Length:** a session lasts 7 days.
+- **Restarts and password changes:** sessions are kept in memory, so
+  restarting the server or changing the password signs everyone out.
+- **Wrong passwords:** they all get the same message. After 5 in a row
+  from the same address, you have to wait 30 seconds, and the wait doubles
+  with each further miss, up to 15 minutes. Behind a reverse proxy all
+  visitors share the proxy's address, so the wait applies to everyone.
+
+## Admin panel
+
+**Admin panel** has a single setting for now: the dashboard title. Saving
+updates the header right away and writes `title` to `config.toml`
+atomically. Changing the title in the middle of an Edit session doesn't
+block saving that session.
+
+**Sign out** is in the header, and also in the Admin panel while you're
+editing. Signing out leaves edit mode, asking first if there are unsaved
+changes.
+
 ## Edit mode
 
-Click **Edit** at the top right. While editing, cards don't open their links.
-In edit mode you can:
+Click **Edit** at the top right (you'll be asked to sign in first). While
+editing, cards don't open their links. In edit mode you can:
 
 - **Rename a group** by typing in its name box. Every service in that group
   moves with it, including hidden ones and ones Caddy isn't reporting right
@@ -93,6 +151,9 @@ In edit mode you can:
   hosts kept off the dashboard by `show_unconfigured = false`. **Unhide**
   puts a card back in the chosen group.
 
+- **Rename a card** by typing in its name box. Clear the box to go back
+  to the name made from the address (`home-assistant.lan` → "Home
+  Assistant").
 - **Change a card's icon** by clicking the icon (see below).
 
 **Save changes** writes everything at once. **Cancel** (or Esc) discards
@@ -100,8 +161,8 @@ your edits.
 
 What a save writes:
 
-- `group_order` and, for each card, `group`, `order` (10, 20, 30…) and
-  `hidden`.
+- `group_order` and, for each card, `group`, `order` (10, 20, 30…),
+  `hidden`, and `name` or `icon` if you changed them.
 - The file is written atomically, and the previous version is kept as
   `config.toml.bak`.
 - **Comments in `config.toml` are not kept** when Edit mode saves.
@@ -112,25 +173,6 @@ What can go wrong:
   by hand after you clicked Edit, the save is refused and you're asked to
   reload. Nothing is overwritten.
 - **The disk write fails:** the error is shown and nothing changes.
-
-**Who can edit:** there's no login. Anyone who can open the dashboard can
-change its layout. The server refuses edit requests that come from other
-websites, but if your network has guests, protect the two editing
-requests, `PUT /api/layout` and `POST /api/icons` (icon uploads), with
-authentication in Caddy, for example:
-
-```caddyfile
-home.example.lan {
-	@edit {
-		method PUT POST
-		path /api/layout /api/icons
-	}
-	basic_auth @edit {
-		admin <hash from `caddy hash-password`>
-	}
-	reverse_proxy outpost-hub:8080
-}
-```
 
 ### Custom icons
 

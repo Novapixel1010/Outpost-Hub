@@ -44,14 +44,23 @@ func newTestServerStore(t *testing.T) (*Server, *config.Store) {
 		{Name: "plex.home.arpa", URL: "https://plex.home.arpa"},
 		{Name: "nas.lan", URL: "https://nas.lan"},
 	}}
-	s, err := New(agg, store, iconStore, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := New(agg, store, iconStore, testAuth(t), "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s, store
 }
 
+// get makes a signed-in GET request; getAnon makes an anonymous one.
 func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	signIn(req)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func getAnon(h http.Handler, path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 	return rec

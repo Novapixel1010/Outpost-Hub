@@ -14,6 +14,7 @@ import (
 func putLayout(h http.Handler, body string, hdr map[string]string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPut, "/api/layout", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	signIn(req)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}

@@ -2,10 +2,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,14 +15,17 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/novapixel1010/outpost-hub/internal/auth"
 	"github.com/novapixel1010/outpost-hub/internal/caddy"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/server"
 	"github.com/novapixel1010/outpost-hub/internal/service"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // version is set at build time: -ldflags "-X main.version=v0.1.0".
@@ -43,6 +48,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "hash-password" {
+		return hashPassword(os.Stdin, os.Stdout, os.Stderr)
+	}
 	opts, err := parseFlags(args)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -78,7 +86,12 @@ func run(args []string) error {
 	// Uploaded icons live next to config.toml, e.g. /data/icons.
 	iconStore := icons.NewStore(filepath.Join(filepath.Dir(store.Path()), "icons"))
 	agg := &service.Aggregator{Store: store, Discoverer: disc, Icons: iconStore}
-	srv, err := server.New(agg, store, iconStore, version, log)
+	passwordHash, err := adminPassword(store, log)
+	if err != nil {
+		return err
+	}
+	authn := auth.New(passwordHash, auth.DefaultSessionTTL)
+	srv, err := server.New(agg, store, iconStore, authn, version, log)
 	if err != nil {
 		return err
 	}
@@ -184,4 +197,54 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// adminPassword decides where the admin password comes from, in order:
+// OUTPOST_ADMIN_PASSWORD_HASH, OUTPOST_ADMIN_PASSWORD (hashed now, kept
+// only in memory), then auth.password_hash in config.toml, which is read
+// live so changing it there needs no restart.
+func adminPassword(store *config.Store, log *slog.Logger) (func() string, error) {
+	if h := os.Getenv("OUTPOST_ADMIN_PASSWORD_HASH"); h != "" {
+		if _, err := bcrypt.Cost([]byte(h)); err != nil {
+			return nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD_HASH is not a bcrypt hash: %w (make one with `outpost-hub hash-password`)", err)
+		}
+		log.Info("editing is protected by OUTPOST_ADMIN_PASSWORD_HASH")
+		return func() string { return h }, nil
+	}
+	if pw := os.Getenv("OUTPOST_ADMIN_PASSWORD"); pw != "" {
+		h, err := auth.HashPassword(pw)
+		if err != nil {
+			return nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD: %w", err)
+		}
+		log.Info("editing is protected by OUTPOST_ADMIN_PASSWORD")
+		return func() string { return h }, nil
+	}
+	fromConfig := func() string { return store.Get().Auth.PasswordHash }
+	if fromConfig() != "" {
+		log.Info("editing is protected by auth.password_hash in config.toml")
+	} else {
+		log.Warn("editing is locked: no admin password is set. " +
+			"Set OUTPOST_ADMIN_PASSWORD_HASH (make one with `outpost-hub hash-password`), " +
+			"OUTPOST_ADMIN_PASSWORD, or [auth] password_hash in config.toml")
+	}
+	return fromConfig, nil
+}
+
+// hashPassword prints a bcrypt hash of the password read from stdin.
+func hashPassword(in io.Reader, out, errOut io.Writer) error {
+	if f, ok := in.(*os.File); ok {
+		if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+			fmt.Fprint(errOut, "Password (shown as you type): ")
+		}
+	}
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	h, err := auth.HashPassword(strings.TrimRight(line, "\r\n"))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, h)
+	return nil
 }

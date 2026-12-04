@@ -10,11 +10,11 @@
 <script src="/static/app.js?v={{.Version}}" defer></script>
 <script src="/static/edit.js?v={{.Version}}" defer></script>
 </head>
-<body>
+<body data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}">
 <header class="top">
   <div class="brand">
     <img src="/static/icons/outpost.svg" alt="" width="32" height="32">
-    <h1>{{.Title}}</h1>
+    <h1 id="site-title">{{.Title}}</h1>
   </div>
   <div class="tools">
     <label class="search">
@@ -29,6 +29,8 @@
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>
       Edit
     </button>
+    <button id="admin-open" class="btn" type="button" hidden>Admin panel</button>
+    <button id="signout" class="btn btn-quiet" type="button" hidden>Sign out</button>
     <span id="edit-actions" class="edit-actions" hidden>
       <button id="edit-cancel" class="btn" type="button">Cancel</button>
       <button id="edit-save" class="btn btn-primary" type="button">Save changes</button>
@@ -44,6 +46,49 @@
 </div>
 
 <main id="editor" class="editor" aria-label="Layout editor" hidden></main>
+
+<dialog id="signin-dialog" class="modal" aria-labelledby="signin-title">
+  <form data-role="form" novalidate>
+    <h2 id="signin-title">Sign in to edit</h2>
+    <div data-role="ready">
+      <p class="modal-text">Enter the admin password to rearrange the dashboard.</p>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" name="password" autocomplete="current-password" maxlength="72" required>
+      </label>
+    </div>
+    <div data-role="locked" hidden>
+      <p class="modal-text">Editing is locked because no admin password has been set yet.</p>
+      <p class="modal-text">Whoever runs this server can set one: create a hash with
+        <code>outpost-hub hash-password</code>, put it in the <code>OUTPOST_ADMIN_PASSWORD_HASH</code>
+        environment variable, and restart.</p>
+    </div>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-role="cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" data-role="submit">Sign in</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="admin-dialog" class="modal" aria-labelledby="admin-title">
+  <form data-role="form" novalidate>
+    <h2 id="admin-title">Admin panel</h2>
+    <label class="field">
+      <span>Dashboard title</span>
+      <input type="text" name="title" maxlength="100" required value="{{.Title}}" autocomplete="off">
+    </label>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-small" data-role="signout">Sign out</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-role="close">Close</button>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="icon-dialog" class="icon-dialog" aria-labelledby="icon-dialog-title">
   <form method="dialog">

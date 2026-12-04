@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/novapixel1010/outpost-hub/internal/caddy"
@@ -203,5 +204,47 @@ func TestApplyLayoutIcons(t *testing.T) {
 	cfg = layoutCfg()
 	if err := ApplyLayout(&cfg, Layout{Icons: map[string]string{"plex.lan": "/icons/plex-0123456789ab.png"}}, knownIn(&cfg), nil); err == nil {
 		t.Error("expected rejection without icon store")
+	}
+}
+
+func TestApplyLayoutNames(t *testing.T) {
+	cfg := layoutCfg()
+	l := Layout{Names: map[string]string{
+		"plex.lan":  "  Plex Media  ",
+		"jelly.lan": "", // back to the hostname
+		"new.lan":   "Brand New",
+	}}
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Services["plex.lan"].Name != "Plex Media" || cfg.Services["plex.lan"].Group != "Media" {
+		t.Errorf("plex %+v", cfg.Services["plex.lan"])
+	}
+	if cfg.Services["jelly.lan"].Name != "" {
+		t.Errorf("jelly name not reset")
+	}
+	d := Build(cfg, layoutHosts, nil)
+	names := map[string]string{}
+	for _, g := range d.Groups {
+		for _, it := range g.Services {
+			names[it.Host] = it.Name
+		}
+	}
+	if names["jelly.lan"] != "Jelly" || names["new.lan"] != "Brand New" {
+		t.Errorf("names %v", names)
+	}
+	for name, names := range map[string]map[string]string{
+		"too long":     {"plex.lan": strings.Repeat("x", 101)},
+		"control char": {"plex.lan": "a\x00b"},
+		"unknown host": {"evil.example": "x"},
+	} {
+		cfg := layoutCfg()
+		before := cfg.Clone()
+		if err := ApplyLayout(&cfg, Layout{Names: names}, knownIn(&cfg), nil); !errors.Is(err, ErrInvalidLayout) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !reflect.DeepEqual(cfg, before) {
+			t.Errorf("%s: config changed", name)
+		}
 	}
 }

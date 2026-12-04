@@ -4,6 +4,8 @@
   "use strict";
 
   var startBtn, actions, saveBtn, cancelBtn, bar, errBox, editor, dashboard, search;
+  var adminBtn, signoutBtn, signinDlg, adminDlg;
+  var afterSignIn = null; // what to do once signed in
   var state = null; // working copy while editing; null when not editing
   var dirty = false;
   var saving = false;
@@ -22,8 +24,18 @@
     search = document.getElementById("filter");
     if (!startBtn || !editor) return;
 
+    adminBtn = document.getElementById("admin-open");
+    signoutBtn = document.getElementById("signout");
     startBtn.hidden = false;
-    startBtn.addEventListener("click", start);
+    startBtn.addEventListener("click", function () {
+      if (signedIn()) start();
+      else openSignIn(start);
+    });
+    adminBtn.addEventListener("click", openAdmin);
+    signoutBtn.addEventListener("click", signOut);
+    setupSignIn();
+    setupAdmin();
+    updateAuthUI();
     cancelBtn.addEventListener("click", cancel);
     saveBtn.addEventListener("click", save);
     window.addEventListener("beforeunload", function (e) {
@@ -44,10 +56,16 @@
     startBtn.disabled = true;
     fetch("/api/layout", { headers: { Accept: "application/json" }, cache: "no-store" })
       .then(function (r) {
+        if (r.status === 401) {
+          setSignedIn(false);
+          openSignIn(start);
+          return null;
+        }
         if (!r.ok) throw new Error("Couldn’t load the layout (" + r.status + ").");
         return r.json();
       })
       .then(function (data) {
+        if (!data) return;
         state = fromServer(data);
         dirty = false;
         setMode(true);
@@ -80,6 +98,7 @@
     if (search) search.disabled = on || !document.querySelector(".card");
     if (!keepError) showError("");
     if (!on) editor.innerHTML = "";
+    updateAuthUI();
   }
 
   function showError(msg, withReload) {
@@ -111,7 +130,7 @@
 
   function item(s) {
     return {
-      host: s.host, name: s.name, icon: s.icon || "", iconRef: s.icon_ref || "", iconChanged: false,
+      host: s.host, name: s.name, origName: s.name, icon: s.icon || "", iconRef: s.icon_ref || "", iconChanged: false,
       description: s.description || "", group: s.group
     };
   }
@@ -217,6 +236,13 @@
   function save() {
     if (!state || saving) return;
     showError("");
+    var longName = allItems().filter(function (it) { return it.name.trim().length > 100; })[0];
+    if (longName) {
+      showError("“" + longName.name.slice(0, 20) + "…” is too long for a name (100 characters max).");
+      var ni = editor.querySelector('[data-focus="name:' + longName.host + '"]');
+      if (ni) ni.focus();
+      return;
+    }
     var seen = {};
     for (var i = 0; i < state.groups.length; i++) {
       var g = state.groups[i];
@@ -243,7 +269,8 @@
         return { name: g.name.trim(), services: g.items.map(function (it) { return it.host; }) };
       }),
       hidden: state.hidden.map(function (it) { return it.host; }),
-      icons: changedIcons()
+      icons: changedIcons(),
+      names: changedNames()
     };
 
     saving = true;
@@ -259,6 +286,13 @@
           if (r.ok) {
             dirty = false;
             location.reload();
+            return;
+          }
+          if (r.status === 401) {
+            // Keep the edits: sign in again, then save once more.
+            setSignedIn(false);
+            showError("Your session ended. Sign in again, then click Save changes.");
+            openSignIn(null);
             return;
           }
           showError(data.error || "Saving failed (" + r.status + ").", r.status === 409);
@@ -412,7 +446,27 @@
       btn.addEventListener("click", function () { openIconDialog(it); });
       icon = btn;
     }
-    var text = el("span", { class: "text" }, [el("span", { class: "name" }, it.name)]);
+    var nameEl;
+    if (editableIcon) {
+      nameEl = el("input", {
+        type: "text", class: "name name-input", value: it.name, maxlength: "100", spellcheck: "false",
+        "aria-label": "Name of " + it.host, "data-focus": "name:" + it.host,
+        placeholder: "Automatic name"
+      });
+      nameEl.addEventListener("input", function () {
+        it.name = nameEl.value;
+        dirty = true;
+      });
+      nameEl.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); nameEl.blur(); }
+        if (e.key === "Escape") { e.preventDefault(); nameEl.value = it.name = it.origName; }
+      });
+      // Don't start a card drag while selecting text in the box.
+      nameEl.addEventListener("mousedown", function (e) { e.stopPropagation(); });
+    } else {
+      nameEl = el("span", { class: "name" }, it.name);
+    }
+    var text = el("span", { class: "text" }, [nameEl]);
     if (it.description) text.appendChild(el("span", { class: "desc" }, it.description));
     text.appendChild(el("span", { class: "host" }, it.host));
     return el("div", { class: "card-body" }, [icon, text]);
@@ -445,6 +499,176 @@
 
   var MAX_UPLOAD = 5 * 1024 * 1024;
   var dlg, dlgItem = null, dlgPending = null, dlgSeq = 0;
+
+  function allItems() {
+    var out = state.hidden.slice();
+    state.groups.forEach(function (g) { out = out.concat(g.items); });
+    return out;
+  }
+
+  function changedNames() {
+    var out = {};
+    allItems().forEach(function (it) {
+      var n = it.name.trim();
+      if (n !== it.origName) out[it.host] = n; // "" = name from the hostname
+    });
+    return out;
+  }
+
+  // ---- sign-in, sign-out and the Admin panel ----
+
+  function signedIn() { return document.body.dataset.signedIn === "true"; }
+
+  function setSignedIn(on) {
+    document.body.dataset.signedIn = on ? "true" : "false";
+    updateAuthUI();
+  }
+
+  function updateAuthUI() {
+    if (!adminBtn) return;
+    var on = signedIn();
+    adminBtn.hidden = !on;
+    signoutBtn.hidden = !on || !!state; // while editing, sign out from the Admin panel
+  }
+
+  function dialogPart(d, role) { return d.querySelector('[data-role="' + role + '"]'); }
+
+  function modalError(d, msg) {
+    var box = dialogPart(d, "error");
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+
+  function setupSignIn() {
+    signinDlg = document.getElementById("signin-dialog");
+    var form = dialogPart(signinDlg, "form");
+    var pw = form.elements.password;
+    dialogPart(signinDlg, "cancel").addEventListener("click", function () { signinDlg.close(); });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (!pw.value) {
+        modalError(signinDlg, "Enter the password.");
+        pw.focus();
+        return;
+      }
+      var submit = dialogPart(signinDlg, "submit");
+      submit.disabled = true;
+      modalError(signinDlg, "");
+      fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ password: pw.value })
+      })
+        .then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t sign in (" + r.status + ").");
+            pw.value = "";
+            setSignedIn(true);
+            var next = afterSignIn;
+            afterSignIn = null;
+            signinDlg.close();
+            if (next) next();
+          });
+        })
+        .catch(function (err) {
+          modalError(signinDlg, err instanceof TypeError ? "Couldn’t reach Outpost Hub. Try again." : err.message);
+          pw.select();
+        })
+        .then(function () { submit.disabled = false; });
+    });
+    signinDlg.addEventListener("close", function () {
+      pw.value = "";
+      if (afterSignIn) { afterSignIn = null; startBtn.focus(); }
+    });
+  }
+
+  function openSignIn(next) {
+    var configured = document.body.dataset.authConfigured === "true";
+    afterSignIn = next;
+    dialogPart(signinDlg, "ready").hidden = !configured;
+    dialogPart(signinDlg, "locked").hidden = configured;
+    dialogPart(signinDlg, "submit").hidden = !configured;
+    dialogPart(signinDlg, "cancel").textContent = configured ? "Cancel" : "Close";
+    modalError(signinDlg, "");
+    signinDlg.showModal();
+    if (configured) dialogPart(signinDlg, "form").elements.password.focus();
+  }
+
+  function setupAdmin() {
+    adminDlg = document.getElementById("admin-dialog");
+    var form = dialogPart(adminDlg, "form");
+    var input = form.elements.title;
+    var titleEl = document.getElementById("site-title");
+    dialogPart(adminDlg, "close").addEventListener("click", function () { adminDlg.close(); });
+    dialogPart(adminDlg, "signout").addEventListener("click", signOut);
+    input.addEventListener("input", function () { dialogPart(adminDlg, "status").textContent = ""; });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var title = input.value.trim();
+      modalError(adminDlg, "");
+      if (!title) {
+        modalError(adminDlg, "The title can’t be blank.");
+        input.focus();
+        return;
+      }
+      var submit = dialogPart(adminDlg, "submit");
+      submit.disabled = true;
+      dialogPart(adminDlg, "status").textContent = "Saving…";
+      fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ title: title })
+      })
+        .then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (r.status === 401) {
+              setSignedIn(false);
+              adminDlg.close();
+              openSignIn(openAdmin);
+              return;
+            }
+            if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
+            titleEl.textContent = d.title;
+            document.title = d.title;
+            input.value = d.title;
+            dialogPart(adminDlg, "status").textContent = "Saved. The new title is live.";
+            // Only the title changed, so an open Edit session can still save.
+            if (state && state.version === d.previous_version) state.version = d.version;
+          });
+        })
+        .catch(function (err) {
+          dialogPart(adminDlg, "status").textContent = "";
+          modalError(adminDlg, err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+  }
+
+  function openAdmin() {
+    if (!signedIn()) { openSignIn(openAdmin); return; }
+    var input = dialogPart(adminDlg, "form").elements.title;
+    input.value = document.getElementById("site-title").textContent;
+    dialogPart(adminDlg, "status").textContent = "";
+    modalError(adminDlg, "");
+    adminDlg.showModal();
+    input.focus();
+    input.select();
+  }
+
+  function signOut() {
+    if (state && dirty && !window.confirm("Sign out and discard your unsaved layout changes?")) return;
+    fetch("/api/auth/logout", { method: "POST" })
+      // Leave edit mode even if the request failed; a reload shows the real state.
+      .catch(function () {})
+      .then(function () {
+        if (adminDlg.open) adminDlg.close();
+        state = null;
+        dirty = false;
+        setMode(false);
+        setSignedIn(false);
+        startBtn.focus();
+      });
+  }
 
   function changedIcons() {
     var out = {};
