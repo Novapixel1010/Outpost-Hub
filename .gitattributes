@@ -1,0 +1,4 @@
+# The vendored Rive runtime and generated animation (see web/rive/).
+web/rive/runtime/** linguist-vendored -diff
+*.wasm binary
+*.riv binary

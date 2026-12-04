@@ -1,0 +1,1543 @@
+// Edit mode: rename and reorder groups, move cards, hide and restore them.
+// The dashboard itself never depends on this script.
+(function () {
+  "use strict";
+
+  var startBtn, actions, saveBtn, cancelBtn, bar, errBox, editor, dashboard, search;
+  var adminBtn, signoutBtn, signinDlg, adminDlg, setupDlg;
+  var afterSignIn = null; // what to do once signed in
+  var state = null; // working copy while editing; null when not editing
+  var dirty = false;
+  var saving = false;
+  var dragHost = null;
+  var nextGroupId = 1;
+
+  document.addEventListener("DOMContentLoaded", function () {
+    startBtn = document.getElementById("edit-start");
+    actions = document.getElementById("edit-actions");
+    saveBtn = document.getElementById("edit-save");
+    cancelBtn = document.getElementById("edit-cancel");
+    bar = document.getElementById("edit-bar");
+    errBox = document.getElementById("edit-error");
+    editor = document.getElementById("editor");
+    dashboard = document.getElementById("dashboard");
+    search = document.getElementById("filter");
+    if (!startBtn || !editor) return;
+
+    adminBtn = document.getElementById("admin-open");
+    signoutBtn = document.getElementById("signout");
+    startBtn.hidden = false;
+    startBtn.addEventListener("click", function () {
+      if (signedIn()) start();
+      else openSignIn(start);
+    });
+    adminBtn.addEventListener("click", openAdmin);
+    signoutBtn.addEventListener("click", signOut);
+    setupSignIn();
+    setupFirstRun();
+    setupAdmin();
+    updateAuthUI();
+    cancelBtn.addEventListener("click", cancel);
+    saveBtn.addEventListener("click", save);
+    window.addEventListener("beforeunload", function (e) {
+      if (state && dirty && !saving) { e.preventDefault(); e.returnValue = ""; }
+    });
+    setupIconDialog();
+    setupRiveDialog();
+    // A fresh install: ask for the admin password straight away.
+    if (setupRequired()) openSetup(null);
+    document.addEventListener("keydown", function (e) {
+      // Esc in the icon dialog closes only the dialog.
+      if (document.querySelector("dialog[open]")) return;
+      if (e.key === "Escape" && state && !e.defaultPrevented &&
+          !(e.target && e.target.matches && e.target.matches("input, select"))) cancel();
+    });
+  });
+
+  // ---- entering and leaving edit mode ----
+
+  function start() {
+    startBtn.disabled = true;
+    fetch("/api/layout", { headers: { Accept: "application/json" }, cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 401) {
+          setSignedIn(false);
+          openSignIn(start);
+          return null;
+        }
+        if (!r.ok) throw new Error("Couldn’t load the layout (" + r.status + ").");
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data) return;
+        state = fromServer(data);
+        dirty = false;
+        setMode(true);
+        render();
+        var first = editor.querySelector(".group-name");
+        if (first) first.focus();
+      })
+      .catch(function (err) {
+        window.alert(err.message + " Try again in a moment.");
+      })
+      .then(function () { startBtn.disabled = false; });
+  }
+
+  function cancel() {
+    if (!state || saving) return;
+    if (dirty && !window.confirm("Discard your unsaved layout changes?")) return;
+    state = null;
+    dirty = false;
+    setMode(false);
+    startBtn.focus();
+  }
+
+  function setMode(on, keepError) {
+    document.body.classList.toggle("editing", on);
+    startBtn.hidden = on;
+    actions.hidden = !on;
+    bar.hidden = !on && !keepError;
+    editor.hidden = !on;
+    dashboard.hidden = on;
+    if (search) search.disabled = on || !document.querySelector(".card");
+    if (!keepError) showError("");
+    if (!on) editor.innerHTML = "";
+    updateAuthUI();
+  }
+
+  function showError(msg, withReload) {
+    errBox.textContent = "";
+    errBox.hidden = !msg;
+    if (!msg) return;
+    errBox.appendChild(document.createTextNode(msg + " "));
+    if (withReload) {
+      var b = el("button", { type: "button", class: "btn btn-small" }, "Reload");
+      b.addEventListener("click", function () { dirty = false; location.reload(); });
+      errBox.appendChild(b);
+    }
+    bar.hidden = false;
+  }
+
+  // ---- state ----
+
+  function fromServer(d) {
+    return {
+      version: d.version,
+      defaultGroup: d.default_group,
+      showHidden: false,
+      groups: (d.groups || []).map(function (g) {
+        return { id: nextGroupId++, orig: g.name, name: g.name, items: g.services.map(item) };
+      }),
+      hidden: (d.hidden || []).map(item)
+    };
+  }
+
+  function item(s) {
+    return {
+      host: s.host, name: s.name, origName: s.name, icon: s.icon || "", iconRef: s.icon_ref || "", iconChanged: false,
+      riveAsset: s.rive_asset || "", riveTrigger: s.rive_trigger || "hover", riveChanged: false,
+      description: s.description || "", group: s.group
+    };
+  }
+
+  function findItem(host) {
+    for (var i = 0; i < state.groups.length; i++) {
+      var items = state.groups[i].items;
+      for (var j = 0; j < items.length; j++) {
+        if (items[j].host === host) return { list: items, index: j, group: state.groups[i] };
+      }
+    }
+    for (var k = 0; k < state.hidden.length; k++) {
+      if (state.hidden[k].host === host) return { list: state.hidden, index: k, group: null };
+    }
+    return null;
+  }
+
+  function groupById(id) {
+    for (var i = 0; i < state.groups.length; i++) if (state.groups[i].id === id) return state.groups[i];
+    return null;
+  }
+
+  function changed(focusKey) {
+    dirty = true;
+    showError("");
+    render(focusKey);
+  }
+
+  // Moves a card to group g (null = hidden) at index (default: end).
+  function moveTo(host, g, index) {
+    var at = findItem(host);
+    if (!at) return;
+    var it = at.list.splice(at.index, 1)[0];
+    var list = g ? g.items : state.hidden;
+    if (g) it.group = g.name;
+    if (index == null || index > list.length) index = list.length;
+    list.splice(index, 0, it);
+  }
+
+  function shift(host, delta) {
+    var at = findItem(host);
+    var to = at.index + delta;
+    if (to < 0 || to >= at.list.length) return;
+    var it = at.list.splice(at.index, 1)[0];
+    at.list.splice(to, 0, it);
+    changed(focusKeyFor(delta < 0 ? "up" : "down", host, to, at.list.length));
+  }
+
+  // After a move, keep focus on the same control, or its twin at the edge.
+  function focusKeyFor(dir, host, index, len) {
+    if (dir === "up" && index === 0) return "down:" + host;
+    if (dir === "down" && index === len - 1) return "up:" + host;
+    return dir + ":" + host;
+  }
+
+  function shiftGroup(g, delta) {
+    var i = state.groups.indexOf(g);
+    var to = i + delta;
+    if (to < 0 || to >= state.groups.length) return;
+    state.groups.splice(i, 1);
+    state.groups.splice(to, 0, g);
+    var dir = delta < 0 ? "gup" : "gdown";
+    if (to === 0) dir = "gdown";
+    if (to === state.groups.length - 1) dir = "gup";
+    changed(dir + ":" + g.id);
+  }
+
+  function addGroup() {
+    var base = "New group", name = base, n = 2;
+    while (state.groups.some(function (g) { return g.name.trim() === name; })) name = base + " " + n++;
+    var g = { id: nextGroupId++, orig: null, name: name, items: [] };
+    state.groups.push(g);
+    changed("gname:" + g.id);
+    var input = editor.querySelector('[data-focus="gname:' + g.id + '"]');
+    if (input) input.select();
+  }
+
+  // Group a restored card goes to by default: its old group, else the
+  // default group, else the first one.
+  function restoreTarget(it) {
+    var names = [it.group, state.defaultGroup];
+    for (var n = 0; n < names.length; n++) {
+      for (var i = 0; i < state.groups.length; i++) {
+        var g = state.groups[i];
+        if (g.name.trim() === names[n] || g.orig === names[n]) return g;
+      }
+    }
+    return state.groups[0] || null;
+  }
+
+  function restore(host, g) {
+    if (!g) {
+      var at = findItem(host);
+      g = { id: nextGroupId++, orig: null, name: at.list[at.index].group || state.defaultGroup || "Services", items: [] };
+      state.groups.push(g);
+    }
+    moveTo(host, g);
+    changed("hide:" + host);
+  }
+
+  // ---- saving ----
+
+  function save() {
+    if (!state || saving) return;
+    showError("");
+    var longName = allItems().filter(function (it) { return it.name.trim().length > 100; })[0];
+    if (longName) {
+      showError("“" + longName.name.slice(0, 20) + "…” is too long for a name (100 characters max).");
+      var ni = editor.querySelector('[data-focus="name:' + longName.host + '"]');
+      if (ni) ni.focus();
+      return;
+    }
+    var seen = {};
+    for (var i = 0; i < state.groups.length; i++) {
+      var g = state.groups[i];
+      var name = g.name.trim();
+      var problem = !name ? "Group names can’t be blank."
+        : name.length > 64 ? "“" + name.slice(0, 20) + "…” is too long (64 characters max)."
+        : seen[name] ? "There are two groups called “" + name + "”. Rename one of them."
+        : "";
+      if (problem) {
+        showError(problem);
+        var input = editor.querySelector('[data-focus="gname:' + g.id + '"]');
+        if (input) input.focus();
+        return;
+      }
+      seen[name] = true;
+    }
+
+    var body = {
+      version: state.version,
+      renames: state.groups
+        .filter(function (g) { return g.orig !== null && g.orig !== g.name.trim(); })
+        .map(function (g) { return { from: g.orig, to: g.name.trim() }; }),
+      groups: state.groups.map(function (g) {
+        return { name: g.name.trim(), services: g.items.map(function (it) { return it.host; }) };
+      }),
+      hidden: state.hidden.map(function (it) { return it.host; }),
+      icons: changedIcons(),
+      names: changedNames(),
+      rive: changedRive()
+    };
+
+    saving = true;
+    saveBtn.disabled = cancelBtn.disabled = true;
+    saveBtn.textContent = "Saving…";
+    fetch("/api/layout", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body)
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (data) {
+          if (r.ok) {
+            dirty = false;
+            location.reload();
+            return;
+          }
+          if (r.status === 401) {
+            // Keep the edits: sign in again, then save once more.
+            setSignedIn(false);
+            showError("Your session ended. Sign in again, then click Save changes.");
+            openSignIn(null);
+            return;
+          }
+          showError(data.error || "Saving failed (" + r.status + ").", r.status === 409);
+        });
+      })
+      .catch(function () {
+        showError("Couldn’t reach Outpost Hub, so nothing was saved. Check the connection and try again.");
+      })
+      .then(function () {
+        saving = false;
+        saveBtn.disabled = cancelBtn.disabled = false;
+        saveBtn.textContent = "Save changes";
+      });
+  }
+
+  // ---- rendering ----
+
+  function render(focusKey) {
+    var frag = document.createDocumentFragment();
+    var groupOptions = state.groups.map(function (g) { return { id: g.id, name: g.name.trim() || "(unnamed)" }; });
+
+    state.groups.forEach(function (g, gi) {
+      var nameInput = el("input", {
+        type: "text", class: "group-name", value: g.name, maxlength: "64",
+        "aria-label": "Group name", "data-focus": "gname:" + g.id, spellcheck: "false"
+      });
+      nameInput.addEventListener("input", function () {
+        g.name = nameInput.value;
+        dirty = true;
+        // Keep the "move to" menus in step without re-rendering mid-typing.
+        editor.querySelectorAll('option[value="' + g.id + '"]').forEach(function (o) {
+          o.textContent = g.name.trim() || "(unnamed)";
+        });
+      });
+      nameInput.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); nameInput.blur(); }
+        if (e.key === "Escape" && g.orig !== null) {
+          e.preventDefault();
+          nameInput.value = g.name = g.orig;
+          nameInput.dispatchEvent(new Event("input"));
+        }
+      });
+
+      var head = el("div", { class: "group-head" }, [
+        nameInput,
+        el("span", { class: "group-count" }, g.items.length + (g.items.length === 1 ? " card" : " cards")),
+        iconButton("↑", "Move group “" + g.name + "” up", "gup:" + g.id, gi === 0, function () { shiftGroup(g, -1); }),
+        iconButton("↓", "Move group “" + g.name + "” down", "gdown:" + g.id, gi === state.groups.length - 1, function () { shiftGroup(g, 1); })
+      ]);
+
+      var grid = el("ul", { class: "grid edit-grid", "aria-label": "Cards in " + (g.name || "group") });
+      g.items.forEach(function (it, i) {
+        grid.appendChild(cardEditor(it, g, i, groupOptions));
+      });
+      if (!g.items.length) {
+        grid.appendChild(el("li", { class: "drop-empty" },
+          g.orig === null ? "Drag cards here, or pick this group in a card’s menu."
+            : "Empty. This group disappears when you save."));
+      }
+      dropZone(grid, g);
+
+      frag.appendChild(el("section", { class: "group edit-group" }, [head, grid]));
+    });
+
+    var addBtn = el("button", { type: "button", class: "btn add-group", "data-focus": "addgroup" }, "+ Add group");
+    addBtn.addEventListener("click", addGroup);
+    frag.appendChild(addBtn);
+
+    // Hidden cards.
+    var n = state.hidden.length;
+    var toggle = el("button", {
+      type: "button", class: "btn hidden-toggle", "aria-expanded": String(state.showHidden),
+      "data-focus": "togglehidden"
+    }, (state.showHidden ? "Hide hidden cards" : "Show hidden") + " (" + n + ")");
+    toggle.addEventListener("click", function () {
+      state.showHidden = !state.showHidden;
+      render("togglehidden");
+    });
+    var hiddenSection = el("section", { class: "group hidden-group" }, [toggle]);
+    if (state.showHidden) {
+      var hgrid = el("ul", { class: "grid edit-grid", "aria-label": "Hidden cards" });
+      state.hidden.forEach(function (it) { hgrid.appendChild(hiddenCard(it, groupOptions)); });
+      if (!n) hgrid.appendChild(el("li", { class: "drop-empty" }, "Nothing is hidden. Drag a card here to hide it."));
+      dropZone(hgrid, null);
+      hiddenSection.appendChild(hgrid);
+    }
+    frag.appendChild(hiddenSection);
+
+    editor.textContent = "";
+    editor.appendChild(frag);
+    attachIconFallbacks(editor);
+
+    if (focusKey) {
+      var f = editor.querySelector('[data-focus="' + focusKey + '"]');
+      if (f) f.focus();
+    }
+  }
+
+  function cardEditor(it, g, i, groupOptions) {
+    var select = groupSelect(groupOptions, g.id, "Move “" + it.name + "” to group", "group:" + it.host);
+    select.addEventListener("change", function () {
+      var target = groupById(Number(select.value));
+      if (target && target !== g) {
+        moveTo(it.host, target);
+        changed("group:" + it.host);
+      }
+    });
+    var hide = el("button", { type: "button", class: "btn btn-small", "data-focus": "hide:" + it.host,
+      "aria-label": "Hide “" + it.name + "”" }, "Hide");
+    hide.addEventListener("click", function () {
+      moveTo(it.host, null);
+      // Focus the next card's Hide button so hiding several is quick.
+      var next = g.items[i] || g.items[i - 1];
+      changed(next ? "hide:" + next.host : "togglehidden");
+    });
+
+    var li = el("li", { class: "card edit-card", draggable: "true", "data-host": it.host }, [
+      cardBody(it, true),
+      el("div", { class: "card-controls" }, [
+        iconButton("↑", "Move “" + it.name + "” up", "up:" + it.host, i === 0, function () { shift(it.host, -1); }),
+        iconButton("↓", "Move “" + it.name + "” down", "down:" + it.host, i === g.items.length - 1, function () { shift(it.host, 1); }),
+        riveButton(it),
+        select,
+        hide
+      ])
+    ]);
+    draggable(li, it.host);
+    return li;
+  }
+
+  function hiddenCard(it, groupOptions) {
+    var target = restoreTarget(it);
+    var select = groupSelect(groupOptions, target ? target.id : null, "Group to restore “" + it.name + "” to", "group:" + it.host);
+    var btn = el("button", { type: "button", class: "btn btn-small btn-primary", "data-focus": "hide:" + it.host,
+      "aria-label": "Show “" + it.name + "” again" }, "Unhide");
+    btn.addEventListener("click", function () {
+      restore(it.host, groupById(Number(select.value)));
+    });
+    var li = el("li", { class: "card edit-card is-hidden", draggable: "true", "data-host": it.host }, [
+      cardBody(it),
+      el("div", { class: "card-controls" }, state.groups.length ? [select, btn] : [btn])
+    ]);
+    draggable(li, it.host);
+    return li;
+  }
+
+  function cardBody(it, editableIcon) {
+    var icon = iconBadge(it.name, it.icon);
+    if (editableIcon) {
+      var btn = el("button", { type: "button", class: "icon-edit", "data-focus": "icon:" + it.host,
+        "aria-label": "Change icon for “" + it.name + "”", title: "Change icon" }, [icon]);
+      btn.addEventListener("click", function () { openIconDialog(it); });
+      icon = btn;
+    }
+    var nameEl;
+    if (editableIcon) {
+      nameEl = el("input", {
+        type: "text", class: "name name-input", value: it.name, maxlength: "100", spellcheck: "false",
+        "aria-label": "Name of " + it.host, "data-focus": "name:" + it.host,
+        placeholder: "Automatic name"
+      });
+      nameEl.addEventListener("input", function () {
+        it.name = nameEl.value;
+        dirty = true;
+      });
+      nameEl.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); nameEl.blur(); }
+        if (e.key === "Escape") { e.preventDefault(); nameEl.value = it.name = it.origName; }
+      });
+      // Don't start a card drag while selecting text in the box.
+      nameEl.addEventListener("mousedown", function (e) { e.stopPropagation(); });
+    } else {
+      nameEl = el("span", { class: "name" }, it.name);
+    }
+    var text = el("span", { class: "text" }, [nameEl]);
+    if (it.description) text.appendChild(el("span", { class: "desc" }, it.description));
+    text.appendChild(el("span", { class: "host" }, it.host));
+    return el("div", { class: "card-body" }, [icon, text]);
+  }
+
+  function groupSelect(options, selectedId, label, focus) {
+    var s = el("select", { class: "group-select", "aria-label": label, "data-focus": focus });
+    options.forEach(function (o) {
+      var opt = el("option", { value: String(o.id) }, o.name);
+      if (o.id === selectedId) opt.selected = true;
+      s.appendChild(opt);
+    });
+    return s;
+  }
+
+  function iconButton(text, label, focus, disabled, onClick) {
+    var b = el("button", { type: "button", class: "icon-btn icon-btn-small", "aria-label": label, title: label, "data-focus": focus }, text);
+    b.disabled = disabled;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  function iconBadge(name, src) {
+    var icon = el("span", { class: "icon", "data-letter": initial(name) });
+    if (src) icon.appendChild(el("img", { src: src, alt: "", width: "40", height: "40" }));
+    return icon;
+  }
+
+  // ---- icon upload dialog ----
+
+  var MAX_UPLOAD = 5 * 1024 * 1024;
+  var dlg, dlgItem = null, dlgPending = null, dlgSeq = 0;
+
+  function allItems() {
+    var out = state.hidden.slice();
+    state.groups.forEach(function (g) { out = out.concat(g.items); });
+    return out;
+  }
+
+  function changedNames() {
+    var out = {};
+    allItems().forEach(function (it) {
+      var n = it.name.trim();
+      if (n !== it.origName) out[it.host] = n; // "" = name from the hostname
+    });
+    return out;
+  }
+
+  // ---- sign-in, sign-out and the Admin panel ----
+
+  function signedIn() { return document.body.dataset.signedIn === "true"; }
+
+  function setSignedIn(on) {
+    document.body.dataset.signedIn = on ? "true" : "false";
+    updateAuthUI();
+  }
+
+  function updateAuthUI() {
+    if (!adminBtn) return;
+    var on = signedIn();
+    adminBtn.hidden = !on;
+    signoutBtn.hidden = !on || !!state; // while editing, sign out from the Admin panel
+  }
+
+  function dialogPart(d, role) { return d.querySelector('[data-role="' + role + '"]'); }
+
+  function modalError(d, msg) {
+    var box = dialogPart(d, "error");
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+
+  function setupSignIn() {
+    signinDlg = document.getElementById("signin-dialog");
+    var form = dialogPart(signinDlg, "form");
+    var pw = form.elements.password;
+    dialogPart(signinDlg, "cancel").addEventListener("click", function () { signinDlg.close(); });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (!pw.value) {
+        modalError(signinDlg, "Enter the password.");
+        pw.focus();
+        return;
+      }
+      var submit = dialogPart(signinDlg, "submit");
+      submit.disabled = true;
+      modalError(signinDlg, "");
+      fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ password: pw.value })
+      })
+        .then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t sign in (" + r.status + ").");
+            pw.value = "";
+            setSignedIn(true);
+            var next = afterSignIn;
+            afterSignIn = null;
+            signinDlg.close();
+            if (next) next();
+          });
+        })
+        .catch(function (err) {
+          modalError(signinDlg, err instanceof TypeError ? "Couldn’t reach Outpost Hub. Try again." : err.message);
+          pw.select();
+        })
+        .then(function () { submit.disabled = false; });
+    });
+    signinDlg.addEventListener("close", function () {
+      pw.value = "";
+      if (afterSignIn) { afterSignIn = null; startBtn.focus(); }
+    });
+  }
+
+  function openSignIn(next) {
+    if (setupRequired()) { openSetup(next); return; }
+    var configured = document.body.dataset.authConfigured === "true";
+    afterSignIn = next;
+    dialogPart(signinDlg, "ready").hidden = !configured;
+    dialogPart(signinDlg, "locked").hidden = configured;
+    dialogPart(signinDlg, "submit").hidden = !configured;
+    dialogPart(signinDlg, "cancel").textContent = configured ? "Cancel" : "Close";
+    modalError(signinDlg, "");
+    signinDlg.showModal();
+    if (configured) dialogPart(signinDlg, "form").elements.password.focus();
+  }
+
+  // ---- first-run setup: create the admin password ----
+
+  function setupRequired() { return document.body.dataset.setupRequired === "true"; }
+
+  function checkNewPassword(pw, again) {
+    if (pw.length < 8) return "Use at least 8 characters.";
+    if (pw !== again) return "The two passwords don’t match.";
+    return "";
+  }
+
+  function setupFirstRun() {
+    setupDlg = document.getElementById("setup-dialog");
+    if (!setupDlg) return;
+    var form = dialogPart(setupDlg, "form");
+    var pw = form.elements.password, again = form.elements.confirm;
+    dialogPart(setupDlg, "cancel").addEventListener("click", function () { setupDlg.close(); });
+    setupDlg.addEventListener("close", function () {
+      pw.value = "";
+      again.value = "";
+      afterSignIn = null;
+    });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var problem = checkNewPassword(pw.value, again.value);
+      modalError(setupDlg, problem);
+      if (problem) { (pw.value.length < 8 ? pw : again).focus(); return; }
+      var submit = dialogPart(setupDlg, "submit");
+      submit.disabled = true;
+      fetch("/api/auth/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ password: pw.value })
+      })
+        .then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (r.status === 409) {
+              // Someone else finished setup first: sign in instead.
+              document.body.dataset.setupRequired = "false";
+              document.body.dataset.authConfigured = "true";
+              var next = afterSignIn;
+              setupDlg.close();
+              openSignIn(next);
+              modalError(signinDlg, d.error || "An admin password has already been set. Sign in instead.");
+              return;
+            }
+            if (!r.ok) throw new Error(d.error || "Couldn’t save the password (" + r.status + ").");
+            document.body.dataset.setupRequired = "false";
+            document.body.dataset.authConfigured = "true";
+            var after = afterSignIn;
+            setupDlg.close();
+            setSignedIn(!!d.signed_in);
+            if (after && d.signed_in) after();
+            else if (d.signed_in) adminBtn.focus();
+          });
+        })
+        .catch(function (err) {
+          modalError(setupDlg, err instanceof TypeError ? "Couldn’t reach Outpost Hub. Try again." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+  }
+
+  function openSetup(next) {
+    if (!setupDlg) return;
+    modalError(setupDlg, "");
+    setupDlg.showModal();
+    afterSignIn = next; // after showModal: closing an open dialog clears it
+    dialogPart(setupDlg, "form").elements.password.focus();
+  }
+
+  // ---- Caddy connection (Admin panel, General) ----
+
+  var caddy = null; // { saved, edited, seq, check } once set up
+  // A change the dashboard behind the panel doesn't show yet (a new Caddy
+  // endpoint, Rive animations on or off): reload when it closes.
+  var reloadOnClose = false;
+
+  function setupCaddy() {
+    var form = dialogPart(adminDlg, "caddy-form");
+    if (!form) return;
+    var input = form.elements.caddy_admin_url;
+    var testBtn = dialogPart(adminDlg, "caddy-test");
+    var saveBtn2 = dialogPart(adminDlg, "caddy-submit");
+    var box = dialogPart(adminDlg, "caddy-status");
+    caddy = { saved: null, edited: false, seq: 0 };
+
+    function show(state, pill, detail) {
+      box.dataset.state = state;
+      dialogPart(adminDlg, "caddy-pill").textContent = pill;
+      dialogPart(adminDlg, "caddy-detail").textContent = detail || "";
+    }
+    function busy(on) { testBtn.disabled = on; saveBtn2.disabled = on; }
+    function when(st) {
+      var d = st.checked_at ? new Date(st.checked_at) : null;
+      return d && !isNaN(d) && d.getFullYear() > 1 ? " Checked at " + d.toLocaleTimeString() + "." : "";
+    }
+    function showStatus(st, note) {
+      if (st.connected) {
+        var n = st.discovered_count;
+        show("connected", "Connected • " + n + (n === 1 ? " service" : " services") + " discovered",
+          (note ? note + " " : "") + "Via " + st.endpoint + "." + when(st));
+      } else {
+        show("disconnected", "Not connected",
+          (note ? note + " " : "") + (st.error || "Unknown error.") + when(st));
+      }
+    }
+    // Responses can arrive out of order; only the latest one counts.
+    function request(url, opts, onDone) {
+      var my = ++caddy.seq;
+      busy(true);
+      showBox("caddy-error", "");
+      show("checking", "Checking…", "");
+      return fetch(url, opts)
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return null; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t check the connection (" + r.status + ").");
+            return d;
+          });
+        })
+        .then(function (d) { if (d && my === caddy.seq) onDone(d); })
+        .catch(function (err) {
+          if (my !== caddy.seq) return;
+          show("unknown", "Not checked", "");
+          showBox("caddy-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message);
+        })
+        .then(function () { if (my === caddy.seq) busy(false); });
+    }
+
+    caddy.check = function () {
+      request("/api/admin/caddy/status", { headers: { Accept: "application/json" }, cache: "no-store" }, function (st) {
+        caddy.saved = st.endpoint || "";
+        if (!caddy.edited) input.value = caddy.saved;
+        showStatus(st);
+      });
+    };
+
+    input.addEventListener("input", function () { caddy.edited = true; showBox("caddy-error", ""); });
+
+    testBtn.addEventListener("click", function () {
+      var addr = input.value.trim();
+      if (!addr) { showBox("caddy-error", "Enter an address to test."); input.focus(); return; }
+      request("/api/admin/caddy/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ caddy_admin_url: addr })
+      }, function (st) {
+        showStatus(st, st.endpoint !== caddy.saved ? "Tested, not saved yet." : "");
+      });
+    });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var addr = input.value.trim();
+      if (!addr) { showBox("caddy-error", "Enter the Caddy admin endpoint."); input.focus(); return; }
+      request("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ caddy_admin_url: addr })
+      }, function (d) {
+        var changed = d.caddy_admin_url !== caddy.saved;
+        caddy.saved = d.caddy_admin_url;
+        caddy.edited = false;
+        input.value = d.caddy_admin_url;
+        if (changed) reloadOnClose = true;
+        if (state && state.version === d.previous_version) state.version = d.version;
+        showStatus(d.caddy, changed ? "Saved. The dashboard refreshes when you close this panel." : "Saved.");
+      });
+    });
+
+    adminDlg.addEventListener("close", function () {
+      caddy.seq++; // ignore answers that arrive after closing
+      busy(false);
+      caddy.edited = false;
+      showBox("caddy-error", "");
+    });
+  }
+
+  // ---- Theme tab (Admin panel) ----
+  //
+  // The main theme is plain CSS (data-base-theme on <html>), previewed as
+  // soon as it's picked and never dependent on Rive. Rive animations have
+  // their own global switch; the Rive theme only matters while it's on.
+
+  var riveEnabled = false; // the saved global Rive switch
+
+  function setupTheme() {
+    var form = dialogPart(adminDlg, "theme-form");
+    if (!form) return;
+    var radios = Array.prototype.slice.call(form.querySelectorAll('input[name="base_theme"]'));
+    var box = form.elements.enable_rive;
+    var select = form.elements.rive_theme;
+    var dependent = dialogPart(adminDlg, "rive-dependent");
+    var submit = form.querySelector('[data-role="submit"]');
+    var status = form.querySelector('[data-role="status"]');
+    var error = form.querySelector('[data-role="error"]');
+    var root = document.documentElement;
+    var saved = { base: current(), rive: box.checked, pack: select.value };
+    riveEnabled = saved.rive;
+
+    function current() {
+      var r = radios.filter(function (x) { return x.checked; })[0];
+      return r ? r.value : root.dataset.baseTheme || "classic";
+    }
+    function say(msg) { status.textContent = msg; }
+    function fail(msg) { error.textContent = msg; error.hidden = !msg; }
+    // The Rive theme only applies while Rive is on: dim and disable it.
+    function syncRive() {
+      dependent.classList.toggle("is-off", !box.checked);
+      select.disabled = !box.checked;
+    }
+    function reset() {
+      radios.forEach(function (r) { r.checked = r.value === saved.base; });
+      box.checked = saved.rive;
+      select.value = saved.pack;
+      root.dataset.baseTheme = saved.base;
+      syncRive();
+    }
+
+    radios.forEach(function (r) {
+      r.addEventListener("change", function () {
+        root.dataset.baseTheme = current(); // live preview; Cancel/close without saving reverts it
+        say(current() !== saved.base ? "Previewing. Save to keep it." : "");
+        fail("");
+      });
+    });
+    box.addEventListener("change", function () { syncRive(); say(""); fail(""); });
+    select.addEventListener("change", function () { say(""); fail(""); });
+    syncRive();
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var body = { base_theme: current(), enable_rive: box.checked };
+      if (box.checked) body.rive_theme = select.value;
+      submit.disabled = true;
+      fail("");
+      say("Saving…");
+      fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body)
+      })
+        .then(function (r) {
+          if (r.status === 401) { say(""); reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
+            var riveChanged = !!d.enable_rive !== saved.rive || (d.enable_rive && d.rive_theme !== saved.pack);
+            saved = { base: d.base_theme, rive: !!d.enable_rive, pack: d.rive_theme };
+            riveEnabled = saved.rive;
+            reset();
+            if (riveChanged) reloadOnClose = true;
+            if (state && state.version === d.previous_version) state.version = d.version;
+            say("Saved. " + (riveChanged
+              ? (state ? "Animations change when the page reloads." : "Animations update when you close this panel.")
+              : "The theme is live for everyone."));
+          });
+        })
+        .catch(function (err) {
+          say("");
+          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+
+    adminDlg.addEventListener("close", function () {
+      reset(); // drop an unsaved preview
+      say("");
+      fail("");
+    });
+  }
+
+  // ---- change password (Admin panel, General) ----
+
+  function setupPasswordChange() {
+    var form = dialogPart(adminDlg, "pw-form");
+    if (!form) return; // the password is set outside the app
+    var cur = form.elements.current, pw = form.elements["new"], again = form.elements.confirm;
+    var submit = dialogPart(adminDlg, "pw-submit");
+    function clear() { cur.value = ""; pw.value = ""; again.value = ""; }
+    adminDlg.addEventListener("close", function () {
+      clear();
+      showBox("pw-error", "");
+      setText("pw-status", "");
+    });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      setText("pw-status", "");
+      var problem = !cur.value ? "Enter your current password." : checkNewPassword(pw.value, again.value);
+      showBox("pw-error", problem);
+      if (problem) return;
+      submit.disabled = true;
+      fetch("/api/auth/password", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ current: cur.value, "new": pw.value })
+      })
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t change the password (" + r.status + ").");
+            clear();
+            setText("pw-status", "Password changed. Every other browser has been signed out.");
+          });
+        })
+        .catch(function (err) {
+          showBox("pw-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub, so the password wasn’t changed." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+  }
+
+  function setupAdmin() {
+    adminDlg = document.getElementById("admin-dialog");
+    var form = dialogPart(adminDlg, "form");
+    var input = form.elements.title;
+    var titleEl = document.getElementById("site-title");
+    dialogPart(adminDlg, "close").addEventListener("click", function () { adminDlg.close(); });
+    dialogPart(adminDlg, "signout").addEventListener("click", signOut);
+    setupAdminTabs();
+    setupBackup();
+    setupPasswordChange();
+    setupCaddy();
+    setupTheme();
+    adminDlg.addEventListener("close", function () {
+      // Show the change, unless an edit session is open.
+      if (reloadOnClose && !state) window.location.reload();
+    });
+    input.addEventListener("input", function () { dialogPart(adminDlg, "status").textContent = ""; });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var title = input.value.trim();
+      modalError(adminDlg, "");
+      if (!title) {
+        modalError(adminDlg, "The title can’t be blank.");
+        input.focus();
+        return;
+      }
+      var submit = dialogPart(adminDlg, "submit");
+      submit.disabled = true;
+      dialogPart(adminDlg, "status").textContent = "Saving…";
+      fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ title: title })
+      })
+        .then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (r.status === 401) {
+              setSignedIn(false);
+              adminDlg.close();
+              openSignIn(openAdmin);
+              return;
+            }
+            if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
+            titleEl.textContent = d.title;
+            document.title = d.title;
+            input.value = d.title;
+            dialogPart(adminDlg, "status").textContent = "Saved. The new title is live.";
+            // Only the title changed, so an open Edit session can still save.
+            if (state && state.version === d.previous_version) state.version = d.version;
+          });
+        })
+        .catch(function (err) {
+          dialogPart(adminDlg, "status").textContent = "";
+          modalError(adminDlg, err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+  }
+
+  function openAdmin() {
+    if (!signedIn()) { openSignIn(openAdmin); return; }
+    var input = dialogPart(adminDlg, "form").elements.title;
+    input.value = document.getElementById("site-title").textContent;
+    dialogPart(adminDlg, "status").textContent = "";
+    modalError(adminDlg, "");
+    adminDlg.showModal();
+    if (caddy) caddy.check();
+    var tab = adminDlg.querySelector('[role="tab"][aria-selected="true"]');
+    if (tab && tab.id === "admin-tab-general") {
+      input.focus();
+      input.select();
+    } else if (tab) {
+      tab.focus();
+    }
+  }
+
+  // ---- Admin panel tabs ----
+
+  function setupAdminTabs() {
+    var tabs = Array.prototype.slice.call(adminDlg.querySelectorAll('[role="tab"]'));
+    function select(tab, focus) {
+      tabs.forEach(function (t) {
+        var on = t === tab;
+        t.setAttribute("aria-selected", on ? "true" : "false");
+        t.tabIndex = on ? 0 : -1;
+        document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+      });
+      if (focus) tab.focus();
+    }
+    tabs.forEach(function (t, i) {
+      t.addEventListener("click", function () { select(t, false); });
+      t.addEventListener("keydown", function (e) {
+        var next = null;
+        if (e.key === "ArrowRight") next = tabs[(i + 1) % tabs.length];
+        else if (e.key === "ArrowLeft") next = tabs[(i - 1 + tabs.length) % tabs.length];
+        else if (e.key === "Home") next = tabs[0];
+        else if (e.key === "End") next = tabs[tabs.length - 1];
+        if (next) { e.preventDefault(); select(next, true); }
+      });
+    });
+  }
+
+  // ---- Backup & Restore ----
+
+  // Messages can land below the fold of a tall dialog on short screens.
+  function reveal(el) { if (el.scrollIntoView) el.scrollIntoView({ block: "nearest" }); }
+
+  function showBox(role, msg) {
+    var box = dialogPart(adminDlg, role);
+    box.textContent = msg;
+    box.hidden = !msg;
+    if (msg) reveal(box);
+  }
+
+  function setText(role, msg) {
+    var el = dialogPart(adminDlg, role);
+    el.textContent = msg;
+    if (msg) reveal(el);
+  }
+
+  function formatBytes(n) {
+    if (n < 1024) return n + " bytes";
+    if (n < 1024 * 1024) return Math.round(n / 1024) + " KB";
+    return (n / 1024 / 1024).toFixed(1) + " MB";
+  }
+
+  // Session over: sign in again, then come back to this tab.
+  function reauth() {
+    setSignedIn(false);
+    adminDlg.close();
+    openSignIn(openAdmin);
+  }
+
+  function errorFrom(r, fallback) {
+    return r.json().catch(function () { return {}; }).then(function (d) {
+      throw new Error(d.error || fallback + " (" + r.status + ").");
+    });
+  }
+
+  function setupBackup() {
+    var backupBtn = dialogPart(adminDlg, "backup");
+    var fileInput = dialogPart(adminDlg, "restore-file");
+    var restoreBtn = dialogPart(adminDlg, "restore");
+    var nameEl = dialogPart(adminDlg, "restore-name");
+
+    backupBtn.addEventListener("click", function () {
+      backupBtn.disabled = true;
+      showBox("backup-error", "");
+      setText("backup-status", "Preparing backup…");
+      fetch("/api/backup", { headers: { Accept: "application/vnd.sqlite3" } })
+        .then(function (r) {
+          if (r.status === 401) { setText("backup-status", ""); reauth(); return; }
+          if (!r.ok) return errorFrom(r, "Couldn’t create a backup");
+          var m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
+          var name = m ? m[1] : "outpost-hub-backup.db";
+          return r.blob().then(function (blob) {
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = name;
+            a.hidden = true;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+            setText("backup-status", "Backup downloaded: " + name + " (" + formatBytes(blob.size) + ").");
+          });
+        })
+        .catch(function (err) {
+          setText("backup-status", "");
+          showBox("backup-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub, so no backup was made." : err.message);
+        })
+        .then(function () { backupBtn.disabled = false; });
+    });
+
+    fileInput.addEventListener("change", function () {
+      var f = fileInput.files[0];
+      showBox("restore-error", "");
+      setText("restore-status", "");
+      nameEl.textContent = f ? f.name + " (" + formatBytes(f.size) + ")" : "No file chosen";
+      restoreBtn.disabled = !f;
+    });
+
+    restoreBtn.addEventListener("click", function () {
+      var f = fileInput.files[0];
+      if (!f) return;
+      var question = "Replace the current dashboard with the backup “" + f.name + "”?\n\n" +
+        "The title, groups, card names, order, icons and hidden cards will all be replaced. " +
+        "Changes made since the backup was taken will be lost.";
+      if (state && dirty) question += "\n\nYour unsaved layout changes will be discarded.";
+      if (!window.confirm(question)) return;
+
+      var body = new FormData();
+      body.append("file", f);
+      restoreBtn.disabled = true;
+      fileInput.disabled = true;
+      showBox("restore-error", "");
+      setText("restore-status", "Checking and restoring the backup…");
+      fetch("/api/restore", { method: "POST", headers: { Accept: "application/json" }, body: body })
+        .then(function (r) {
+          if (r.status === 401) { setText("restore-status", ""); reauth(); return; }
+          if (!r.ok) return errorFrom(r, "Couldn’t restore the backup");
+          return r.json().then(function (d) {
+            setText("restore-status", "Restored “" + d.title + "”. Reloading the dashboard…");
+            // Everything on the page may have changed, including an open
+            // edit session, which can no longer be saved: start fresh.
+            dirty = false;
+            setTimeout(function () { window.location.reload(); }, 900);
+            return "done";
+          });
+        })
+        .then(function (done) {
+          if (done) return;
+          restoreBtn.disabled = !fileInput.files[0];
+          fileInput.disabled = false;
+        })
+        .catch(function (err) {
+          setText("restore-status", "");
+          showBox("restore-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was restored." : err.message);
+          restoreBtn.disabled = !fileInput.files[0];
+          fileInput.disabled = false;
+        });
+    });
+
+    adminDlg.addEventListener("close", function () {
+      showBox("backup-error", "");
+      showBox("restore-error", "");
+      setText("backup-status", "");
+      if (!fileInput.disabled) {
+        setText("restore-status", "");
+        fileInput.value = "";
+        nameEl.textContent = "No file chosen";
+        restoreBtn.disabled = true;
+      }
+    });
+  }
+
+  function signOut() {
+    if (state && dirty && !window.confirm("Sign out and discard your unsaved layout changes?")) return;
+    fetch("/api/auth/logout", { method: "POST" })
+      // Leave edit mode even if the request failed; a reload shows the real state.
+      .catch(function () {})
+      .then(function () {
+        if (adminDlg.open) adminDlg.close();
+        state = null;
+        dirty = false;
+        setMode(false);
+        setSignedIn(false);
+        startBtn.focus();
+      });
+  }
+
+  // ---- card animations (Rive), chosen per card in Edit mode ----
+  //
+  // HOW TO SWAP A CARD ANIMATION: open Edit mode, click ✨ on the card and
+  // pick another animation, or upload a .riv. Uploading a file with the
+  // same name as an existing one replaces it on every card that uses it.
+  // Uploads are kept in <data dir>/rive. Saved per card as rive_asset
+  // ("movie-watcher.riv" built in, "custom:<file>.riv" uploaded) and
+  // rive_trigger (hover, focus or always).
+
+  var riveDlg = null, riveItem = null, riveSeq = 0, riveList = null;
+  var TRIGGERS = { hover: "On hover or keyboard focus", focus: "On keyboard focus only", always: "Always" };
+
+  function riveButton(it) {
+    var label = "Animation for “" + it.name + "”" + (it.riveAsset ? ": " + riveLabel(it.riveAsset) : "");
+    var b = iconButton("✨", label, "rive:" + it.host, false, function () { openRiveDialog(it); });
+    b.classList.add("rive-btn");
+    if (it.riveAsset) b.classList.add("is-set");
+    return b;
+  }
+
+  function riveLabel(ref) {
+    var name = ref.replace(/^custom:/, "").replace(/\.riv$/, "").replace(/[-_]+/g, " ");
+    return name.charAt(0).toUpperCase() + name.slice(1) + (ref.indexOf("custom:") === 0 ? " (uploaded)" : "");
+  }
+
+  function changedRive() {
+    var out = {};
+    state.groups.concat([{ items: state.hidden }]).forEach(function (g) {
+      g.items.forEach(function (it) {
+        if (it.riveChanged) out[it.host] = { asset: it.riveAsset, trigger: it.riveAsset ? it.riveTrigger : "" };
+      });
+    });
+    return out;
+  }
+
+  function rpart(role) { return riveDlg.querySelector('[data-role="' + role + '"]'); }
+
+  function riveError(msg) {
+    var box = rpart("error");
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+
+  function setupRiveDialog() {
+    riveDlg = document.getElementById("rive-dialog");
+    if (!riveDlg) return;
+    var trig = rpart("trigger");
+    Object.keys(TRIGGERS).forEach(function (k) { trig.appendChild(el("option", { value: k }, TRIGGERS[k])); });
+    rpart("asset").addEventListener("change", function () {
+      trig.disabled = !rpart("asset").value;
+      riveError("");
+    });
+    rpart("file").addEventListener("change", function () {
+      var f = rpart("file").files[0];
+      if (f) uploadRive(f);
+    });
+    rpart("apply").addEventListener("click", function () {
+      if (!riveItem) return;
+      var asset = rpart("asset").value;
+      var trigger = asset ? trig.value : "hover";
+      if (asset !== riveItem.riveAsset || (asset && trigger !== riveItem.riveTrigger)) {
+        riveItem.riveAsset = asset;
+        riveItem.riveTrigger = trigger;
+        riveItem.riveChanged = true;
+        riveDlg.close("apply");
+      } else {
+        riveDlg.close("");
+      }
+    });
+    riveDlg.addEventListener("close", function () {
+      var host = riveItem && riveItem.host;
+      riveSeq++; // ignore uploads and lists that arrive after closing
+      riveItem = null;
+      if (riveDlg.returnValue === "apply") changed("rive:" + host);
+      else if (host) {
+        var b = editor.querySelector('[data-focus="rive:' + host + '"]');
+        if (b) b.focus();
+      }
+    });
+  }
+
+  function openRiveDialog(it) {
+    if (!riveDlg || typeof riveDlg.showModal !== "function") return;
+    riveItem = it;
+    riveDlg.returnValue = "";
+    rpart("name").textContent = it.name;
+    rpart("file").value = "";
+    rpart("status").textContent = "";
+    rpart("off-note").hidden = riveEnabled;
+    riveError("");
+    rpart("trigger").value = it.riveTrigger || "hover";
+    rpart("trigger").disabled = !it.riveAsset;
+    fillRiveOptions(it.riveAsset);
+    riveDlg.showModal();
+    loadRiveList(it.riveAsset);
+  }
+
+  // fillRiveOptions lists None, the built-in animations and the uploaded
+  // ones, selecting ref. A saved reference that's missing stays listed.
+  function fillRiveOptions(ref) {
+    var sel = rpart("asset");
+    sel.textContent = "";
+    sel.appendChild(el("option", { value: "" }, "None"));
+    var assets = (riveList && riveList.assets) || [];
+    var groups = [["Built in", assets.filter(function (a) { return !a.custom; })],
+      ["Uploaded", assets.filter(function (a) { return a.custom; })]];
+    var found = !ref;
+    groups.forEach(function (g) {
+      if (!g[1].length) return;
+      var og = el("optgroup", { label: g[0] });
+      g[1].forEach(function (a) {
+        og.appendChild(el("option", { value: a.asset }, riveLabel(a.asset).replace(" (uploaded)", "") +
+          (a.custom ? " · " + kb(a.bytes) : "")));
+        if (a.asset === ref) found = true;
+      });
+      sel.appendChild(og);
+    });
+    if (!found) sel.appendChild(el("option", { value: ref }, riveLabel(ref) + " (missing)"));
+    sel.value = ref || "";
+  }
+
+  function loadRiveList(select) {
+    var my = ++riveSeq;
+    return fetch("/api/rive", { headers: { Accept: "application/json" }, cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 401) { riveDlg.close(); setSignedIn(false); showError("Your session ended. Sign in again, then click Save changes."); openSignIn(null); return null; }
+        if (!r.ok) throw new Error("Couldn’t list the animations (" + r.status + ").");
+        return r.json();
+      })
+      .then(function (d) {
+        if (!d || my !== riveSeq) return;
+        riveList = d;
+        fillRiveOptions(select);
+        rpart("trigger").disabled = !rpart("asset").value;
+        rpart("folder").textContent = d.folder;
+      })
+      .catch(function (err) { if (my === riveSeq) riveError(err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message); });
+  }
+
+  function uploadRive(file) {
+    riveError("");
+    var max = (riveList && riveList.max_size) || 8 << 20;
+    if (!/\.riv$/i.test(file.name)) { riveError("Choose a .riv file (exported from Rive)."); return; }
+    if (!file.size) { riveError("That file is empty."); return; }
+    if (file.size > max) { riveError("That file is " + kb(file.size) + ". Animations can be at most " + kb(max) + "."); return; }
+    var my = ++riveSeq;
+    var fd = new FormData();
+    fd.append("file", file);
+    rpart("status").textContent = "Uploading…";
+    fetch("/api/rive", { method: "POST", body: fd, headers: { Accept: "application/json" } })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (my !== riveSeq) return;
+          if (r.status === 401) throw new Error("Your session ended. Close this, sign in again and retry.");
+          if (!r.ok) throw new Error(d.error || "Upload failed (" + r.status + ").");
+          var a = d.asset;
+          return loadRiveList(a.asset).then(function () {
+            rpart("trigger").disabled = false;
+            rpart("status").textContent = (d.replaced ? "Replaced " : "Uploaded ") + a.name + " · " + kb(a.bytes) +
+              (d.replaced ? ". Every card using it gets the new version." : ". Click Use this animation, then Save changes.");
+          });
+        });
+      })
+      .catch(function (err) {
+        if (my !== riveSeq) return;
+        rpart("status").textContent = "";
+        riveError(err instanceof TypeError ? "Couldn’t reach Outpost Hub. Check the connection and try again." : err.message);
+      })
+      .then(function () { rpart("file").value = ""; });
+  }
+
+  function changedIcons() {
+    var out = {};
+    state.groups.concat([{ items: state.hidden }]).forEach(function (g) {
+      g.items.forEach(function (it) { if (it.iconChanged) out[it.host] = it.iconRef; });
+    });
+    return out;
+  }
+
+  function part(role) { return dlg.querySelector('[data-role="' + role + '"]'); }
+
+  function setupIconDialog() {
+    dlg = document.getElementById("icon-dialog");
+    if (!dlg) return;
+    part("file").addEventListener("change", function () {
+      var f = part("file").files[0];
+      if (f) uploadIcon(f);
+    });
+    part("apply").addEventListener("click", function () {
+      if (!dlgItem || !dlgPending) return;
+      setItemIcon(dlgItem, dlgPending, dlgPending);
+      dlg.close("apply");
+    });
+    part("remove").addEventListener("click", function () {
+      if (!dlgItem) return;
+      setItemIcon(dlgItem, "", "");
+      dlg.close("remove");
+    });
+    dlg.addEventListener("close", function () {
+      var host = dlgItem && dlgItem.host;
+      dlgSeq++; // ignore uploads that finish after closing
+      dlgItem = dlgPending = null;
+      if (dlg.returnValue === "apply" || dlg.returnValue === "remove") changed("icon:" + host);
+      else if (host) {
+        var b = editor.querySelector('[data-focus="icon:' + host + '"]');
+        if (b) b.focus();
+      }
+    });
+  }
+
+  function setItemIcon(it, ref, url) {
+    it.iconRef = ref;
+    it.icon = url;
+    it.iconChanged = true;
+  }
+
+  function openIconDialog(it) {
+    if (!dlg || typeof dlg.showModal !== "function") return;
+    dlgItem = it;
+    dlgPending = null;
+    dlg.returnValue = "";
+    part("name").textContent = it.name;
+    swapIcon(part("current"), it.name, it.icon);
+    swapIcon(part("preview"), it.name, "");
+    part("preview").classList.add("icon-empty");
+    part("file").value = "";
+    part("status").textContent = "";
+    dialogError("");
+    part("apply").disabled = true;
+    part("remove").hidden = !it.iconRef;
+    dlg.showModal();
+  }
+
+  function swapIcon(slot, name, src) {
+    slot.textContent = "";
+    slot.dataset.letter = initial(name);
+    if (src) {
+      var img = el("img", { src: src, alt: "", width: "72", height: "72" });
+      img.addEventListener("error", function () { img.remove(); });
+      slot.appendChild(img);
+    }
+  }
+
+  function dialogError(msg) {
+    var box = part("error");
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+
+  function uploadIcon(file) {
+    dialogError("");
+    part("apply").disabled = true;
+    dlgPending = null;
+    if (file.size > MAX_UPLOAD) {
+      dialogError("That file is " + kb(file.size) + ". Images can be at most 5 MB.");
+      return;
+    }
+    var seq = ++dlgSeq;
+    var fd = new FormData();
+    fd.append("name", dlgItem.host);
+    fd.append("file", file);
+    part("status").textContent = "Uploading…";
+    fetch("/api/icons", { method: "POST", body: fd, headers: { Accept: "application/json" } })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (seq !== dlgSeq) return;
+          if (!r.ok) throw new Error(d.error || "Upload failed (" + r.status + ").");
+          dlgPending = d.icon;
+          swapIcon(part("preview"), dlgItem.name, d.icon);
+          part("preview").classList.remove("icon-empty");
+          part("status").textContent = d.resized
+            ? "Resized from " + d.source_width + "×" + d.source_height + " to " + d.width + "×" + d.height + " px · " + kb(d.bytes)
+            : "Kept at " + d.width + "×" + d.height + " px · " + kb(d.bytes);
+          part("apply").disabled = false;
+          part("apply").focus();
+        });
+      })
+      .catch(function (err) {
+        if (seq !== dlgSeq) return;
+        part("status").textContent = "";
+        dialogError(err instanceof TypeError ? "Couldn’t reach Outpost Hub. Check the connection and try again." : err.message);
+      });
+  }
+
+  function kb(n) {
+    return n < 1024 ? n + " bytes" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
+  }
+
+  // ---- drag and drop (mouse); every move also has a button ----
+
+  function draggable(li, host) {
+    li.addEventListener("dragstart", function (e) {
+      if (e.target.closest && e.target.closest("select, input, button")) return;
+      dragHost = host;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", host);
+      li.classList.add("dragging");
+    });
+    li.addEventListener("dragend", function () {
+      dragHost = null;
+      li.classList.remove("dragging");
+      editor.querySelectorAll(".drop-before, .drop-after, .drop-target").forEach(function (n) {
+        n.classList.remove("drop-before", "drop-after", "drop-target");
+      });
+    });
+  }
+
+  function dropZone(grid, g) {
+    function position(e) {
+      var card = e.target.closest && e.target.closest(".edit-card");
+      if (!card || !grid.contains(card) || card.dataset.host === dragHost) return { card: null };
+      var r = card.getBoundingClientRect();
+      // Grids flow left to right, so compare horizontally when cards share a row.
+      var after = r.width < grid.clientWidth * 0.9
+        ? e.clientX > r.left + r.width / 2
+        : e.clientY > r.top + r.height / 2;
+      return { card: card, after: after };
+    }
+    grid.addEventListener("dragover", function (e) {
+      if (!dragHost) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      grid.classList.add("drop-target");
+      grid.querySelectorAll(".drop-before, .drop-after").forEach(function (n) { n.classList.remove("drop-before", "drop-after"); });
+      var p = position(e);
+      if (p.card) p.card.classList.add(p.after ? "drop-after" : "drop-before");
+    });
+    grid.addEventListener("dragleave", function (e) {
+      if (!grid.contains(e.relatedTarget)) grid.classList.remove("drop-target");
+    });
+    grid.addEventListener("drop", function (e) {
+      if (!dragHost) return;
+      e.preventDefault();
+      var host = dragHost;
+      var p = position(e);
+      var list = g ? g.items : state.hidden;
+      var index = list.length;
+      if (p.card) {
+        index = list.findIndex(function (x) { return x.host === p.card.dataset.host; }) + (p.after ? 1 : 0);
+        var from = findItem(host);
+        // Removing the card first shifts later positions in the same list.
+        if (from.list === list && from.index < index) index--;
+      }
+      moveTo(host, g, index);
+      changed();
+    });
+  }
+
+  // ---- helpers ----
+
+  function el(tag, attrs, children) {
+    var n = document.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) {
+      if (k === "value") n.value = attrs[k];
+      else n.setAttribute(k, attrs[k]);
+    });
+    if (children != null) {
+      (Array.isArray(children) ? children : [children]).forEach(function (c) {
+        n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+      });
+    }
+    return n;
+  }
+
+  function initial(name) {
+    var m = /[\p{L}\p{N}]/u.exec(name || "");
+    return m ? m[0].toUpperCase() : "?";
+  }
+
+  function attachIconFallbacks(root) {
+    root.querySelectorAll(".icon img").forEach(function (img) {
+      if (img.complete && img.naturalWidth === 0 && img.src) img.remove();
+      else img.addEventListener("error", function () { img.remove(); });
+    });
+  }
+})();

@@ -1,0 +1,5 @@
+/outpost-hub
+/bin/
+/config.toml
+*.test
+docker/.env

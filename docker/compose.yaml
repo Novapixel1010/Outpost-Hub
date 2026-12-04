@@ -1,0 +1,54 @@
+# Outpost Hub (Home Portal), run with:
+#
+#   docker compose -f docker/compose.yaml up -d --build
+#
+# See docker/README.md for connecting to Caddy's admin API.
+
+services:
+  outpost-hub:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: outpost-hub:latest
+    container_name: outpost-hub
+    restart: unless-stopped
+    ports:
+      - "${OUTPOST_HOST_PORT:-8080}:8080"
+    environment:
+      OUTPOST_PORT: "8080"
+      OUTPOST_CONFIG: /data/config.toml
+      # Inside the container, "localhost" is this container, not Caddy.
+      # Option A (default): Caddy runs on the Docker host.
+      # Option B: Caddy runs in a container; use http://caddy:2019 and
+      #           uncomment the `networks` sections below.
+      # Option C: a Unix socket, unix:///run/caddy/admin.sock, with its
+      #           folder mounted under `volumes`.
+      # Applied on first start and when changed; otherwise the address
+      # saved in the Admin panel is kept.
+      OUTPOST_CADDY_API: ${OUTPOST_CADDY_API:-http://host.docker.internal:2019}
+      # Optional. By default you create the admin password in the browser
+      # on first start. To set it here instead, put a hash in docker/.env
+      # in single quotes (bcrypt hashes contain "$"):
+      #   OUTPOST_ADMIN_PASSWORD_HASH='$2a$10$...'
+      # Make one with: docker run --rm -i outpost-hub hash-password
+      OUTPOST_ADMIN_PASSWORD_HASH: ${OUTPOST_ADMIN_PASSWORD_HASH:-}
+    extra_hosts:
+      # Makes host.docker.internal resolve to the Docker host on Linux.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # config.toml, dashboard.db and icons/ persist here; created on first start.
+      - outpost-data:/data
+      # Option C: share Caddy's admin socket folder.
+      # - /run/caddy:/run/caddy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # networks: [caddy]
+
+volumes:
+  outpost-data:
+
+# Option B: join the network your Caddy container is on.
+# networks:
+#   caddy:
+#     external: true

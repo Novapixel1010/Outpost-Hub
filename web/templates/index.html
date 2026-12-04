@@ -1,0 +1,384 @@
+<!doctype html>
+{{- /* The main (base) theme is plain CSS (data-base-theme), so it never depends on Rive. */}}
+<html lang="en" data-base-theme="{{.BaseTheme}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}}</title>
+<link rel="icon" href="/static/icons/outpost.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css?v={{.Version}}">
+<script src="/static/app.js?v={{.Version}}" defer></script>
+<script src="/static/edit.js?v={{.Version}}" defer></script>
+{{- if .Rive}}
+<script src="/static/motion.js?v={{.Version}}" defer></script>
+{{- end}}
+</head>
+<body{{with .Rive}} data-rive-runtime="{{.Runtime}}" data-rive-wasm="{{.Wasm}}" data-rive-wasm-fallback="{{.WasmFallback}}"{{end}} data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}">
+<header class="top">
+  <div class="brand">
+  {{- /* The logo is inline SVG coloured by the main theme's CSS variables. */}}
+  {{- if and .Rive .Rive.Badge}}
+    {{- /* motion.js may draw the Rive theme's animated badge over the logo; same size either way. */}}
+    <span class="brand-mark" id="brand-mark" data-badge="{{.Rive.Badge}}" data-warning="{{if $.Warning}}true{{else}}false{{end}}">
+      <svg class="logo" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect class="logo-tile" width="32" height="32" rx="8"/><path class="logo-house" d="M16 6 6 14v12h7v-7h6v7h7V14z"/></svg>
+    </span>
+  {{- else}}
+    <svg class="logo" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect class="logo-tile" width="32" height="32" rx="8"/><path class="logo-house" d="M16 6 6 14v12h7v-7h6v7h7V14z"/></svg>
+  {{- end}}
+    <h1 id="site-title">{{.Title}}</h1>
+  </div>
+  <div class="tools">
+    <label class="search">
+      <span class="visually-hidden">Search services</span>
+      <input id="filter" type="search" placeholder="Search…" autocomplete="off" {{if not .Total}}disabled{{end}}>
+    </label>
+    <button id="theme" class="icon-btn" type="button" title="Toggle light/dark" aria-label="Toggle light or dark theme">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>
+    </button>
+    {{- /* Shown by edit.js; editing needs JavaScript. */}}
+    <button id="edit-start" class="btn" type="button" hidden>
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>
+      Edit
+    </button>
+    <button id="admin-open" class="btn" type="button" hidden>Admin panel</button>
+    <button id="signout" class="btn btn-quiet" type="button" hidden>Sign out</button>
+    <span id="edit-actions" class="edit-actions" hidden>
+      <button id="edit-cancel" class="btn" type="button">Cancel</button>
+      <button id="edit-save" class="btn btn-primary" type="button">Save changes</button>
+    </span>
+  </div>
+</header>
+
+<div id="edit-bar" class="edit-bar" hidden>
+  <div class="edit-bar-inner">
+    <p class="edit-hint"><strong>Editing layout.</strong> Rename groups, move cards with the arrows, the group menu or by dragging, and hide what the family doesn’t need. Nothing changes until you save.</p>
+    <div id="edit-error" class="edit-error" role="alert" hidden></div>
+  </div>
+</div>
+
+<main id="editor" class="editor" aria-label="Layout editor" hidden></main>
+
+<dialog id="signin-dialog" class="modal" aria-labelledby="signin-title">
+  <form data-role="form" novalidate>
+    <h2 id="signin-title">Sign in to edit</h2>
+    <div data-role="ready">
+      <p class="modal-text">Enter the admin password to rearrange the dashboard.</p>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" name="password" autocomplete="current-password" maxlength="72" required>
+      </label>
+    </div>
+    <div data-role="locked" hidden>
+      <p class="modal-text">Editing is locked because no admin password has been set yet.</p>
+      <p class="modal-text">Whoever runs this server can set one: create a hash with
+        <code>outpost-hub hash-password</code>, put it in the <code>OUTPOST_ADMIN_PASSWORD_HASH</code>
+        environment variable, and restart.</p>
+    </div>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-role="cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" data-role="submit">Sign in</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="setup-dialog" class="modal" aria-labelledby="setup-title">
+  <form data-role="form" novalidate>
+    <h2 id="setup-title">Create the admin password</h2>
+    <p class="modal-text">Welcome to Outpost Hub. Choose the password for editing the dashboard and
+      opening the Admin panel. Anyone on your network can still view the dashboard without it.</p>
+    <input class="visually-hidden" type="text" name="username" value="admin" autocomplete="username" tabindex="-1" aria-hidden="true">
+    <label class="field">
+      <span>Password</span>
+      <input type="password" name="password" autocomplete="new-password" maxlength="72" required aria-describedby="setup-hint">
+    </label>
+    <label class="field">
+      <span>Type it again</span>
+      <input type="password" name="confirm" autocomplete="new-password" maxlength="72" required>
+    </label>
+    <p id="setup-hint" class="field-hint">At least 8 characters.</p>
+    <p class="callout-warn"><strong>Whoever creates the password first becomes the admin.</strong>
+      Do this before making the dashboard reachable from the internet.</p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-role="cancel">Not now</button>
+      <button type="submit" class="btn btn-primary" data-role="submit">Create password</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="admin-dialog" class="modal modal-wide" aria-labelledby="admin-title">
+  <h2 id="admin-title">Admin panel</h2>
+  <div class="tabs" role="tablist" aria-label="Admin panel sections">
+    <button type="button" class="tab" role="tab" id="admin-tab-general" aria-controls="admin-general" aria-selected="true">General</button>
+    <button type="button" class="tab" role="tab" id="admin-tab-theme" aria-controls="admin-theme" aria-selected="false" tabindex="-1">Theme</button>
+    <button type="button" class="tab" role="tab" id="admin-tab-backup" aria-controls="admin-backup" aria-selected="false" tabindex="-1">Backup &amp; Restore</button>
+  </div>
+
+  <div id="admin-general" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-general">
+  <form class="admin-section" data-role="form" novalidate>
+    <label class="field">
+      <span>Dashboard title</span>
+      <input type="text" name="title" maxlength="100" required value="{{.Title}}" autocomplete="off">
+    </label>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save title</button>
+    </div>
+  </form>
+
+  <form class="admin-section" data-role="caddy-form" aria-labelledby="caddy-heading" novalidate>
+    <h3 id="caddy-heading">Caddy connection</h3>
+    <label class="field">
+      <span>Caddy admin endpoint</span>
+      <input type="text" name="caddy_admin_url" placeholder="http://caddy:2019" autocomplete="off"
+        spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300" aria-describedby="caddy-hint">
+    </label>
+    <p id="caddy-hint" class="field-hint">A TCP URL like <code>http://caddy:2019</code>, or a shared Unix socket like <code>unix:///run/caddy/admin.sock</code>.</p>
+    <div class="caddy-status" data-role="caddy-status" data-state="unknown" role="status" aria-live="polite">
+      <span class="status-pill"><span class="status-dot" aria-hidden="true"></span><span data-role="caddy-pill">Not checked yet</span></span>
+      <p class="caddy-detail" data-role="caddy-detail"></p>
+    </div>
+    <p class="edit-error" data-role="caddy-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-role="caddy-test">Test connection</button>
+      <button type="submit" class="btn btn-primary" data-role="caddy-submit">Save endpoint</button>
+    </div>
+  </form>
+
+  <section class="admin-section" aria-labelledby="pw-heading">
+    <h3 id="pw-heading">Admin password</h3>
+    {{- if .PasswordSource}}
+    <p class="modal-text">The password is set by {{.PasswordSource}}, so it can only be changed there.</p>
+    {{- else}}
+    <form data-role="pw-form" novalidate>
+      <input class="visually-hidden" type="text" name="username" value="admin" autocomplete="username" tabindex="-1" aria-hidden="true">
+      <label class="field">
+        <span>Current password</span>
+        <input type="password" name="current" autocomplete="current-password" maxlength="72" required>
+      </label>
+      <label class="field">
+        <span>New password</span>
+        <input type="password" name="new" autocomplete="new-password" maxlength="72" required aria-describedby="pw-hint">
+      </label>
+      <label class="field">
+        <span>Type the new password again</span>
+        <input type="password" name="confirm" autocomplete="new-password" maxlength="72" required>
+      </label>
+      <p id="pw-hint" class="field-hint">At least 8 characters. Changing it signs out every other browser.</p>
+      <p class="icon-status" data-role="pw-status" role="status"></p>
+      <p class="edit-error" data-role="pw-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="submit" class="btn" data-role="pw-submit">Change password</button>
+      </div>
+    </form>
+    {{- end}}
+  </section>
+  </div>
+
+  <div id="admin-theme" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-theme" hidden>
+  <form class="admin-section theme-form" data-role="theme-form" novalidate>
+    <fieldset class="theme-group" aria-describedby="base-theme-hint">
+      <legend><h3>Main theme</h3> <span class="tag tag-ok">No Rive needed</span></legend>
+      <p id="base-theme-hint" class="field-hint">Colours and styling for everyone. Plain CSS: works with animations off.</p>
+      <div class="theme-options">
+        {{- range .BaseThemes}}
+        <label class="theme-option">
+          <input type="radio" name="base_theme" value="{{.}}" {{if eq . $.BaseTheme}}checked{{end}}>
+          <span class="theme-swatch" data-base-theme="{{.}}" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span class="theme-name">{{title .}}</span>
+        </label>
+        {{- end}}
+      </div>
+    </fieldset>
+
+    <fieldset class="theme-group" aria-describedby="rive-hint">
+      <legend><h3>Rive animations</h3></legend>
+      <label class="check">
+        <input type="checkbox" name="enable_rive" {{if .EnableRive}}checked{{end}} aria-describedby="rive-hint">
+        <span>Enable interactive Rive animations</span>
+      </label>
+      <p id="rive-hint" class="field-hint">The global switch for every Rive animation: the header badge and card characters.
+        While it’s off, no Rive code or <code>.riv</code> file is downloaded. Visitors can still turn animations off with the
+        switch at the bottom of the page, and they stay off on devices set to reduce motion.</p>
+      <div class="rive-dependent" data-role="rive-dependent">
+        <label class="field">
+          <span>Rive theme <span class="tag tag-rive" title="Only shows while Rive animations are enabled">Requires Rive</span></span>
+          <select name="rive_theme" aria-describedby="rive-theme-hint">
+            {{- range .RiveThemes}}
+            <option value="{{.}}" {{if eq . $.RiveTheme}}selected{{end}}>{{riveThemeLabel .}}</option>
+            {{- end}}
+          </select>
+        </label>
+        <p id="rive-theme-hint" class="field-hint">The animated header badge. Card characters are chosen per card in Edit mode (✨).</p>
+      </div>
+    </fieldset>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save theme</button>
+    </div>
+  </form>
+  </div>
+
+  <div id="admin-backup" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-backup" hidden>
+    <section class="admin-section" aria-labelledby="backup-heading">
+      <h3 id="backup-heading">Back up</h3>
+      <p class="modal-text">Download a copy of the dashboard: its title, themes and animation settings, groups,
+        and every card’s name, position, icon, animation and visibility. Take one before big changes.</p>
+      <p class="modal-text">Uploaded icon images, uploaded <code>.riv</code> animations and <code>config.toml</code>
+        aren’t included; back up the data folder to keep those too.</p>
+      <button type="button" class="btn" data-role="backup">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
+        Download backup
+      </button>
+      <p class="icon-status" data-role="backup-status" role="status"></p>
+      <p class="edit-error" data-role="backup-error" role="alert" hidden></p>
+    </section>
+
+    <section class="admin-section" aria-labelledby="restore-heading">
+      <h3 id="restore-heading">Restore</h3>
+      <div class="callout-danger" id="restore-warning">
+        <strong>Restoring replaces the current dashboard.</strong>
+        The title, themes, groups, card names, order, icons, animations and hidden cards all become what they were in the backup.
+        Anything changed since that backup is lost, and unsaved edits are discarded.
+      </div>
+      <div class="restore-pick">
+        <label class="btn file-pick">
+          Choose backup file…
+          <input type="file" data-role="restore-file" accept=".db,.sqlite,.sqlite3,application/vnd.sqlite3,application/x-sqlite3" aria-describedby="restore-warning">
+        </label>
+        <span class="restore-name" data-role="restore-name">No file chosen</span>
+      </div>
+      <button type="button" class="btn btn-danger" data-role="restore" disabled>Restore this backup</button>
+      <p class="icon-status" data-role="restore-status" role="status"></p>
+      <p class="edit-error" data-role="restore-error" role="alert" hidden></p>
+    </section>
+  </div>
+
+  <div class="dialog-actions dialog-foot">
+    <button type="button" class="btn btn-small" data-role="signout">Sign out</button>
+    <span class="spacer"></span>
+    <button type="button" class="btn" data-role="close">Close</button>
+  </div>
+</dialog>
+
+<dialog id="icon-dialog" class="icon-dialog" aria-labelledby="icon-dialog-title">
+  <form method="dialog">
+    <h2 id="icon-dialog-title">Icon for <span data-role="name"></span></h2>
+    <div class="icon-compare">
+      <figure>
+        <span class="icon icon-large" data-role="current"></span>
+        <figcaption>Current</figcaption>
+      </figure>
+      <span class="icon-arrow" aria-hidden="true">→</span>
+      <figure>
+        <span class="icon icon-large icon-empty" data-role="preview"></span>
+        <figcaption>New</figcaption>
+      </figure>
+    </div>
+    <label class="btn file-pick">
+      Choose image…
+      <input type="file" data-role="file" accept="image/png,image/webp,image/jpeg,image/gif" aria-describedby="icon-hint">
+    </label>
+    <p id="icon-hint" class="icon-hint">Recommended: 96×96 px square (PNG, WebP, or JPG). Larger images are automatically resized for fast loading.</p>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-small" data-role="remove">Remove icon</button>
+      <span class="spacer"></span>
+      <button type="submit" value="cancel" class="btn">Cancel</button>
+      <button type="button" class="btn btn-primary" data-role="apply" disabled>Use this icon</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="rive-dialog" class="icon-dialog rive-dialog" aria-labelledby="rive-dialog-title">
+  <form method="dialog">
+    <h2 id="rive-dialog-title">Animation for <span data-role="name"></span></h2>
+    <p class="callout-warn" data-role="off-note" hidden>Rive animations are off (Admin panel → Theme), so this
+      animation is saved but won’t play until they’re turned on.</p>
+    <label class="field">
+      <span>Animation <span class="tag tag-rive">Requires Rive</span></span>
+      <select data-role="asset"></select>
+    </label>
+    <label class="btn file-pick">
+      Upload .riv…
+      <input type="file" data-role="file" accept=".riv" aria-describedby="rive-hint">
+    </label>
+    <p id="rive-hint" class="icon-hint">A <code>.riv</code> file exported from Rive (format 7, up to 8 MB). It’s drawn 64×64 px,
+      peeking over the card’s top edge. Give it a state machine named <code>card</code> with a boolean input
+      <code>active</code> to show and hide it; otherwise its first animation plays while active.
+      Uploading a file with the same name swaps it on every card using it. Files are kept in
+      <code data-role="folder">the data folder’s rive/ folder</code>.</p>
+    <label class="field">
+      <span>Plays</span>
+      <select data-role="trigger"></select>
+    </label>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" value="cancel" class="btn">Cancel</button>
+      <button type="button" class="btn btn-primary" data-role="apply">Use this animation</button>
+    </div>
+  </form>
+</dialog>
+
+<main id="dashboard">
+{{if .Warning}}
+  <div class="notice" role="status">
+    <strong>Couldn’t reach Caddy.</strong> Showing the last known services.
+    <details><summary>Details</summary><code>{{.Warning}}</code></details>
+  </div>
+{{end}}
+
+{{range .Groups}}
+  <section class="group" aria-labelledby="g-{{.Name | slug}}">
+    <h2 id="g-{{.Name | slug}}">{{.Name}}</h2>
+    <ul class="grid">
+    {{range .Services}}
+      {{- /* RIVE CARD ANIMATION SLOT: a card with a .riv animation (set in Edit mode, ✨) gets
+           data-rive / data-rive-trigger; motion.js adds the canvas. Cards without one get nothing. */}}
+      <li class="card" data-search="{{.Name}} {{.Description}} {{.Host}} {{.Group}}"
+        {{- with index $.RiveCards .Host}} data-rive="{{.URL}}" data-rive-trigger="{{.Trigger}}"{{end}}>
+        <!-- RIVE CARD ANIMATION SLOT -->
+        <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">
+          <span class="icon" data-letter="{{initial .Name}}">
+            {{with iconURL .Icon}}<img src="{{.}}" alt="" loading="lazy" width="40" height="40">{{end}}
+          </span>
+          <span class="text">
+            <span class="name">{{.Name}}</span>
+            {{if .Description}}<span class="desc">{{.Description}}</span>{{end}}
+            <span class="host">{{.Host}}</span>
+          </span>
+        </a>
+      </li>
+    {{end}}
+    </ul>
+  </section>
+{{else}}
+  <div class="empty">
+    <h2>No services yet</h2>
+    <p>Outpost Hub lists the sites your Caddy server proxies.
+    Make sure Caddy’s admin API is reachable, or add services with a
+    <code>url</code> in <code>{{.ConfigPath}}</code>.</p>
+  </div>
+{{end}}
+  <p id="no-match" class="empty" hidden>No services match your search.</p>
+</main>
+
+<footer class="foot">
+  {{.Total}} service{{if ne .Total 1}}s{{end}} · Outpost Hub {{.Version}}
+  {{- if .Rive}}<span id="motion-control" class="motion-control"> · <button id="motion-toggle" class="foot-btn" type="button">Animations: On</button></span>{{end}}
+</footer>
+</body>
+</html>

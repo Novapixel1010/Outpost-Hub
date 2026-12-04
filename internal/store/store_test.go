@@ -1,0 +1,761 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/novapixel1010/outpost-hub/internal/config"
+)
+
+type fixedBase struct {
+	mu  sync.Mutex
+	cfg config.Config
+}
+
+func (b *fixedBase) Get() config.Config {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cfg.Clone()
+}
+
+func (b *fixedBase) set(fn func(*config.Config)) {
+	b.mu.Lock()
+	fn(&b.cfg)
+	b.mu.Unlock()
+}
+
+func seedBase() *fixedBase {
+	c := config.Default()
+	c.Title = "From TOML"
+	c.Defaults.GroupOrder = []string{"Media", "Home"}
+	c.Services["plex.home.arpa"] = config.Service{Name: "Plex", Group: "Media", Order: 10, Icon: "plex"}
+	c.Services["router"] = config.Service{Name: "Router", URL: "http://192.168.1.1"}
+	return &fixedBase{cfg: c}
+}
+
+func openTest(t *testing.T, dir string, base Base) *DB {
+	t.Helper()
+	db, err := Open(context.Background(), filepath.Join(dir, FileName), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestFirstRunImportAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	base := seedBase()
+	db := openTest(t, dir, base)
+	cfg, v1 := db.Snapshot()
+	if cfg.Title != "From TOML" || cfg.Services["plex.home.arpa"].Name != "Plex" ||
+		cfg.Services["router"].URL != "http://192.168.1.1" || len(cfg.Defaults.GroupOrder) != 2 {
+		t.Fatalf("import: %+v", cfg)
+	}
+	// Deployment settings come from config.toml.
+	if cfg.CaddyAdminURL != base.cfg.CaddyAdminURL {
+		t.Fatal("deployment settings not merged")
+	}
+
+	err := db.Update(context.Background(), v1, func(c *config.Config) error {
+		c.Title = "From DB"
+		c.Defaults.GroupOrder = []string{"Home"}
+		s := c.Services["plex.home.arpa"]
+		s.Hidden = true
+		c.Services["plex.home.arpa"] = s
+		delete(c.Services, "router")
+		c.Services["NAS.Lan"] = config.Service{Group: "Home", Order: 20, Description: "it's \"quoted\"; DROP TABLE services;--"}
+		c.CaddyAdminURL = "http://saved:2019"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if db.Version() == v1 {
+		t.Fatal("version unchanged after save")
+	}
+	if err := db.Update(context.Background(), v1, func(*config.Config) error { return nil }); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale version: %v", err)
+	}
+
+	// config.toml now says something else; the database wins, except
+	// that hosts it doesn't know are added.
+	base.set(func(c *config.Config) {
+		c.Title = "Changed TOML"
+		c.Services["new.lan"] = config.Service{Name: "New"}
+	})
+	db.Close()
+	db2 := openTest(t, dir, base)
+	cfg = db2.Get()
+	if cfg.Title != "From DB" || !cfg.Services["plex.home.arpa"].Hidden || len(cfg.Defaults.GroupOrder) != 1 {
+		t.Fatalf("not persisted: %+v", cfg)
+	}
+	if got := cfg.Services["nas.lan"].Description; !strings.Contains(got, "DROP TABLE") {
+		t.Fatalf("host not normalized or text mangled: %+v", cfg.Services)
+	}
+	if cfg.Services["new.lan"].Name != "New" {
+		t.Fatal("new config.toml service not added")
+	}
+	// "router" was deleted in the DB but is still in config.toml: it's back.
+	if _, ok := cfg.Services["router"]; !ok {
+		t.Fatal("config.toml service not re-added")
+	}
+	// The Caddy address is a dashboard setting now and outlives config.toml.
+	if cfg.CaddyAdminURL != "http://saved:2019" {
+		t.Fatalf("caddy address not persisted: %q", cfg.CaddyAdminURL)
+	}
+}
+
+func TestUpdateValidationLeavesStateAlone(t *testing.T) {
+	db := openTest(t, t.TempDir(), seedBase())
+	before, v := db.Snapshot()
+	err := db.Update(context.Background(), v, func(c *config.Config) error {
+		c.Title = "half"
+		c.Services["bad"] = config.Service{URL: "not a url"}
+		return nil
+	})
+	if err == nil {
+		t.Fatal("invalid URL accepted")
+	}
+	after, v2 := db.Snapshot()
+	if after.Title != before.Title || v2 != v {
+		t.Fatal("failed update changed state")
+	}
+}
+
+func backupBytes(t *testing.T, db *DB) []byte {
+	t.Helper()
+	b, err := db.Backup(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(data)) != b.Size {
+		t.Fatalf("size %d, read %d", b.Size, len(data))
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// leftovers lists temporary files in dir.
+func leftovers(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+func TestBackupAndRestore(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	ctx := context.Background()
+	if err := db.Update(ctx, "", func(c *config.Config) error { c.Title = "Before backup"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	snap := backupBytes(t, db)
+	if !bytes.HasPrefix(snap, []byte(sqliteHeader)) {
+		t.Fatal("backup is not a SQLite file")
+	}
+	if l := leftovers(t, dir); len(l) != 0 {
+		t.Fatalf("backup left files behind: %v", l)
+	}
+
+	if err := db.Update(ctx, "", func(c *config.Config) error {
+		c.Title = "After backup"
+		delete(c.Services, "plex.home.arpa")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v := db.Version()
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := db.Get()
+	if cfg.Title != "Before backup" || cfg.Services["plex.home.arpa"].Name != "Plex" {
+		t.Fatalf("restore: %+v", cfg)
+	}
+	if db.Version() == v {
+		t.Fatal("version must change on restore so open editors reload")
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName+".pre-restore")); err != nil {
+		t.Fatal("previous database not kept")
+	}
+	if a, b := modeOf(t, db.Path()), modeOf(t, db.Path()+".pre-restore"); a != b {
+		t.Errorf("restored file mode %v, previous %v", a, b)
+	}
+	if l := leftovers(t, dir); len(l) != 0 {
+		t.Fatalf("restore left files behind: %v", l)
+	}
+	// The connection works after the swap, and changes persist.
+	if err := db.Update(ctx, "", func(c *config.Config) error { c.Title = "After restore"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if got := openTest(t, dir, seedBase()).Get().Title; got != "After restore" {
+		t.Fatalf("after reopen: %q", got)
+	}
+}
+
+func TestRestoreRejects(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	ctx := context.Background()
+	good := backupBytes(t, db)
+	if err := db.Update(ctx, "", func(c *config.Config) error { c.Title = "Live"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := os.ReadFile(db.Path())
+
+	// A plain SQLite database that isn't ours.
+	other := filepath.Join(t.TempDir(), "other.db")
+	odb, _ := sql.Open("sqlite", dsn(other, false))
+	odb.Exec(`CREATE TABLE settings (x)`)
+	odb.Close()
+	otherBytes, _ := os.ReadFile(other)
+
+	// Ours, but with bad data in it.
+	badTitle := withSQL(t, good, `UPDATE settings SET title = ''`)
+	badOrder := withSQL(t, good, `UPDATE settings SET group_order = 'nope'`)
+	badURL := withSQL(t, good, `INSERT INTO services (host, url) VALUES ('x.lan', 'javascript-ish')`)
+	future := withSQL(t, good, `PRAGMA user_version = 99`)
+	noTable := withSQL(t, good, `DROP TABLE services`)
+
+	// Damage a page past the header.
+	corrupt := append([]byte(nil), good...)
+	for i := 100; i < len(corrupt) && i < 4096*2; i++ {
+		corrupt[i] ^= 0x5a
+	}
+
+	// Damage the last page only, so the file opens and the integrity
+	// check is what notices. Two pages of data are needed for that.
+	big := withSQL(t, good, `INSERT INTO services (host, description) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 40) SELECT 'h' || i || '.lan', printf('%.500c', 'x') FROM n`)
+	late := append([]byte(nil), big...)
+	for i := len(late) - 3000; i < len(late)-8; i++ {
+		late[i] ^= 0xff
+	}
+
+	cases := map[string][]byte{
+		"late":      late,
+		"empty":     {},
+		"text":      []byte("hello, this is not a database at all"),
+		"header":    []byte(sqliteHeader),
+		"truncated": good[:len(good)/2],
+		"corrupt":   corrupt,
+		"other":     otherBytes,
+		"title":     badTitle,
+		"order":     badOrder,
+		"url":       badURL,
+		"future":    future,
+		"notable":   noTable,
+	}
+	for name, data := range cases {
+		err := db.Restore(ctx, bytes.NewReader(data))
+		if !errors.Is(err, ErrInvalidBackup) {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if db.Get().Title != "Live" {
+			t.Fatalf("%s: state changed", name)
+		}
+		if l := leftovers(t, dir); len(l) != 0 {
+			t.Fatalf("%s: left files behind: %v", name, l)
+		}
+		if _, err := os.Stat(db.Path() + ".pre-restore"); err == nil {
+			t.Fatalf("%s: live database was moved", name)
+		}
+	}
+	if now, _ := os.ReadFile(db.Path()); !bytes.Equal(now, live) {
+		t.Fatal("live database file changed")
+	}
+}
+
+// withSQL returns a copy of a database file with stmt applied.
+func withSQL(t *testing.T, data []byte, stmt string) []byte {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "x.db")
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn(p, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(stmt); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	out, _ := os.ReadFile(p)
+	return out
+}
+
+func TestRestoreDropsExtraSchema(t *testing.T) {
+	db := openTest(t, t.TempDir(), seedBase())
+	ctx := context.Background()
+	// A trigger in the upload must not come along into the live database.
+	evil := withSQL(t, backupBytes(t, db),
+		`CREATE TRIGGER t AFTER UPDATE ON settings BEGIN DELETE FROM services; END`)
+	if err := db.Restore(ctx, bytes.NewReader(evil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Update(ctx, "", func(c *config.Config) error { c.Title = "x"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(db.Get().Services) == 0 {
+		t.Fatal("trigger from the backup ran")
+	}
+	var n int
+	db.db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'`).Scan(&n)
+	if n != 0 {
+		t.Fatal("trigger copied into the live database")
+	}
+}
+
+func TestPathsWithSpecialCharacters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a dir?with#odd%chars'")
+	db := openTest(t, dir, seedBase())
+	snap := backupBytes(t, db)
+	if err := db.Restore(context.Background(), bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); err != nil {
+		t.Fatal("database not at the expected path")
+	}
+}
+
+func TestConcurrentBackupsAndSaves(t *testing.T) {
+	db := openTest(t, t.TempDir(), seedBase())
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			b, err := db.Backup(ctx)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			io.Copy(io.Discard, b)
+			b.Close()
+		}()
+		go func(i int) {
+			defer wg.Done()
+			if err := db.Update(ctx, "", func(c *config.Config) error {
+				c.Services["svc.lan"] = config.Service{Order: i}
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if l := leftovers(t, db.Dir()); len(l) != 0 {
+		t.Fatalf("left files behind: %v", l)
+	}
+}
+
+func modeOf(t *testing.T, p string) os.FileMode {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+const (
+	hashA = "$2a$10$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	hashB = "$2a$10$bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+func TestAdminPassword(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if db.AdminHash() != "" {
+		t.Fatal("new database has a password")
+	}
+	if err := db.SetupAdmin(ctx, "plain text"); err == nil {
+		t.Fatal("non-bcrypt value accepted")
+	}
+
+	// Only one of many concurrent setups wins.
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := db.SetupAdmin(ctx, hashA)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				wins++
+			} else if !errors.Is(err, ErrAdminExists) {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if wins != 1 || db.AdminHash() != hashA {
+		t.Fatalf("wins %d, hash %q", wins, db.AdminHash())
+	}
+
+	// Backups leave the hash out, even in free pages.
+	snap := backupBytes(t, db)
+	if bytes.Contains(snap, []byte(hashA)) {
+		t.Fatal("backup contains the password hash")
+	}
+
+	// Change the password, then restore the backup: the new one stays.
+	if err := db.SetAdminHash(ctx, hashB); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if db.AdminHash() != hashB {
+		t.Fatalf("restore changed the password to %q", db.AdminHash())
+	}
+	db.Close()
+	if h := openTest(t, dir, seedBase()).AdminHash(); h != hashB {
+		t.Fatalf("after reopen: %q", h)
+	}
+}
+
+func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t, t.TempDir(), seedBase())
+	if err := db.SetupAdmin(ctx, hashA); err != nil {
+		t.Fatal(err)
+	}
+	// A crafted backup with someone else's password in it.
+	evil := withSQL(t, backupBytes(t, db), `INSERT INTO admin VALUES (1, '`+hashB+`', 0)`)
+	if err := db.Restore(ctx, bytes.NewReader(evil)); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	db.db.QueryRow(`SELECT password_hash FROM admin`).Scan(&stored)
+	if db.AdminHash() != hashA || stored != hashA {
+		t.Fatalf("password taken from the upload: cache %q, file %q", db.AdminHash(), stored)
+	}
+}
+
+// v1 turns a current database file into a schema version 1 one.
+// v3 turns a backup into one from schema version 3 (before themes and
+// card animations), v2 before enable_rive, v1 before the Caddy address.
+func v3(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`ALTER TABLE settings DROP COLUMN base_theme`,
+		`ALTER TABLE settings DROP COLUMN rive_theme`,
+		`ALTER TABLE services DROP COLUMN rive_asset`,
+		`ALTER TABLE services DROP COLUMN rive_trigger`,
+		`PRAGMA user_version = 3`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
+func v2(t *testing.T, data []byte) []byte {
+	t.Helper()
+	data = withSQL(t, v3(t, data), `ALTER TABLE settings DROP COLUMN enable_rive`)
+	return withSQL(t, data, `PRAGMA user_version = 2`)
+}
+
+func v1(t *testing.T, data []byte) []byte {
+	t.Helper()
+	data = v2(t, data)
+	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN caddy_admin_url`)
+	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN caddy_admin_url_seed`)
+	return withSQL(t, data, `PRAGMA user_version = 1`)
+}
+
+func TestCaddyAdminURLSeedAndSave(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+
+	// First start: the seed (flag, env or config.toml) is applied.
+	if ok, err := db.SeedCaddyAdminURL(ctx, "http://caddy:2019/"); !ok || err != nil {
+		t.Fatalf("first seed: %v %v", ok, err)
+	}
+	if got := db.Get().CaddyAdminURL; got != "http://caddy:2019" {
+		t.Fatalf("seeded %q", got)
+	}
+	if _, err := db.SeedCaddyAdminURL(ctx, "gopher://x"); err == nil {
+		t.Fatal("invalid seed accepted")
+	}
+
+	// Saved in the Admin panel, then a restart with the same seed: kept.
+	if got, err := db.SetCaddyAdminURL(ctx, " unix:/run/caddy/admin.sock "); err != nil || got != "unix:///run/caddy/admin.sock" {
+		t.Fatalf("save: %q %v", got, err)
+	}
+	if _, err := db.SetCaddyAdminURL(ctx, "ftp://nope"); err == nil {
+		t.Fatal("bad address saved")
+	}
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if ok, _ := db.SeedCaddyAdminURL(ctx, "http://caddy:2019"); ok {
+		t.Fatal("unchanged seed overwrote the saved address")
+	}
+	if got := db.Get().CaddyAdminURL; got != "unix:///run/caddy/admin.sock" {
+		t.Fatalf("after restart: %q", got)
+	}
+
+	// The operator changes the env var: that wins once.
+	if ok, _ := db.SeedCaddyAdminURL(ctx, "http://other:2019"); !ok || db.Get().CaddyAdminURL != "http://other:2019" {
+		t.Fatalf("changed seed not applied: %q", db.Get().CaddyAdminURL)
+	}
+
+	// A backup restores its address; the seed stays, so the next start
+	// doesn't undo the restore.
+	if _, err := db.SetCaddyAdminURL(ctx, "http://from-backup:2019"); err != nil {
+		t.Fatal(err)
+	}
+	snap := backupBytes(t, db)
+	db.SetCaddyAdminURL(ctx, "http://later:2019")
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Get().CaddyAdminURL; got != "http://from-backup:2019" {
+		t.Fatalf("restored address %q", got)
+	}
+	if ok, _ := db.SeedCaddyAdminURL(ctx, "http://other:2019"); ok {
+		t.Fatal("restore reset the seed")
+	}
+
+	// An old (v1) backup has no address: the current one is kept.
+	if err := db.Restore(ctx, bytes.NewReader(v1(t, snap))); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Get().CaddyAdminURL; got != "http://from-backup:2019" {
+		t.Fatalf("after v1 restore: %q", got)
+	}
+}
+
+func TestUpgradeFromSchema1(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	db.Update(context.Background(), "", func(c *config.Config) error { c.Title = "Old install"; return nil })
+	old := v1(t, backupBytes(t, db))
+	db.Close()
+	path := filepath.Join(dir, FileName)
+	if err := os.WriteFile(path, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	if db.Get().Title != "Old install" {
+		t.Fatal("data lost in upgrade")
+	}
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	if ver != schemaVersion {
+		t.Fatalf("user_version %d", ver)
+	}
+	if ok, err := db.SeedCaddyAdminURL(context.Background(), "http://caddy:2019"); !ok || err != nil {
+		t.Fatalf("seed after upgrade: %v %v", ok, err)
+	}
+}
+
+func setRive(t *testing.T, db *DB, on bool) {
+	t.Helper()
+	if err := db.Update(context.Background(), "", func(c *config.Config) error { c.EnableRive = on; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnableRive(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if db.Get().EnableRive {
+		t.Fatal("animations are on by default")
+	}
+
+	// Saved, and kept across a restart.
+	setRive(t, db, true)
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if !db.Get().EnableRive {
+		t.Fatal("enable_rive lost on restart")
+	}
+	var col int
+	db.db.QueryRow(`SELECT enable_rive FROM settings`).Scan(&col)
+	if col != 1 {
+		t.Fatalf("enable_rive column = %d", col)
+	}
+
+	// A backup carries it, both ways.
+	on := backupBytes(t, db)
+	setRive(t, db, false)
+	off := backupBytes(t, db)
+	if err := db.Restore(ctx, bytes.NewReader(on)); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Get().EnableRive {
+		t.Fatal("restore didn't turn animations on")
+	}
+	if err := db.Restore(ctx, bytes.NewReader(off)); err != nil {
+		t.Fatal(err)
+	}
+	if db.Get().EnableRive {
+		t.Fatal("restore didn't turn animations off")
+	}
+
+	// Backups from before the setting existed keep the current value.
+	for name, old := range map[string][]byte{"v1": v1(t, on), "v2": v2(t, on)} {
+		for _, current := range []bool{true, false} {
+			setRive(t, db, current)
+			if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if db.Get().EnableRive != current {
+				t.Fatalf("%s backup changed enable_rive from %v", name, current)
+			}
+		}
+	}
+}
+
+func TestUpgradeFromSchema2(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	db.Update(context.Background(), "", func(c *config.Config) error { c.Title = "Before animations"; return nil })
+	if _, err := db.SetCaddyAdminURL(context.Background(), "http://kept:2019"); err != nil {
+		t.Fatal(err)
+	}
+	old := v2(t, backupBytes(t, db))
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	if c := db.Get(); c.Title != "Before animations" || c.CaddyAdminURL != "http://kept:2019" || c.EnableRive {
+		t.Fatalf("after upgrade: %+v", c)
+	}
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	if ver != schemaVersion {
+		t.Fatalf("user_version %d", ver)
+	}
+	setRive(t, db, true)
+	if !db.Get().EnableRive {
+		t.Fatal("can't turn animations on after upgrade")
+	}
+}
+
+func TestThemesAndCardAnimations(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if c := db.Get(); c.BaseTheme != "classic" || c.RiveTheme != "default" {
+		t.Fatalf("defaults: %q %q", c.BaseTheme, c.RiveTheme)
+	}
+	set := func(base, pack, movies, trigger string) {
+		t.Helper()
+		err := db.Update(ctx, "", func(c *config.Config) error {
+			c.BaseTheme, c.RiveTheme = base, pack
+			sv := c.Services["plex.home.arpa"]
+			sv.RiveAsset, sv.RiveTrigger = movies, trigger
+			c.Services["plex.home.arpa"] = sv
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("halloween", "halloween", "movie-watcher.riv", "always")
+
+	// Kept across a restart, in the columns the task names.
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	c := db.Get()
+	if c.BaseTheme != "halloween" || c.RiveTheme != "halloween" ||
+		c.Services["plex.home.arpa"].RiveAsset != "movie-watcher.riv" || c.Services["plex.home.arpa"].RiveTrigger != "always" {
+		t.Fatalf("after restart: %+v", c)
+	}
+	var base, pack, asset, trigger string
+	db.db.QueryRow(`SELECT base_theme, rive_theme FROM settings`).Scan(&base, &pack)
+	db.db.QueryRow(`SELECT rive_asset, rive_trigger FROM services WHERE host = 'plex.home.arpa'`).Scan(&asset, &trigger)
+	if base != "halloween" || pack != "halloween" || asset != "movie-watcher.riv" || trigger != "always" {
+		t.Fatalf("columns: %q %q %q %q", base, pack, asset, trigger)
+	}
+	// A card without a trigger is stored as "hover".
+	db.db.QueryRow(`SELECT rive_trigger FROM services WHERE host = 'router'`).Scan(&trigger)
+	if trigger != "hover" {
+		t.Fatalf("default trigger %q", trigger)
+	}
+
+	// Backups carry everything.
+	snap := backupBytes(t, db)
+	set("classic", "none", "", "hover")
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	c = db.Get()
+	if c.BaseTheme != "halloween" || c.RiveTheme != "halloween" || c.Services["plex.home.arpa"].RiveAsset != "movie-watcher.riv" {
+		t.Fatalf("after restore: %q %q %+v", c.BaseTheme, c.RiveTheme, c.Services["plex.home.arpa"])
+	}
+
+	// A backup from before themes keeps the current themes and the current
+	// cards' animations.
+	old := v3(t, snap)
+	set("classic", "none", "custom:mine.riv", "focus")
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	c = db.Get()
+	if c.BaseTheme != "classic" || c.RiveTheme != "none" || c.Services["plex.home.arpa"].RiveAsset != "custom:mine.riv" || c.Services["plex.home.arpa"].RiveTrigger != "focus" {
+		t.Fatalf("after v3 restore: %q %q %+v", c.BaseTheme, c.RiveTheme, c.Services["plex.home.arpa"])
+	}
+
+	// Unknown values are refused, in saves and in backups.
+	if err := db.Update(ctx, "", func(c *config.Config) error { c.BaseTheme = "neon"; return nil }); err == nil {
+		t.Error("unknown theme saved")
+	}
+	bad := withSQL(t, snap, `UPDATE services SET rive_asset = '../../etc/passwd' WHERE host = 'plex.home.arpa'`)
+	if err := db.Restore(ctx, bytes.NewReader(bad)); !errors.Is(err, ErrInvalidBackup) {
+		t.Errorf("backup with a path as rive_asset: %v", err)
+	}
+}
+
+func TestUpgradeFromSchema3(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	setRive(t, db, true)
+	old := v3(t, backupBytes(t, db))
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	c := db.Get()
+	if !c.EnableRive || c.BaseTheme != "classic" || c.RiveTheme != "default" {
+		t.Fatalf("after upgrade: %v %q %q", c.EnableRive, c.BaseTheme, c.RiveTheme)
+	}
+	var trigger string
+	db.db.QueryRow(`SELECT rive_trigger FROM services LIMIT 1`).Scan(&trigger)
+	if trigger != "hover" {
+		t.Fatalf("migrated trigger %q", trigger)
+	}
+}

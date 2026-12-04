@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt on:"; echo "$unformatted"; exit 1
+          fi
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: CGO_ENABLED=0 go build -o outpost-hub ./cmd/server
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start
+        run: docker compose -f docker/compose.yaml up -d --build
+      - name: Wait for /healthz
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker compose -f docker/compose.yaml logs
+          exit 1
+      - name: Smoke test
+        run: |
+          # The page renders, so config.toml and dashboard.db were created in the volume.
+          curl -fsS http://localhost:8080/ | grep -q '<title>Home Portal</title>'
+          docker compose -f docker/compose.yaml logs | grep -q 'created the dashboard database'
+          # No password configured, so the browser is asked to create one.
+          curl -fsS http://localhost:8080/api/auth/status | grep -q '"setup_required": true'
+          # Writes and backups are refused without signing in.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' \
+            -d '{"title":"x"}' http://localhost:8080/api/settings)
+          test "$code" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/backup)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/api/restore)" = 401
+      - name: Stop
+        if: always()
+        run: docker compose -f docker/compose.yaml down -v
