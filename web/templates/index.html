@@ -119,6 +119,26 @@
     </div>
   </form>
 
+  <form class="admin-section" data-role="caddy-form" aria-labelledby="caddy-heading" novalidate>
+    <h3 id="caddy-heading">Caddy connection</h3>
+    <label class="field">
+      <span>Caddy admin endpoint</span>
+      <input type="text" name="caddy_admin_url" placeholder="http://caddy:2019" autocomplete="off"
+        spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300" aria-describedby="caddy-hint">
+    </label>
+    <p id="caddy-hint" class="field-hint">A TCP URL like <code>http://caddy:2019</code>, or a shared Unix socket like <code>unix:///run/caddy/admin.sock</code>.</p>
+    <div class="caddy-status" data-role="caddy-status" data-state="unknown" role="status" aria-live="polite">
+      <span class="status-pill"><span class="status-dot" aria-hidden="true"></span><span data-role="caddy-pill">Not checked yet</span></span>
+      <p class="caddy-detail" data-role="caddy-detail"></p>
+    </div>
+    <p class="edit-error" data-role="caddy-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-role="caddy-test">Test connection</button>
+      <button type="submit" class="btn btn-primary" data-role="caddy-submit">Save endpoint</button>
+    </div>
+  </form>
+
   <section class="admin-section" aria-labelledby="pw-heading">
     <h3 id="pw-heading">Admin password</h3>
     {{- if .PasswordSource}}

@@ -279,7 +279,9 @@ const defaultFile = `# Outpost Hub configuration.
 
 title = "Home Portal"
 
-# Caddy admin API used to discover proxied hosts.
+# Caddy admin API used to discover proxied hosts: http://host:port or
+# unix:///path/to/admin.sock. Used when the dashboard database is created
+# and whenever you change it here; the Admin panel can change it too.
 caddy_admin_url = "http://localhost:2019"
 
 [defaults]

@@ -103,6 +103,8 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 			s.log.Error("restore", "err", err)
 			writeError(w, http.StatusInternalServerError, "Couldn't restore the backup: "+err.Error())
 		default:
+			// The backup may name another Caddy address.
+			s.applyCaddyTarget(r.Context())
 			cfg := s.db.Get()
 			s.log.Info("backup restored", "title", cfg.Title, "services", len(cfg.Services), "previous", s.db.Path()+".pre-restore")
 			writeJSON(w, http.StatusOK, map[string]any{

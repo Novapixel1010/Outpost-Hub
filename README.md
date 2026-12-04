@@ -47,7 +47,7 @@ connecting to Caddy's admin API from a container.
 | `--port` | `OUTPOST_PORT` | `8080` | HTTP port |
 | `--addr` | `OUTPOST_ADDR` | all interfaces | Listen address |
 | `--config` | `OUTPOST_CONFIG` | `config.toml` | Config file path |
-| `--caddy-api` | `OUTPOST_CADDY_API` | from config | Overrides `caddy_admin_url` |
+| `--caddy-api` | `OUTPOST_CADDY_API` | from config | Caddy admin API, `http://host:port` or `unix:///path.sock`; seeds the Admin panel setting (see [Caddy connection](#caddy-connection)) |
 | `--debug` | `OUTPOST_DEBUG` | off | Log each request |
 | | `OUTPOST_ADMIN_PASSWORD_HASH` | none | Optional bcrypt hash of the admin password, instead of creating it in the browser (see [Signing in](#signing-in)) |
 | | `OUTPOST_ADMIN_PASSWORD` | none | Optional plain admin password, used if no hash is set |
@@ -61,7 +61,9 @@ over the config file.
 - `GET /api/services`: the same data as JSON
 - `GET /api/layout`, `PUT /api/layout`: used by Edit mode (see below)
 - `POST /api/icons`: icon upload (see below); `GET /icons/<file>` serves icons
-- `PUT /api/settings`: the Admin panel (dashboard title)
+- `PUT /api/settings`: the Admin panel's General tab (title, Caddy admin endpoint)
+- `GET /api/admin/caddy/status`: checks the saved Caddy endpoint now;
+  `POST /api/admin/caddy/test`: checks an address without saving it
 - `GET /api/backup`, `POST /api/restore`: the Admin panel's Backup & Restore
 - `GET /api/auth/status`, `POST /api/auth/login`, `POST /api/auth/logout`
 - `POST /api/auth/setup`: creates the admin password on first start
@@ -69,8 +71,8 @@ over the config file.
 
 - `GET /healthz`: liveness check (`{"status":"ok"}`)
 
-Everything that changes the dashboard, the editor's data (`/api/layout`)
-and backups need a signed-in session; without one these return `401`. The
+Everything that changes the dashboard, the editor's data (`/api/layout`),
+the Caddy connection endpoints and backups need a signed-in session; without one these return `401`. The
 dashboard, `/api/services` and `/healthz` stay public.
 
 ## Where settings live
@@ -82,11 +84,10 @@ Two files in the same folder (`/data` in Docker):
   name, group, position, icon, description, link and whether it's hidden.
   Edit mode and the Admin panel write here. Tables:
   - `settings`: one row with `title`, `group_order` (a JSON list),
-    `default_group`, `show_unconfigured`.
+    `default_group`, `show_unconfigured`, `caddy_admin_url`.
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`.
-- **`config.toml`** holds how the server runs: `caddy_admin_url`,
-  `icon_base_url`, `refresh_seconds` and the optional `[auth]` password
+- **`config.toml`** holds how the server runs: `icon_base_url`, `refresh_seconds` and the optional `[auth]` password
   hash. Edits apply live.
 
 **Moving from an older version:** the first time `dashboard.db` doesn't
@@ -198,7 +199,44 @@ The Admin panel has two tabs.
 
 **General** sets the dashboard title. Saving updates the header right away.
 Changing the title in the middle of an Edit session doesn't block saving
-that session.
+that session. It also has the Caddy connection, below.
+
+### Caddy connection
+
+The General tab shows where Outpost Hub reads Caddy's admin API, and
+whether that works right now:
+
+- **Connected • 7 services discovered** (green): the admin API answered
+  with its config.
+- **Not connected** (amber): with the reason, e.g. `connection refused`,
+  `socket not found`, `permission denied`, `403 host not allowed` or
+  `timeout`, and a hint about what to check.
+
+The status is checked each time you open the panel. **Test connection**
+checks the address in the box without saving it. **Save endpoint** saves
+it and switches discovery over immediately, no restart needed; the
+dashboard refreshes when you close the panel. An address that can't be
+reached is still saved (Caddy may just be down), but one that isn't a
+valid address is refused.
+
+Two kinds of address work:
+
+- a **TCP URL**, `http://caddy:2019` (or `https://…`);
+- a **Unix socket**, `unix:///run/caddy/admin.sock` (`unix:/run/…` also
+  works). Outpost Hub needs read and write permission on the socket file
+  (see [`docker/README.md`](docker/README.md#c-a-unix-socket)).
+
+Outpost Hub only ever sends `GET` requests to the admin API; it never
+changes Caddy's config. Only signed-in users can see, test or change the
+address.
+
+**Where the address comes from.** It's saved in `dashboard.db`, so changes
+made in the panel survive restarts. `--caddy-api` / `OUTPOST_CADDY_API`,
+or else `caddy_admin_url` in `config.toml`, *seeds* it: the seed is used
+when the database is created, and again whenever the seed itself changes
+(e.g. you edit the env var and restart). Starting again with the same seed
+keeps whatever you saved in the panel. A backup includes the address, and
+restoring one switches to it.
 
 **Backup & Restore:**
 
