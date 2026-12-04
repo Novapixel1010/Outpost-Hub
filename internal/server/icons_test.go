@@ -61,8 +61,8 @@ func TestIconUploadServeAndSave(t *testing.T) {
 	if !strings.HasPrefix(res.Icon, "/icons/plex-home-arpa-") || res.Width != 96 || res.Height != 48 || !res.Resized {
 		t.Fatalf("result %+v", res)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(store.Path()), "icons", strings.TrimPrefix(res.Icon, "/icons/"))); err != nil {
-		t.Fatal("icon not stored next to config.toml")
+	if _, err := os.Stat(filepath.Join(store.Dir(), "icons", strings.TrimPrefix(res.Icon, "/icons/"))); err != nil {
+		t.Fatal("icon not stored in the data directory")
 	}
 
 	// Served with a long cache and a sandbox CSP.
@@ -73,7 +73,7 @@ func TestIconUploadServeAndSave(t *testing.T) {
 		t.Fatalf("serve: %d %v", got.Code, got.Header())
 	}
 
-	// Nothing has changed in config.toml until the layout is saved.
+	// Nothing is saved until the layout is.
 	if store.Get().Services["plex.home.arpa"].Icon != "plex" {
 		t.Fatal("upload alone must not change the config")
 	}
@@ -142,7 +142,7 @@ func TestIconUploadRejects(t *testing.T) {
 
 func TestIconServeRefusesEscapes(t *testing.T) {
 	s, store := newTestServerStore(t)
-	dir := filepath.Join(filepath.Dir(store.Path()), "icons")
+	dir := filepath.Join(store.Dir(), "icons")
 	os.MkdirAll(dir, 0o755)
 	os.WriteFile(filepath.Join(dir, ".hidden.png"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(dir, "hand.png"), pngBytes(t, 4, 4), 0o644)

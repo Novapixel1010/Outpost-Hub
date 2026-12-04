@@ -52,12 +52,14 @@ func send(h http.Handler, method, path, contentType, body string, cookies ...*ht
 
 func TestWritesRequireSignIn(t *testing.T) {
 	s, store := newTestServerStore(t)
-	before, _ := os.ReadFile(store.Path())
+	before := store.Version()
 	for _, c := range []struct{ method, path, ctype, body string }{
 		{"GET", "/api/layout", "", ""},
 		{"PUT", "/api/layout", "application/json", `{"groups":[{"name":"X","services":["nas.lan"]}]}`},
 		{"POST", "/api/icons", "multipart/form-data; boundary=x", "--x--"},
 		{"PUT", "/api/settings", "application/json", `{"title":"Hacked"}`},
+		{"GET", "/api/backup", "", ""},
+		{"POST", "/api/restore", "multipart/form-data; boundary=x", "--x--"},
 	} {
 		for _, cookie := range []*http.Cookie{nil, {Name: auth.CookieName, Value: "forged"}} {
 			var rec *httptest.ResponseRecorder
@@ -72,8 +74,8 @@ func TestWritesRequireSignIn(t *testing.T) {
 			}
 		}
 	}
-	if after, _ := os.ReadFile(store.Path()); string(after) != string(before) {
-		t.Fatal("anonymous requests changed config.toml")
+	if store.Version() != before {
+		t.Fatal("anonymous requests changed the dashboard")
 	}
 	// The dashboard itself and its JSON stay public.
 	for _, p := range []string{"/", "/api/services", "/healthz", "/api/auth/status"} {
@@ -170,21 +172,15 @@ func TestSettingsTitle(t *testing.T) {
 	if store.Get().Title != "The Smiths" {
 		t.Fatal("title not in memory")
 	}
-	data, _ := os.ReadFile(store.Path())
-	if !strings.Contains(string(data), "title = 'The Smiths'") {
-		t.Fatalf("title not written:\n%s", data)
-	}
 	if !strings.Contains(getAnon(s, "/").Body.String(), "<title>The Smiths</title>") {
 		t.Error("page title not updated")
 	}
-
-	// A hand edit made just before is kept, not overwritten.
-	os.WriteFile(store.Path(), []byte(strings.Replace(string(data), "show_unconfigured = true", "show_unconfigured = false", 1)), 0o644)
+	// The title lives in the database now; config.toml is left alone.
+	if data, _ := os.ReadFile(s.cfg.Path()); strings.Contains(string(data), "The Smiths") {
+		t.Error("title written to config.toml")
+	}
 	if rec := send(s, "PUT", "/api/settings", "application/json", `{"title":"Again"}`, c); rec.Code != 200 {
 		t.Fatalf("second save: %d %s", rec.Code, rec.Body)
-	}
-	if cfg := store.Get(); cfg.Title != "Again" || cfg.Defaults.ShowUnconfigured {
-		t.Fatalf("hand edit lost: %+v", cfg.Defaults)
 	}
 
 	for _, body := range []string{`{"title":"   "}`, `{"title":"` + strings.Repeat("x", 101) + `"}`, `{"title":"a\u0000b"}`, `{"title":"x","extra":1}`} {

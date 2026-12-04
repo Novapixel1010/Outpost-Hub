@@ -269,6 +269,13 @@ const savedHeader = `# Outpost Hub configuration.
 
 const defaultFile = `# Outpost Hub configuration.
 # Changes are picked up automatically; no restart needed.
+#
+# The dashboard itself (title, groups, card names, order, icons, hidden
+# cards) is kept in dashboard.db next to this file and edited in the
+# browser. The title, [defaults] display settings and [services] below are
+# imported into it once, when dashboard.db is first created; after that,
+# only [services] entries for hosts the dashboard doesn't know yet are
+# added from here.
 
 title = "Home Portal"
 

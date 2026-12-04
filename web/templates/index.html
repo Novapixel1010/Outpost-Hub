@@ -10,7 +10,7 @@
 <script src="/static/app.js?v={{.Version}}" defer></script>
 <script src="/static/edit.js?v={{.Version}}" defer></script>
 </head>
-<body data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}">
+<body data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}">
 <header class="top">
   <div class="brand">
     <img src="/static/icons/outpost.svg" alt="" width="32" height="32">
@@ -72,9 +72,41 @@
   </form>
 </dialog>
 
-<dialog id="admin-dialog" class="modal" aria-labelledby="admin-title">
+<dialog id="setup-dialog" class="modal" aria-labelledby="setup-title">
   <form data-role="form" novalidate>
-    <h2 id="admin-title">Admin panel</h2>
+    <h2 id="setup-title">Create the admin password</h2>
+    <p class="modal-text">Welcome to Outpost Hub. Choose the password for editing the dashboard and
+      opening the Admin panel. Anyone on your network can still view the dashboard without it.</p>
+    <input class="visually-hidden" type="text" name="username" value="admin" autocomplete="username" tabindex="-1" aria-hidden="true">
+    <label class="field">
+      <span>Password</span>
+      <input type="password" name="password" autocomplete="new-password" maxlength="72" required aria-describedby="setup-hint">
+    </label>
+    <label class="field">
+      <span>Type it again</span>
+      <input type="password" name="confirm" autocomplete="new-password" maxlength="72" required>
+    </label>
+    <p id="setup-hint" class="field-hint">At least 8 characters.</p>
+    <p class="callout-warn"><strong>Whoever creates the password first becomes the admin.</strong>
+      Do this before making the dashboard reachable from the internet.</p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-role="cancel">Not now</button>
+      <button type="submit" class="btn btn-primary" data-role="submit">Create password</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="admin-dialog" class="modal modal-wide" aria-labelledby="admin-title">
+  <h2 id="admin-title">Admin panel</h2>
+  <div class="tabs" role="tablist" aria-label="Admin panel sections">
+    <button type="button" class="tab" role="tab" id="admin-tab-general" aria-controls="admin-general" aria-selected="true">General</button>
+    <button type="button" class="tab" role="tab" id="admin-tab-backup" aria-controls="admin-backup" aria-selected="false" tabindex="-1">Backup &amp; Restore</button>
+  </div>
+
+  <div id="admin-general" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-general">
+  <form class="admin-section" data-role="form" novalidate>
     <label class="field">
       <span>Dashboard title</span>
       <input type="text" name="title" maxlength="100" required value="{{.Title}}" autocomplete="off">
@@ -82,12 +114,82 @@
     <p class="icon-status" data-role="status" role="status"></p>
     <p class="edit-error" data-role="error" role="alert" hidden></p>
     <div class="dialog-actions">
-      <button type="button" class="btn btn-small" data-role="signout">Sign out</button>
       <span class="spacer"></span>
-      <button type="button" class="btn" data-role="close">Close</button>
-      <button type="submit" class="btn btn-primary" data-role="submit">Save</button>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save title</button>
     </div>
   </form>
+
+  <section class="admin-section" aria-labelledby="pw-heading">
+    <h3 id="pw-heading">Admin password</h3>
+    {{- if .PasswordSource}}
+    <p class="modal-text">The password is set by {{.PasswordSource}}, so it can only be changed there.</p>
+    {{- else}}
+    <form data-role="pw-form" novalidate>
+      <input class="visually-hidden" type="text" name="username" value="admin" autocomplete="username" tabindex="-1" aria-hidden="true">
+      <label class="field">
+        <span>Current password</span>
+        <input type="password" name="current" autocomplete="current-password" maxlength="72" required>
+      </label>
+      <label class="field">
+        <span>New password</span>
+        <input type="password" name="new" autocomplete="new-password" maxlength="72" required aria-describedby="pw-hint">
+      </label>
+      <label class="field">
+        <span>Type the new password again</span>
+        <input type="password" name="confirm" autocomplete="new-password" maxlength="72" required>
+      </label>
+      <p id="pw-hint" class="field-hint">At least 8 characters. Changing it signs out every other browser.</p>
+      <p class="icon-status" data-role="pw-status" role="status"></p>
+      <p class="edit-error" data-role="pw-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="submit" class="btn" data-role="pw-submit">Change password</button>
+      </div>
+    </form>
+    {{- end}}
+  </section>
+  </div>
+
+  <div id="admin-backup" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-backup" hidden>
+    <section class="admin-section" aria-labelledby="backup-heading">
+      <h3 id="backup-heading">Back up</h3>
+      <p class="modal-text">Download a copy of the dashboard: its title, groups, and every card’s name,
+        position, icon and visibility. Take one before big changes.</p>
+      <p class="modal-text">Uploaded icon images and <code>config.toml</code> aren’t included; back up the
+        data folder to keep those too.</p>
+      <button type="button" class="btn" data-role="backup">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
+        Download backup
+      </button>
+      <p class="icon-status" data-role="backup-status" role="status"></p>
+      <p class="edit-error" data-role="backup-error" role="alert" hidden></p>
+    </section>
+
+    <section class="admin-section" aria-labelledby="restore-heading">
+      <h3 id="restore-heading">Restore</h3>
+      <div class="callout-danger" id="restore-warning">
+        <strong>Restoring replaces the current dashboard.</strong>
+        The title, groups, card names, order, icons and hidden cards all become what they were in the backup.
+        Anything changed since that backup is lost, and unsaved edits are discarded.
+      </div>
+      <div class="restore-pick">
+        <label class="btn file-pick">
+          Choose backup file…
+          <input type="file" data-role="restore-file" accept=".db,.sqlite,.sqlite3,application/vnd.sqlite3,application/x-sqlite3" aria-describedby="restore-warning">
+        </label>
+        <span class="restore-name" data-role="restore-name">No file chosen</span>
+      </div>
+      <button type="button" class="btn btn-danger" data-role="restore" disabled>Restore this backup</button>
+      <p class="icon-status" data-role="restore-status" role="status"></p>
+      <p class="edit-error" data-role="restore-error" role="alert" hidden></p>
+    </section>
+  </div>
+
+  <div class="dialog-actions dialog-foot">
+    <button type="button" class="btn btn-small" data-role="signout">Sign out</button>
+    <span class="spacer"></span>
+    <button type="button" class="btn" data-role="close">Close</button>
+  </div>
 </dialog>
 
 <dialog id="icon-dialog" class="icon-dialog" aria-labelledby="icon-dialog-title">

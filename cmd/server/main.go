@@ -25,6 +25,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/server"
 	"github.com/novapixel1010/outpost-hub/internal/service"
+	dashstore "github.com/novapixel1010/outpost-hub/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -83,24 +84,46 @@ func run(args []string) error {
 	ttl := func(c config.Config) time.Duration { return time.Duration(c.Defaults.RefreshSeconds) * time.Second }
 	disc := caddy.NewClient(caddyURL(cfg), ttl(cfg))
 
-	// Uploaded icons live next to config.toml, e.g. /data/icons.
-	iconStore := icons.NewStore(filepath.Join(filepath.Dir(store.Path()), "icons"))
-	agg := &service.Aggregator{Store: store, Discoverer: disc, Icons: iconStore}
-	passwordHash, err := adminPassword(store, log)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// The dashboard database and uploaded icons live next to config.toml,
+	// e.g. /data/dashboard.db and /data/icons.
+	dataDir := filepath.Dir(store.Path())
+	dbPath := filepath.Join(dataDir, dashstore.FileName)
+	_, statErr := os.Stat(dbPath)
+	db, err := dashstore.Open(ctx, dbPath, store)
+	if err != nil {
+		return fmt.Errorf("open dashboard database: %w", err)
+	}
+	defer db.Close()
+	if errors.Is(statErr, os.ErrNotExist) {
+		log.Info("created the dashboard database, importing title, groups and services from config.toml", "path", db.Path())
+	}
+
+	iconStore := icons.NewStore(filepath.Join(dataDir, "icons"))
+	agg := &service.Aggregator{Store: db, Discoverer: disc, Icons: iconStore}
+	passwordHash, passwordSource, err := adminPassword(store, db, log)
 	if err != nil {
 		return err
 	}
 	authn := auth.New(passwordHash, auth.DefaultSessionTTL)
-	srv, err := server.New(agg, store, iconStore, authn, version, log)
+	srv, err := server.New(agg, db, store, iconStore, authn, version, log)
 	if err != nil {
 		return err
 	}
+	srv.SetPasswordSource(passwordSource)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	// Pick up config edits without a restart: poll the file, and reload on SIGHUP.
-	go watchConfig(ctx, store, log, func(c config.Config) { disc.Configure(caddyURL(c), ttl(c)) })
+	// Pick up config edits without a restart: poll the file, and reload on
+	// SIGHUP. Services newly listed in config.toml are added to the database.
+	go watchConfig(ctx, store, log, func(c config.Config) {
+		disc.Configure(caddyURL(c), ttl(c))
+		if n, err := db.Sync(ctx); err != nil {
+			log.Error("add services from config.toml", "err", err)
+		} else if n > 0 {
+			log.Info("added services from config.toml", "count", n)
+		}
+	})
 
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort(opts.addr, strconv.Itoa(opts.port)),
@@ -115,7 +138,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	log.Info("outpost hub listening", "addr", ln.Addr().String(), "config", store.Path(), "caddy", caddyURL(cfg), "version", version)
+	log.Info("outpost hub listening", "addr", ln.Addr().String(), "config", store.Path(), "db", db.Path(), "caddy", caddyURL(cfg), "version", version)
 
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
@@ -200,34 +223,51 @@ func env(key, def string) string {
 }
 
 // adminPassword decides where the admin password comes from, in order:
-// OUTPOST_ADMIN_PASSWORD_HASH, OUTPOST_ADMIN_PASSWORD (hashed now, kept
-// only in memory), then auth.password_hash in config.toml, which is read
-// live so changing it there needs no restart.
-func adminPassword(store *config.Store, log *slog.Logger) (func() string, error) {
+//  1. OUTPOST_ADMIN_PASSWORD_HASH
+//  2. OUTPOST_ADMIN_PASSWORD (hashed now, kept only in memory)
+//  3. auth.password_hash in config.toml, read live
+//  4. the dashboard database, where it is created on first start in the
+//     browser and changed in the Admin panel.
+//
+// It returns the current hash and where the password is set when that is
+// outside the app ("" for the database).
+func adminPassword(store *config.Store, db *dashstore.DB, log *slog.Logger) (hash, source func() string, err error) {
 	if h := os.Getenv("OUTPOST_ADMIN_PASSWORD_HASH"); h != "" {
 		if _, err := bcrypt.Cost([]byte(h)); err != nil {
-			return nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD_HASH is not a bcrypt hash: %w (make one with `outpost-hub hash-password`)", err)
+			return nil, nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD_HASH is not a bcrypt hash: %w (make one with `outpost-hub hash-password`)", err)
 		}
-		log.Info("editing is protected by OUTPOST_ADMIN_PASSWORD_HASH")
-		return func() string { return h }, nil
+		log.Info("the admin password is set by OUTPOST_ADMIN_PASSWORD_HASH")
+		return func() string { return h }, func() string { return "the OUTPOST_ADMIN_PASSWORD_HASH environment variable" }, nil
 	}
 	if pw := os.Getenv("OUTPOST_ADMIN_PASSWORD"); pw != "" {
 		h, err := auth.HashPassword(pw)
 		if err != nil {
-			return nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD: %w", err)
+			return nil, nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD: %w", err)
 		}
-		log.Info("editing is protected by OUTPOST_ADMIN_PASSWORD")
-		return func() string { return h }, nil
+		log.Info("the admin password is set by OUTPOST_ADMIN_PASSWORD")
+		return func() string { return h }, func() string { return "the OUTPOST_ADMIN_PASSWORD environment variable" }, nil
 	}
 	fromConfig := func() string { return store.Get().Auth.PasswordHash }
-	if fromConfig() != "" {
-		log.Info("editing is protected by auth.password_hash in config.toml")
-	} else {
-		log.Warn("editing is locked: no admin password is set. " +
-			"Set OUTPOST_ADMIN_PASSWORD_HASH (make one with `outpost-hub hash-password`), " +
-			"OUTPOST_ADMIN_PASSWORD, or [auth] password_hash in config.toml")
+	hash = func() string {
+		if h := fromConfig(); h != "" {
+			return h
+		}
+		return db.AdminHash()
 	}
-	return fromConfig, nil
+	source = func() string {
+		if fromConfig() != "" {
+			return "auth.password_hash in config.toml"
+		}
+		return ""
+	}
+	switch {
+	case fromConfig() != "":
+		log.Info("the admin password is set by auth.password_hash in config.toml")
+	case db.AdminHash() == "":
+		log.Warn("no admin password yet: open the dashboard in a browser to create one. " +
+			"Until then, whoever opens it first can set it, so don't expose it to the internet before that")
+	}
+	return hash, source, nil
 }
 
 // hashPassword prints a bcrypt hash of the password read from stdin.

@@ -210,7 +210,9 @@ func (c Config) Clone() Config {
 	return out
 }
 
-// normalize lower-cases host keys so lookups match Caddy's host matchers.
+// Normalize lower-cases host keys so lookups match Caddy's host matchers.
+func (c *Config) Normalize() { c.normalize() }
+
 func (c *Config) normalize() {
 	if c.Services == nil {
 		c.Services = map[string]Service{}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/novapixel1010/outpost-hub/internal/service"
+	"github.com/novapixel1010/outpost-hub/internal/store"
 )
 
 func putLayout(h http.Handler, body string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -58,9 +60,8 @@ func TestLayoutSaveFlow(t *testing.T) {
 	if cfg.Services["plex.home.arpa"].Group != "Movies" || !cfg.Services["nas.lan"].Hidden {
 		t.Fatalf("not saved: %+v", cfg.Services)
 	}
-	data, _ := os.ReadFile(store.Path())
-	if !strings.Contains(string(data), "Movies") {
-		t.Fatal("config.toml not written")
+	if data, _ := os.ReadFile(s.cfg.Path()); strings.Contains(string(data), "'Movies'") || !strings.Contains(string(data), "'Media'") {
+		t.Fatal("layout written to config.toml instead of the database")
 	}
 
 	// The hidden card is offered for restoring.
@@ -78,7 +79,7 @@ func TestLayoutSaveFlow(t *testing.T) {
 func TestLayoutRejects(t *testing.T) {
 	s, store := newTestServerStore(t)
 	v := editorOf(t, s).Version
-	before, _ := os.ReadFile(store.Path())
+	before := store.Version()
 
 	cases := []struct {
 		name   string
@@ -104,25 +105,34 @@ func TestLayoutRejects(t *testing.T) {
 			t.Errorf("%s: no error message in %s", c.name, rec.Body)
 		}
 	}
-	if after, _ := os.ReadFile(store.Path()); string(after) != string(before) {
-		t.Fatal("rejected requests changed config.toml")
+	if store.Version() != before {
+		t.Fatal("rejected requests changed the dashboard")
 	}
 }
 
 func TestLayoutDiskError(t *testing.T) {
 	s, store := newTestServerStore(t)
 	v := editorOf(t, s).Version
-	// Block the backup path so the write fails, even when run as root.
-	os.Remove(store.Path() + ".bak")
-	if err := os.Mkdir(store.Path()+".bak", 0o755); err != nil {
-		t.Fatal(err)
-	}
-	os.WriteFile(store.Path()+".bak/x", nil, 0o644)
+	// Make the database refuse writes, even when run as root.
+	breakWrites(t, store)
 	rec := putLayout(s, `{"version":"`+v+`","groups":[{"name":"X","services":["nas.lan"]}]}`, nil)
-	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "Couldn't save config.toml") {
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "Couldn't save the dashboard") {
 		t.Fatalf("got %d %s", rec.Code, rec.Body)
 	}
 	if store.Get().Services["nas.lan"].Group == "X" {
 		t.Fatal("memory updated although the write failed")
+	}
+}
+
+// breakWrites makes every save fail inside the database transaction.
+func breakWrites(t *testing.T, db *store.DB) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", db.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER fail BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'disk says no'); END`); err != nil {
+		t.Fatal(err)
 	}
 }

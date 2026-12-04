@@ -4,7 +4,7 @@
   "use strict";
 
   var startBtn, actions, saveBtn, cancelBtn, bar, errBox, editor, dashboard, search;
-  var adminBtn, signoutBtn, signinDlg, adminDlg;
+  var adminBtn, signoutBtn, signinDlg, adminDlg, setupDlg;
   var afterSignIn = null; // what to do once signed in
   var state = null; // working copy while editing; null when not editing
   var dirty = false;
@@ -34,6 +34,7 @@
     adminBtn.addEventListener("click", openAdmin);
     signoutBtn.addEventListener("click", signOut);
     setupSignIn();
+    setupFirstRun();
     setupAdmin();
     updateAuthUI();
     cancelBtn.addEventListener("click", cancel);
@@ -42,6 +43,8 @@
       if (state && dirty && !saving) { e.preventDefault(); e.returnValue = ""; }
     });
     setupIconDialog();
+    // A fresh install: ask for the admin password straight away.
+    if (setupRequired()) openSetup(null);
     document.addEventListener("keydown", function (e) {
       // Esc in the icon dialog closes only the dialog.
       if (document.querySelector("dialog[open]")) return;
@@ -583,6 +586,7 @@
   }
 
   function openSignIn(next) {
+    if (setupRequired()) { openSetup(next); return; }
     var configured = document.body.dataset.authConfigured === "true";
     afterSignIn = next;
     dialogPart(signinDlg, "ready").hidden = !configured;
@@ -594,6 +598,116 @@
     if (configured) dialogPart(signinDlg, "form").elements.password.focus();
   }
 
+  // ---- first-run setup: create the admin password ----
+
+  function setupRequired() { return document.body.dataset.setupRequired === "true"; }
+
+  function checkNewPassword(pw, again) {
+    if (pw.length < 8) return "Use at least 8 characters.";
+    if (pw !== again) return "The two passwords don’t match.";
+    return "";
+  }
+
+  function setupFirstRun() {
+    setupDlg = document.getElementById("setup-dialog");
+    if (!setupDlg) return;
+    var form = dialogPart(setupDlg, "form");
+    var pw = form.elements.password, again = form.elements.confirm;
+    dialogPart(setupDlg, "cancel").addEventListener("click", function () { setupDlg.close(); });
+    setupDlg.addEventListener("close", function () {
+      pw.value = "";
+      again.value = "";
+      afterSignIn = null;
+    });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var problem = checkNewPassword(pw.value, again.value);
+      modalError(setupDlg, problem);
+      if (problem) { (pw.value.length < 8 ? pw : again).focus(); return; }
+      var submit = dialogPart(setupDlg, "submit");
+      submit.disabled = true;
+      fetch("/api/auth/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ password: pw.value })
+      })
+        .then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (r.status === 409) {
+              // Someone else finished setup first: sign in instead.
+              document.body.dataset.setupRequired = "false";
+              document.body.dataset.authConfigured = "true";
+              var next = afterSignIn;
+              setupDlg.close();
+              openSignIn(next);
+              modalError(signinDlg, d.error || "An admin password has already been set. Sign in instead.");
+              return;
+            }
+            if (!r.ok) throw new Error(d.error || "Couldn’t save the password (" + r.status + ").");
+            document.body.dataset.setupRequired = "false";
+            document.body.dataset.authConfigured = "true";
+            var after = afterSignIn;
+            setupDlg.close();
+            setSignedIn(!!d.signed_in);
+            if (after && d.signed_in) after();
+            else if (d.signed_in) adminBtn.focus();
+          });
+        })
+        .catch(function (err) {
+          modalError(setupDlg, err instanceof TypeError ? "Couldn’t reach Outpost Hub. Try again." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+  }
+
+  function openSetup(next) {
+    if (!setupDlg) return;
+    modalError(setupDlg, "");
+    setupDlg.showModal();
+    afterSignIn = next; // after showModal: closing an open dialog clears it
+    dialogPart(setupDlg, "form").elements.password.focus();
+  }
+
+  // ---- change password (Admin panel, General) ----
+
+  function setupPasswordChange() {
+    var form = dialogPart(adminDlg, "pw-form");
+    if (!form) return; // the password is set outside the app
+    var cur = form.elements.current, pw = form.elements["new"], again = form.elements.confirm;
+    var submit = dialogPart(adminDlg, "pw-submit");
+    function clear() { cur.value = ""; pw.value = ""; again.value = ""; }
+    adminDlg.addEventListener("close", function () {
+      clear();
+      showBox("pw-error", "");
+      setText("pw-status", "");
+    });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      setText("pw-status", "");
+      var problem = !cur.value ? "Enter your current password." : checkNewPassword(pw.value, again.value);
+      showBox("pw-error", problem);
+      if (problem) return;
+      submit.disabled = true;
+      fetch("/api/auth/password", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ current: cur.value, "new": pw.value })
+      })
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t change the password (" + r.status + ").");
+            clear();
+            setText("pw-status", "Password changed. Every other browser has been signed out.");
+          });
+        })
+        .catch(function (err) {
+          showBox("pw-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub, so the password wasn’t changed." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+  }
+
   function setupAdmin() {
     adminDlg = document.getElementById("admin-dialog");
     var form = dialogPart(adminDlg, "form");
@@ -601,6 +715,9 @@
     var titleEl = document.getElementById("site-title");
     dialogPart(adminDlg, "close").addEventListener("click", function () { adminDlg.close(); });
     dialogPart(adminDlg, "signout").addEventListener("click", signOut);
+    setupAdminTabs();
+    setupBackup();
+    setupPasswordChange();
     input.addEventListener("input", function () { dialogPart(adminDlg, "status").textContent = ""; });
     form.addEventListener("submit", function (e) {
       e.preventDefault();
@@ -651,8 +768,174 @@
     dialogPart(adminDlg, "status").textContent = "";
     modalError(adminDlg, "");
     adminDlg.showModal();
-    input.focus();
-    input.select();
+    var tab = adminDlg.querySelector('[role="tab"][aria-selected="true"]');
+    if (tab && tab.id === "admin-tab-general") {
+      input.focus();
+      input.select();
+    } else if (tab) {
+      tab.focus();
+    }
+  }
+
+  // ---- Admin panel tabs ----
+
+  function setupAdminTabs() {
+    var tabs = Array.prototype.slice.call(adminDlg.querySelectorAll('[role="tab"]'));
+    function select(tab, focus) {
+      tabs.forEach(function (t) {
+        var on = t === tab;
+        t.setAttribute("aria-selected", on ? "true" : "false");
+        t.tabIndex = on ? 0 : -1;
+        document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+      });
+      if (focus) tab.focus();
+    }
+    tabs.forEach(function (t, i) {
+      t.addEventListener("click", function () { select(t, false); });
+      t.addEventListener("keydown", function (e) {
+        var next = null;
+        if (e.key === "ArrowRight") next = tabs[(i + 1) % tabs.length];
+        else if (e.key === "ArrowLeft") next = tabs[(i - 1 + tabs.length) % tabs.length];
+        else if (e.key === "Home") next = tabs[0];
+        else if (e.key === "End") next = tabs[tabs.length - 1];
+        if (next) { e.preventDefault(); select(next, true); }
+      });
+    });
+  }
+
+  // ---- Backup & Restore ----
+
+  // Messages can land below the fold of a tall dialog on short screens.
+  function reveal(el) { if (el.scrollIntoView) el.scrollIntoView({ block: "nearest" }); }
+
+  function showBox(role, msg) {
+    var box = dialogPart(adminDlg, role);
+    box.textContent = msg;
+    box.hidden = !msg;
+    if (msg) reveal(box);
+  }
+
+  function setText(role, msg) {
+    var el = dialogPart(adminDlg, role);
+    el.textContent = msg;
+    if (msg) reveal(el);
+  }
+
+  function formatBytes(n) {
+    if (n < 1024) return n + " bytes";
+    if (n < 1024 * 1024) return Math.round(n / 1024) + " KB";
+    return (n / 1024 / 1024).toFixed(1) + " MB";
+  }
+
+  // Session over: sign in again, then come back to this tab.
+  function reauth() {
+    setSignedIn(false);
+    adminDlg.close();
+    openSignIn(openAdmin);
+  }
+
+  function errorFrom(r, fallback) {
+    return r.json().catch(function () { return {}; }).then(function (d) {
+      throw new Error(d.error || fallback + " (" + r.status + ").");
+    });
+  }
+
+  function setupBackup() {
+    var backupBtn = dialogPart(adminDlg, "backup");
+    var fileInput = dialogPart(adminDlg, "restore-file");
+    var restoreBtn = dialogPart(adminDlg, "restore");
+    var nameEl = dialogPart(adminDlg, "restore-name");
+
+    backupBtn.addEventListener("click", function () {
+      backupBtn.disabled = true;
+      showBox("backup-error", "");
+      setText("backup-status", "Preparing backup…");
+      fetch("/api/backup", { headers: { Accept: "application/vnd.sqlite3" } })
+        .then(function (r) {
+          if (r.status === 401) { setText("backup-status", ""); reauth(); return; }
+          if (!r.ok) return errorFrom(r, "Couldn’t create a backup");
+          var m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
+          var name = m ? m[1] : "outpost-hub-backup.db";
+          return r.blob().then(function (blob) {
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = name;
+            a.hidden = true;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+            setText("backup-status", "Backup downloaded: " + name + " (" + formatBytes(blob.size) + ").");
+          });
+        })
+        .catch(function (err) {
+          setText("backup-status", "");
+          showBox("backup-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub, so no backup was made." : err.message);
+        })
+        .then(function () { backupBtn.disabled = false; });
+    });
+
+    fileInput.addEventListener("change", function () {
+      var f = fileInput.files[0];
+      showBox("restore-error", "");
+      setText("restore-status", "");
+      nameEl.textContent = f ? f.name + " (" + formatBytes(f.size) + ")" : "No file chosen";
+      restoreBtn.disabled = !f;
+    });
+
+    restoreBtn.addEventListener("click", function () {
+      var f = fileInput.files[0];
+      if (!f) return;
+      var question = "Replace the current dashboard with the backup “" + f.name + "”?\n\n" +
+        "The title, groups, card names, order, icons and hidden cards will all be replaced. " +
+        "Changes made since the backup was taken will be lost.";
+      if (state && dirty) question += "\n\nYour unsaved layout changes will be discarded.";
+      if (!window.confirm(question)) return;
+
+      var body = new FormData();
+      body.append("file", f);
+      restoreBtn.disabled = true;
+      fileInput.disabled = true;
+      showBox("restore-error", "");
+      setText("restore-status", "Checking and restoring the backup…");
+      fetch("/api/restore", { method: "POST", headers: { Accept: "application/json" }, body: body })
+        .then(function (r) {
+          if (r.status === 401) { setText("restore-status", ""); reauth(); return; }
+          if (!r.ok) return errorFrom(r, "Couldn’t restore the backup");
+          return r.json().then(function (d) {
+            setText("restore-status", "Restored “" + d.title + "”. Reloading the dashboard…");
+            // Everything on the page may have changed, including an open
+            // edit session, which can no longer be saved: start fresh.
+            dirty = false;
+            setTimeout(function () { window.location.reload(); }, 900);
+            return "done";
+          });
+        })
+        .then(function (done) {
+          if (done) return;
+          restoreBtn.disabled = !fileInput.files[0];
+          fileInput.disabled = false;
+        })
+        .catch(function (err) {
+          setText("restore-status", "");
+          showBox("restore-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was restored." : err.message);
+          restoreBtn.disabled = !fileInput.files[0];
+          fileInput.disabled = false;
+        });
+    });
+
+    adminDlg.addEventListener("close", function () {
+      showBox("backup-error", "");
+      showBox("restore-error", "");
+      setText("backup-status", "");
+      if (!fileInput.disabled) {
+        setText("restore-status", "");
+        fileInput.value = "";
+        nameEl.textContent = "No file chosen";
+        restoreBtn.disabled = true;
+      }
+    });
   }
 
   function signOut() {

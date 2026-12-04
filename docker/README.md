@@ -21,7 +21,8 @@ docker build -f docker/Dockerfile --build-arg VERSION=v0.1.0 -t outpost-hub .
 - Two stages. A `golang` builder compiles a static binary (`CGO_ENABLED=0`)
   with the templates, CSS and icons embedded. The binary is copied into
   `gcr.io/distroless/static-debian12:nonroot`, which has CA certificates
-  but no shell or package manager. The image is about 20 MB.
+  but no shell or package manager. The image is about 26 MB. SQLite is
+  compiled in (pure Go), so there's no database container.
 - Runs as the non-root user `65532:65532`.
 - Settings: `OUTPOST_PORT=8080` and `OUTPOST_CONFIG=/data/config.toml`.
   Every flag and `OUTPOST_*` variable from the main README works.
@@ -30,9 +31,20 @@ docker build -f docker/Dockerfile --build-arg VERSION=v0.1.0 -t outpost-hub .
 
 ## Setting the admin password
 
-Editing is locked until an admin password is set:
+After `docker compose -f docker/compose.yaml up -d`, open the dashboard in a
+browser. You're asked to create the admin password, and you're signed in.
+**Whoever does this first becomes the admin**, so do it before Caddy makes
+the dashboard reachable from the internet. Change it later in **Admin
+panel → General**.
 
-1. Make a hash. Type the password and press Enter:
+The image has no shell, so `docker exec -it outpost-hub sh` doesn't work,
+and you don't need it.
+
+**Setting the password in the compose file instead** (it then can't be
+changed in the browser):
+
+1. Make a hash. This runs Outpost Hub's own command, not a shell; type the
+   password and press Enter:
 
    ```bash
    docker run --rm -i outpost-hub hash-password
@@ -48,15 +60,29 @@ Editing is locked until an admin password is set:
    `docker/.env` is in `.gitignore`.
 3. Restart with `docker compose -f docker/compose.yaml up -d`.
 
-## Where config.toml lives
+## Where data lives
 
-`compose.yaml` mounts a named volume, `outpost-data`, at `/data`. On the
-first start Outpost Hub writes a commented default `config.toml` there.
-Icons uploaded in Edit mode are stored in `/data/icons`. Edits
-are picked up without a restart. The file survives `docker compose down`;
-only `down -v` deletes it.
+`compose.yaml` mounts a named volume, `outpost-data`, at `/data`:
 
-Edit it in place, for example:
+- `config.toml`: written with comments on the first start. Edits are picked
+  up without a restart.
+- `dashboard.db`: the dashboard's title, groups and cards (SQLite), created
+  on the first start from `config.toml`.
+- `icons/`: icons uploaded in Edit mode.
+
+Everything survives `docker compose down`; only `down -v` deletes it.
+Temporary files for backups and restores are also written to `/data` (the
+rest of the filesystem is read-only) and removed straight away.
+
+To keep everything, including icons, copy the whole volume, for example:
+
+```bash
+docker run --rm -v docker_outpost-data:/data -v "$PWD":/out alpine tar czf /out/outpost-data.tgz -C /data .
+```
+
+For just the dashboard, use **Admin panel → Backup & Restore** instead.
+
+Edit `config.toml` in place, for example:
 
 ```bash
 docker run --rm -it -v docker_outpost-data:/data alpine vi /data/config.toml
@@ -74,8 +100,8 @@ mkdir -p docker/data && sudo chown 65532:65532 docker/data
 
 Without the `chown`, the first start fails with
 `write default config: … permission denied`. Mount the **folder**, not
-`config.toml` on its own: config saves replace the file by renaming a temp
-file over it, and that can't work on a single bind-mounted file.
+single files: a restore swaps `dashboard.db` by renaming a new file over
+it, and SQLite needs to create its journal file next to the database.
 
 ## Connecting to Caddy's admin API
 

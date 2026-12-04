@@ -5,7 +5,7 @@
 // authenticator owns password checks and access tokens, the token travels
 // in a cookie, and protected handlers are wrapped by middleware that
 // rejects anonymous requests with 401. Outpost Hub has one admin and no
-// database, so sessions are random tokens kept in memory (signing in again
+// accounts, so sessions are random tokens kept in memory (signing in again
 // is needed after a restart) and the password is a bcrypt hash.
 package auth
 
@@ -94,6 +94,10 @@ func New(hash func() string, ttl time.Duration) *Authenticator {
 	}
 }
 
+// MinNewPasswordLen is the shortest password the setup screen and the
+// password change accept.
+const MinNewPasswordLen = 8
+
 // HashPassword returns a bcrypt hash for storing in config or env.
 func HashPassword(password string) (string, error) {
 	if password == "" {
@@ -109,24 +113,40 @@ func HashPassword(password string) (string, error) {
 // Configured reports whether an admin password is set.
 func (a *Authenticator) Configured() bool { return a.hash() != "" }
 
-// Login checks password for a client (identified by clientKey, e.g. its
-// IP) and returns a new session token. Every wrong password gives the
-// same ErrInvalidPassword, whatever the reason.
-func (a *Authenticator) Login(password, clientKey string) (token string, expires time.Time, err error) {
-	hash := a.hash()
+// Check verifies password for a client (identified by clientKey, e.g. its
+// IP) with the same rate limiting as Login, without starting a session.
+// Every wrong password gives the same ErrInvalidPassword.
+func (a *Authenticator) Check(password, clientKey string) error {
+	_, err := a.check(password, clientKey)
+	return err
+}
+
+func (a *Authenticator) check(password, clientKey string) (hash string, err error) {
+	hash = a.hash()
 	if hash == "" {
-		return "", time.Time{}, ErrNotConfigured
+		return "", ErrNotConfigured
 	}
 	if wait := a.lockedFor(clientKey); wait > 0 {
-		return "", time.Time{}, &TooManyAttemptsError{RetryAfter: wait}
+		return "", &TooManyAttemptsError{RetryAfter: wait}
 	}
 	ok := len(password) <= MaxPasswordBytes &&
 		bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 	if !ok {
 		a.recordFailure(clientKey)
-		return "", time.Time{}, ErrInvalidPassword
+		return "", ErrInvalidPassword
 	}
+	a.mu.Lock()
+	delete(a.failures, clientKey)
+	a.mu.Unlock()
+	return hash, nil
+}
 
+// Login checks password like Check and returns a new session token.
+func (a *Authenticator) Login(password, clientKey string) (token string, expires time.Time, err error) {
+	hash, err := a.check(password, clientKey)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", time.Time{}, err
@@ -136,7 +156,6 @@ func (a *Authenticator) Login(password, clientKey string) (token string, expires
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.failures, clientKey)
 	a.pruneLocked()
 	a.sessions[tokenKey(token)] = session{expires: expires, passwordTag: tag(hash)}
 	return token, expires, nil
