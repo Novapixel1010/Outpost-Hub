@@ -75,14 +75,21 @@ func run(args []string) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 	cfg := store.Get()
-	caddyURL := func(c config.Config) string {
+	// The Caddy admin address is kept in the database and set in the
+	// Admin panel. The flag/env (or else config.toml) seeds it: applied on
+	// first start and whenever it changes, not on every start.
+	caddySeed := func(c config.Config) string {
 		if opts.caddyAPI != "" {
 			return opts.caddyAPI
 		}
 		return c.CaddyAdminURL
 	}
+	if opts.caddyAPI != "" {
+		if _, err := caddy.ParseTarget(opts.caddyAPI); err != nil {
+			return fmt.Errorf("--caddy-api / OUTPOST_CADDY_API: %w", err)
+		}
+	}
 	ttl := func(c config.Config) time.Duration { return time.Duration(c.Defaults.RefreshSeconds) * time.Second }
-	disc := caddy.NewClient(caddyURL(cfg), ttl(cfg))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -100,6 +107,17 @@ func run(args []string) error {
 	if errors.Is(statErr, os.ErrNotExist) {
 		log.Info("created the dashboard database, importing title, groups and services from config.toml", "path", db.Path())
 	}
+	seedCaddy := func(c config.Config) bool {
+		applied, err := db.SeedCaddyAdminURL(ctx, caddySeed(c))
+		if err != nil {
+			log.Error("caddy admin address", "err", err)
+		} else if applied {
+			log.Info("caddy admin address set from flag, environment or config.toml", "caddy", db.Get().CaddyAdminURL)
+		}
+		return applied
+	}
+	seedCaddy(cfg)
+	disc := caddy.NewClient(db.Get().CaddyAdminURL, ttl(cfg))
 
 	iconStore := icons.NewStore(filepath.Join(dataDir, "icons"))
 	agg := &service.Aggregator{Store: db, Discoverer: disc, Icons: iconStore}
@@ -113,11 +131,15 @@ func run(args []string) error {
 		return err
 	}
 	srv.SetPasswordSource(passwordSource)
+	srv.SetCaddy(disc)
 
 	// Pick up config edits without a restart: poll the file, and reload on
 	// SIGHUP. Services newly listed in config.toml are added to the database.
 	go watchConfig(ctx, store, log, func(c config.Config) {
-		disc.Configure(caddyURL(c), ttl(c))
+		disc.SetTTL(ttl(c))
+		if seedCaddy(c) {
+			_ = disc.SetTarget(db.Get().CaddyAdminURL)
+		}
 		if n, err := db.Sync(ctx); err != nil {
 			log.Error("add services from config.toml", "err", err)
 		} else if n > 0 {
@@ -138,7 +160,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	log.Info("outpost hub listening", "addr", ln.Addr().String(), "config", store.Path(), "db", db.Path(), "caddy", caddyURL(cfg), "version", version)
+	log.Info("outpost hub listening", "addr", ln.Addr().String(), "config", store.Path(), "db", db.Path(), "caddy", disc.Target(), "version", version)
 
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
@@ -203,7 +225,7 @@ func parseFlags(args []string) (options, error) {
 	}
 	fs.IntVar(&o.port, "port", port, "HTTP port (env OUTPOST_PORT)")
 	fs.StringVar(&o.config, "config", env("OUTPOST_CONFIG", "config.toml"), "path to config.toml, created if missing (env OUTPOST_CONFIG)")
-	fs.StringVar(&o.caddyAPI, "caddy-api", env("OUTPOST_CADDY_API", ""), "Caddy admin API URL, overrides caddy_admin_url (env OUTPOST_CADDY_API)")
+	fs.StringVar(&o.caddyAPI, "caddy-api", env("OUTPOST_CADDY_API", ""), "Caddy admin API, http://host:port or unix:///path.sock; applied on first start and when changed, otherwise the Admin panel's value is kept (env OUTPOST_CADDY_API)")
 	fs.BoolVar(&o.debug, "debug", env("OUTPOST_DEBUG", "") != "", "verbose logging (env OUTPOST_DEBUG)")
 	fs.BoolVar(&o.showVer, "version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {

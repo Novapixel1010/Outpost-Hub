@@ -107,8 +107,10 @@ it, and SQLite needs to create its journal file next to the database.
 
 Inside the container, `localhost` is the container itself, so the default
 `http://localhost:2019` can't reach Caddy. Point `OUTPOST_CADDY_API` at
-Caddy instead; it overrides `caddy_admin_url` in `config.toml`. Use one of
-these setups.
+Caddy instead, or set it later in the Admin panel's General tab, which also
+shows whether the connection works. `OUTPOST_CADDY_API` is applied on first
+start and whenever you change it; otherwise the address saved in the panel
+is kept across restarts. Use one of these setups.
 
 Caddy's admin API has **no authentication** and can change Caddy's whole
 config. Never publish port 2019 to your LAN or the internet. Only expose it
@@ -159,16 +161,56 @@ name:
 
    (Or put `OUTPOST_CADDY_API=http://caddy:2019` in `docker/.env`.)
 
+### C. A Unix socket
+
+Caddy can serve its admin API on a Unix socket instead of a port, so
+nothing on the network can reach it. Share the socket's **folder** with
+Outpost Hub:
+
+1. In the Caddyfile:
+
+   ```caddyfile
+   {
+   	admin unix//run/caddy/admin.sock|0660
+   }
+   ```
+
+2. Mount that folder into both containers (or, for Caddy on the host, into
+   Outpost Hub), e.g. in `docker/compose.yaml`:
+
+   ```yaml
+       volumes:
+         - /run/caddy:/run/caddy
+   ```
+
+   Mount the folder, not the socket file: Caddy recreates the socket when it
+   restarts, and a file mount would keep pointing at the old one.
+3. Use `OUTPOST_CADDY_API=unix:///run/caddy/admin.sock`, or enter it in the
+   Admin panel.
+
+Outpost Hub runs as user `65532`, so it needs read and write permission on
+the socket, and permission to enter its folder (`x`). Either add
+`group_add: ["<gid of the socket>"]` to the `outpost-hub` service and keep
+the socket mode `0660`, or make the socket `0666` if only these containers
+can see the folder. Otherwise the panel shows `permission denied`.
+
 ### Checking the connection
 
-If Outpost Hub can't reach Caddy, the dashboard shows a "Couldn't reach Caddy"
+Sign in and open the Admin panel: the General tab shows **Connected** with
+the number of services found, or **Not connected** with the reason, and
+**Test connection** tries an address without saving it.
+
+If Outpost Hub can't reach Caddy, the dashboard also shows a "Couldn't reach Caddy"
 banner with the error. `/api/services` also includes it as `warning`. Common
 causes:
 
 - `connection refused`: Caddy's admin API is still on `localhost`.
 - `no such host`: the containers aren't on the same network.
-- `403 Forbidden`: Caddy's admin `origins` setting rejects the request. Add
-  the address Outpost Hub uses, e.g. `origins caddy:2019`.
+- `403 host not allowed`: Caddy's admin `origins` setting rejects the
+  request. Add the address Outpost Hub uses, e.g. `origins caddy:2019`.
+- `socket not found`: the socket's folder isn't mounted, or the path is
+  wrong.
+- `permission denied`: see the socket permissions above.
 
 There's no Docker `HEALTHCHECK` because the distroless image has no shell or
 curl. `GET /healthz` is there for an external monitor or a reverse proxy.

@@ -49,6 +49,13 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 	if err != nil {
 		return err
 	}
+	// Backups from before the Caddy address was kept in the database
+	// don't have one; keep the current address then.
+	if st.CaddyAdminURL == "" {
+		s.mu.RLock()
+		st.CaddyAdminURL = s.state.CaddyAdminURL
+		s.mu.RUnlock()
+	}
 
 	// Build the replacement next to the live file, so the swap is a rename.
 	fresh, err := s.stage(bytes.NewReader(nil), ".restore-*.db")
@@ -67,10 +74,9 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 	// Once the swap starts, a client hanging up must not interrupt it.
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
-	// The current admin password carries over; a backup never sets it.
-	if s.admin != "" {
-		err = keepAdmin(ctx, fresh, s.admin)
-	}
+	// The current admin password and Caddy seed carry over; a backup
+	// never sets them.
+	err = keepLocal(ctx, fresh, s.admin, s.caddySeed)
 	if err == nil {
 		err = s.swapLocked(ctx, fresh)
 	}
@@ -289,14 +295,20 @@ func syncDir(dir string) {
 	}
 }
 
-// keepAdmin writes the admin password hash into the database at path.
-func keepAdmin(ctx context.Context, path, hash string) error {
+// keepLocal writes the admin password hash (if any) and the Caddy seed
+// into the database at path.
+func keepLocal(ctx context.Context, path, hash, caddySeed string) error {
 	db, err := openSQL(path, false)
 	if err != nil {
 		return fmt.Errorf("prepare restored database: %w", err)
 	}
 	defer db.Close()
-	if err := writeAdmin(ctx, db, hash); err != nil {
+	if hash != "" {
+		if err := writeAdmin(ctx, db, hash); err != nil {
+			return fmt.Errorf("prepare restored database: %w", err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE settings SET caddy_admin_url_seed = ? WHERE id = 1`, caddySeed); err != nil {
 		return fmt.Errorf("prepare restored database: %w", err)
 	}
 	return db.Close()

@@ -668,6 +668,113 @@
     dialogPart(setupDlg, "form").elements.password.focus();
   }
 
+  // ---- Caddy connection (Admin panel, General) ----
+
+  var caddy = null; // { saved, stale } once set up
+
+  function setupCaddy() {
+    var form = dialogPart(adminDlg, "caddy-form");
+    if (!form) return;
+    var input = form.elements.caddy_admin_url;
+    var testBtn = dialogPart(adminDlg, "caddy-test");
+    var saveBtn2 = dialogPart(adminDlg, "caddy-submit");
+    var box = dialogPart(adminDlg, "caddy-status");
+    caddy = { saved: null, stale: false, edited: false, seq: 0 };
+
+    function show(state, pill, detail) {
+      box.dataset.state = state;
+      dialogPart(adminDlg, "caddy-pill").textContent = pill;
+      dialogPart(adminDlg, "caddy-detail").textContent = detail || "";
+    }
+    function busy(on) { testBtn.disabled = on; saveBtn2.disabled = on; }
+    function when(st) {
+      var d = st.checked_at ? new Date(st.checked_at) : null;
+      return d && !isNaN(d) && d.getFullYear() > 1 ? " Checked at " + d.toLocaleTimeString() + "." : "";
+    }
+    function showStatus(st, note) {
+      if (st.connected) {
+        var n = st.discovered_count;
+        show("connected", "Connected • " + n + (n === 1 ? " service" : " services") + " discovered",
+          (note ? note + " " : "") + "Via " + st.endpoint + "." + when(st));
+      } else {
+        show("disconnected", "Not connected",
+          (note ? note + " " : "") + (st.error || "Unknown error.") + when(st));
+      }
+    }
+    // Responses can arrive out of order; only the latest one counts.
+    function request(url, opts, onDone) {
+      var my = ++caddy.seq;
+      busy(true);
+      showBox("caddy-error", "");
+      show("checking", "Checking…", "");
+      return fetch(url, opts)
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return null; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t check the connection (" + r.status + ").");
+            return d;
+          });
+        })
+        .then(function (d) { if (d && my === caddy.seq) onDone(d); })
+        .catch(function (err) {
+          if (my !== caddy.seq) return;
+          show("unknown", "Not checked", "");
+          showBox("caddy-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message);
+        })
+        .then(function () { if (my === caddy.seq) busy(false); });
+    }
+
+    caddy.check = function () {
+      request("/api/admin/caddy/status", { headers: { Accept: "application/json" }, cache: "no-store" }, function (st) {
+        caddy.saved = st.endpoint || "";
+        if (!caddy.edited) input.value = caddy.saved;
+        showStatus(st);
+      });
+    };
+
+    input.addEventListener("input", function () { caddy.edited = true; showBox("caddy-error", ""); });
+
+    testBtn.addEventListener("click", function () {
+      var addr = input.value.trim();
+      if (!addr) { showBox("caddy-error", "Enter an address to test."); input.focus(); return; }
+      request("/api/admin/caddy/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ caddy_admin_url: addr })
+      }, function (st) {
+        showStatus(st, st.endpoint !== caddy.saved ? "Tested, not saved yet." : "");
+      });
+    });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var addr = input.value.trim();
+      if (!addr) { showBox("caddy-error", "Enter the Caddy admin endpoint."); input.focus(); return; }
+      request("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ caddy_admin_url: addr })
+      }, function (d) {
+        var changed = d.caddy_admin_url !== caddy.saved;
+        caddy.saved = d.caddy_admin_url;
+        caddy.edited = false;
+        input.value = d.caddy_admin_url;
+        if (changed) caddy.stale = true;
+        if (state && state.version === d.previous_version) state.version = d.version;
+        showStatus(d.caddy, changed ? "Saved. The dashboard refreshes when you close this panel." : "Saved.");
+      });
+    });
+
+    adminDlg.addEventListener("close", function () {
+      caddy.seq++; // ignore answers that arrive after closing
+      busy(false);
+      caddy.edited = false;
+      showBox("caddy-error", "");
+      // Show the new Caddy's services, unless an edit session is open.
+      if (caddy.stale && !state) window.location.reload();
+    });
+  }
+
   // ---- change password (Admin panel, General) ----
 
   function setupPasswordChange() {
@@ -718,6 +825,7 @@
     setupAdminTabs();
     setupBackup();
     setupPasswordChange();
+    setupCaddy();
     input.addEventListener("input", function () { dialogPart(adminDlg, "status").textContent = ""; });
     form.addEventListener("submit", function (e) {
       e.preventDefault();
@@ -768,6 +876,7 @@
     dialogPart(adminDlg, "status").textContent = "";
     modalError(adminDlg, "");
     adminDlg.showModal();
+    if (caddy) caddy.check();
     var tab = adminDlg.querySelector('[role="tab"][aria-selected="true"]');
     if (tab && tab.id === "admin-tab-general") {
       input.focus();

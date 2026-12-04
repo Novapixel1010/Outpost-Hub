@@ -73,7 +73,7 @@ func TestFirstRunImportAndPersistence(t *testing.T) {
 		c.Services["plex.home.arpa"] = s
 		delete(c.Services, "router")
 		c.Services["NAS.Lan"] = config.Service{Group: "Home", Order: 20, Description: "it's \"quoted\"; DROP TABLE services;--"}
-		c.CaddyAdminURL = "http://ignored:2019"
+		c.CaddyAdminURL = "http://saved:2019"
 		return nil
 	})
 	if err != nil {
@@ -108,8 +108,9 @@ func TestFirstRunImportAndPersistence(t *testing.T) {
 	if _, ok := cfg.Services["router"]; !ok {
 		t.Fatal("config.toml service not re-added")
 	}
-	if cfg.CaddyAdminURL == "http://ignored:2019" {
-		t.Fatal("deployment setting written to the database")
+	// The Caddy address is a dashboard setting now and outlives config.toml.
+	if cfg.CaddyAdminURL != "http://saved:2019" {
+		t.Fatalf("caddy address not persisted: %q", cfg.CaddyAdminURL)
 	}
 }
 
@@ -456,5 +457,100 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 	db.db.QueryRow(`SELECT password_hash FROM admin`).Scan(&stored)
 	if db.AdminHash() != hashA || stored != hashA {
 		t.Fatalf("password taken from the upload: cache %q, file %q", db.AdminHash(), stored)
+	}
+}
+
+// v1 turns a current database file into a schema version 1 one.
+func v1(t *testing.T, data []byte) []byte {
+	t.Helper()
+	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN caddy_admin_url`)
+	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN caddy_admin_url_seed`)
+	return withSQL(t, data, `PRAGMA user_version = 1`)
+}
+
+func TestCaddyAdminURLSeedAndSave(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+
+	// First start: the seed (flag, env or config.toml) is applied.
+	if ok, err := db.SeedCaddyAdminURL(ctx, "http://caddy:2019/"); !ok || err != nil {
+		t.Fatalf("first seed: %v %v", ok, err)
+	}
+	if got := db.Get().CaddyAdminURL; got != "http://caddy:2019" {
+		t.Fatalf("seeded %q", got)
+	}
+	if _, err := db.SeedCaddyAdminURL(ctx, "gopher://x"); err == nil {
+		t.Fatal("invalid seed accepted")
+	}
+
+	// Saved in the Admin panel, then a restart with the same seed: kept.
+	if got, err := db.SetCaddyAdminURL(ctx, " unix:/run/caddy/admin.sock "); err != nil || got != "unix:///run/caddy/admin.sock" {
+		t.Fatalf("save: %q %v", got, err)
+	}
+	if _, err := db.SetCaddyAdminURL(ctx, "ftp://nope"); err == nil {
+		t.Fatal("bad address saved")
+	}
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if ok, _ := db.SeedCaddyAdminURL(ctx, "http://caddy:2019"); ok {
+		t.Fatal("unchanged seed overwrote the saved address")
+	}
+	if got := db.Get().CaddyAdminURL; got != "unix:///run/caddy/admin.sock" {
+		t.Fatalf("after restart: %q", got)
+	}
+
+	// The operator changes the env var: that wins once.
+	if ok, _ := db.SeedCaddyAdminURL(ctx, "http://other:2019"); !ok || db.Get().CaddyAdminURL != "http://other:2019" {
+		t.Fatalf("changed seed not applied: %q", db.Get().CaddyAdminURL)
+	}
+
+	// A backup restores its address; the seed stays, so the next start
+	// doesn't undo the restore.
+	if _, err := db.SetCaddyAdminURL(ctx, "http://from-backup:2019"); err != nil {
+		t.Fatal(err)
+	}
+	snap := backupBytes(t, db)
+	db.SetCaddyAdminURL(ctx, "http://later:2019")
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Get().CaddyAdminURL; got != "http://from-backup:2019" {
+		t.Fatalf("restored address %q", got)
+	}
+	if ok, _ := db.SeedCaddyAdminURL(ctx, "http://other:2019"); ok {
+		t.Fatal("restore reset the seed")
+	}
+
+	// An old (v1) backup has no address: the current one is kept.
+	if err := db.Restore(ctx, bytes.NewReader(v1(t, snap))); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Get().CaddyAdminURL; got != "http://from-backup:2019" {
+		t.Fatalf("after v1 restore: %q", got)
+	}
+}
+
+func TestUpgradeFromSchema1(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	db.Update(context.Background(), "", func(c *config.Config) error { c.Title = "Old install"; return nil })
+	old := v1(t, backupBytes(t, db))
+	db.Close()
+	path := filepath.Join(dir, FileName)
+	if err := os.WriteFile(path, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	if db.Get().Title != "Old install" {
+		t.Fatal("data lost in upgrade")
+	}
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	if ver != schemaVersion {
+		t.Fatalf("user_version %d", ver)
+	}
+	if ok, err := db.SeedCaddyAdminURL(context.Background(), "http://caddy:2019"); !ok || err != nil {
+		t.Fatalf("seed after upgrade: %v %v", ok, err)
 	}
 }

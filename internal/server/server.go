@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/novapixel1010/outpost-hub/internal/auth"
+	"github.com/novapixel1010/outpost-hub/internal/caddy"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/service"
@@ -50,6 +51,7 @@ type Server struct {
 	// returns "" when it's kept in the database (set up and changed in
 	// the browser). nil means outside the app.
 	pwSource func() string
+	caddy    CaddyClient // nil disables the Caddy connection endpoints
 	tmpl     *template.Template
 	mux      *http.ServeMux
 }
@@ -83,6 +85,8 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.Handle("POST /api/icons", protected(s.handleUploadIcon))
 	s.mux.Handle("PUT /api/settings", protected(s.handlePutSettings))
 	s.mux.Handle("PUT /api/auth/password", protected(s.handleChangePassword))
+	s.mux.Handle("GET /api/admin/caddy/status", protected(s.handleCaddyStatus))
+	s.mux.Handle("POST /api/admin/caddy/test", protected(s.handleCaddyTest))
 	s.mux.Handle("GET /api/backup", protected(s.handleBackup))
 	s.mux.Handle("POST /api/restore", protected(s.handleRestore))
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
@@ -514,8 +518,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handlePutSettings changes dashboard-wide settings from the Admin panel.
-// For now that is only the title.
+// handlePutSettings changes dashboard-wide settings from the Admin
+// panel's General tab: the title and/or the Caddy admin address. Fields
+// left out are unchanged. A new Caddy address takes effect at once: the
+// discovery client switches to it and fetches, and the response carries
+// the connection status.
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if err := checkSameOrigin(r); err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
@@ -526,7 +533,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title string `json:"title"`
+		Title         *string `json:"title"`
+		CaddyAdminURL *string `json:"caddy_admin_url"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
@@ -534,36 +542,79 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
-	title, err := config.CleanTitle("The title", body.Title)
-	if err == nil && title == "" {
-		err = errors.New("The title can't be blank")
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error()+".")
+	if body.Title == nil && body.CaddyAdminURL == nil {
+		writeError(w, http.StatusBadRequest, "Nothing to save.")
 		return
 	}
+	var title, caddyAddr string
+	if body.Title != nil {
+		t, err := config.CleanTitle("The title", *body.Title)
+		if err == nil && t == "" {
+			err = errors.New("The title can't be blank")
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error()+".")
+			return
+		}
+		title = t
+	}
+	if body.CaddyAdminURL != nil {
+		t, err := caddy.ParseTarget(*body.CaddyAdminURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, capitalize(err.Error())+".")
+			return
+		}
+		caddyAddr = t.Raw
+	}
 
-	// Change only the title. Passing the version makes the write fail
+	// Change only these fields. Passing the version makes the write fail
 	// rather than overwrite a save that lands in between; retry once.
 	var prev string
+	var err error
 	for attempt := 0; ; attempt++ {
 		prev = s.db.Version()
-		err = s.db.Update(r.Context(), prev, func(c *config.Config) error { c.Title = title; return nil })
+		err = s.db.Update(r.Context(), prev, func(c *config.Config) error {
+			if body.Title != nil {
+				c.Title = title
+			}
+			if body.CaddyAdminURL != nil {
+				c.CaddyAdminURL = caddyAddr
+			}
+			return nil
+		})
 		if !errors.Is(err, store.ErrConflict) || attempt == 1 {
 			break
 		}
 	}
 	if err != nil {
-		s.log.Error("save title", "err", err)
-		writeError(w, http.StatusInternalServerError, "Couldn't save the title: "+err.Error())
+		s.log.Error("save settings", "err", err)
+		writeError(w, http.StatusInternalServerError, "Couldn't save the settings: "+err.Error())
 		return
 	}
-	s.log.Info("title changed", "title", title)
-	writeJSON(w, http.StatusOK, map[string]string{
-		"title": title,
-		// Lets an open Edit session keep saving: only the title changed
-		// between these two versions.
+	cfg := s.db.Get()
+	res := map[string]any{
+		"title":           cfg.Title,
+		"caddy_admin_url": cfg.CaddyAdminURL,
+		// Lets an open Edit session keep saving: only these settings
+		// changed between the two versions.
 		"previous_version": prev,
 		"version":          s.db.Version(),
-	})
+	}
+	if body.Title != nil {
+		s.log.Info("title changed", "title", title)
+	}
+	if body.CaddyAdminURL != nil {
+		st := s.applyCaddyTarget(r.Context())
+		s.log.Info("caddy admin address changed", "caddy", caddyAddr, "connected", st.Connected, "error", st.Error)
+		res["caddy"] = st
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	r, n := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(r)) + s[n:]
 }

@@ -452,3 +452,35 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
   font-size: .9rem;
 }
 .callout-warn strong { display: block; margin-bottom: 2px; }
+
+/* ---- Caddy connection status ---- */
+:root { --ok-bg: #e7f6ed; --ok-border: #7cc79a; --ok-dot: #1e9a52; --bad-dot: #d6453d; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --ok-bg: #14291d; --ok-border: #2f7a4c; --ok-dot: #4ade80; --bad-dot: #f87171; }
+}
+:root[data-theme="dark"] { --ok-bg: #14291d; --ok-border: #2f7a4c; --ok-dot: #4ade80; --bad-dot: #f87171; }
+.caddy-status { margin-top: 12px; }
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: .88rem;
+  font-weight: 600;
+  background: var(--bg);
+}
+.status-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+.caddy-status[data-state="connected"] .status-pill { background: var(--ok-bg); border-color: var(--ok-border); }
+.caddy-status[data-state="connected"] .status-dot { background: var(--ok-dot); }
+.caddy-status[data-state="disconnected"] .status-pill { background: var(--warn-bg); border-color: var(--warn-border); }
+.caddy-status[data-state="disconnected"] .status-dot { background: var(--bad-dot); }
+.caddy-status[data-state="checking"] .status-dot { animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .caddy-status[data-state="checking"] .status-dot { animation: none; } }
+.caddy-detail { margin: 6px 0 0; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.caddy-detail:empty { display: none; }
+.caddy-status[data-state="disconnected"] .caddy-detail { color: var(--text); }
+.field-hint code { color: var(--text); overflow-wrap: anywhere; }

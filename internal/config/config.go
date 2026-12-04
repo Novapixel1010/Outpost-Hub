@@ -8,13 +8,16 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/novapixel1010/outpost-hub/internal/caddy"
 )
 
 // Config is the root of config.toml.
 type Config struct {
 	// Title is shown in the page header and browser tab.
 	Title string `toml:"title"`
-	// CaddyAdminURL is the base URL of the Caddy admin API.
+	// CaddyAdminURL is the Caddy admin API: an http(s) URL or a
+	// unix:///path socket. It seeds the setting kept in dashboard.db.
 	CaddyAdminURL string `toml:"caddy_admin_url"`
 	// Defaults holds global display behaviour.
 	Defaults Defaults `toml:"defaults"`
@@ -99,9 +102,8 @@ func Default() Config {
 // Validate checks values that would otherwise fail confusingly at runtime.
 func (c *Config) Validate() error {
 	if c.CaddyAdminURL != "" {
-		u, err := url.Parse(c.CaddyAdminURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("caddy_admin_url %q must be an absolute http(s) URL", c.CaddyAdminURL)
+		if _, err := caddy.ParseTarget(c.CaddyAdminURL); err != nil {
+			return fmt.Errorf("caddy_admin_url: %w", err)
 		}
 	}
 	if h := c.Auth.PasswordHash; h != "" && !strings.HasPrefix(h, "$2a$") && !strings.HasPrefix(h, "$2b$") && !strings.HasPrefix(h, "$2y$") {

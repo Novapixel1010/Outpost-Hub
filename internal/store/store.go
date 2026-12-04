@@ -38,8 +38,9 @@ const (
 	// applicationID marks a file as an Outpost Hub database ("OHUB"), so a
 	// restore can tell it apart from any other SQLite file.
 	applicationID = 0x4F485542
-	// schemaVersion is stored in PRAGMA user_version.
-	schemaVersion = 1
+	// schemaVersion is stored in PRAGMA user_version. Version 2 added the
+	// Caddy admin address to settings.
+	schemaVersion = 2
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -54,7 +55,9 @@ var schema = []string{
 		group_order       TEXT    NOT NULL DEFAULT '[]',
 		default_group     TEXT    NOT NULL,
 		show_unconfigured INTEGER NOT NULL DEFAULT 1,
-		revision          INTEGER NOT NULL DEFAULT 0
+		revision          INTEGER NOT NULL DEFAULT 0,
+		caddy_admin_url   TEXT    NOT NULL DEFAULT '',
+		caddy_admin_url_seed TEXT NOT NULL DEFAULT ''
 	) STRICT`,
 	`CREATE TABLE IF NOT EXISTS services (
 		host        TEXT    PRIMARY KEY,
@@ -77,6 +80,9 @@ type State struct {
 	ShowUnconfigured bool
 	GroupOrder       []string
 	Services         map[string]config.Service
+	// CaddyAdminURL is the admin API address set in the Admin panel (or
+	// seeded from the flag, env or config.toml); "" leaves config.toml's.
+	CaddyAdminURL string
 }
 
 func stateOf(c config.Config) State {
@@ -87,6 +93,7 @@ func stateOf(c config.Config) State {
 		ShowUnconfigured: c.Defaults.ShowUnconfigured,
 		GroupOrder:       c.Defaults.GroupOrder,
 		Services:         c.Services,
+		CaddyAdminURL:    c.CaddyAdminURL,
 	}
 }
 
@@ -94,6 +101,9 @@ func stateOf(c config.Config) State {
 func (st State) apply(c config.Config) config.Config {
 	c = c.Clone()
 	c.Title = st.Title
+	if st.CaddyAdminURL != "" {
+		c.CaddyAdminURL = st.CaddyAdminURL
+	}
 	c.Defaults.DefaultGroup = st.DefaultGroup
 	c.Defaults.ShowUnconfigured = st.ShowUnconfigured
 	c.Defaults.GroupOrder = append([]string(nil), st.GroupOrder...)
@@ -120,6 +130,9 @@ type DB struct {
 	rev   int64
 	nonce string // changes on every open and restore, so old versions never match
 	admin string // admin password hash, "" until first-run setup
+	// caddySeed is the last flag/env/config.toml Caddy address applied
+	// (see SeedCaddyAdminURL).
+	caddySeed string
 }
 
 // Path returns the database file path.
@@ -159,7 +172,12 @@ func Open(ctx context.Context, path string, base Base) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", abs, err)
 	}
-	s.db, s.state, s.rev, s.nonce, s.admin = db, st, rev, newNonce(), admin
+	seed, err := loadCaddySeed(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", abs, err)
+	}
+	s.db, s.state, s.rev, s.nonce, s.admin, s.caddySeed = db, st, rev, newNonce(), admin, seed
 	if _, err := s.Sync(ctx); err != nil {
 		db.Close()
 		return nil, err
@@ -224,6 +242,18 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 			return fmt.Errorf("create schema: %w", err)
 		}
 	}
+	// Version 1 databases lack the Caddy columns. Names are constants.
+	for _, col := range []string{"caddy_admin_url", "caddy_admin_url_seed"} {
+		has, err := hasColumn(ctx, tx, "settings", col)
+		if err != nil {
+			return err
+		}
+		if !has {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE settings ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''"); err != nil {
+				return fmt.Errorf("upgrade schema: %w", err)
+			}
+		}
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM settings").Scan(&n); err != nil {
 		return err
@@ -254,9 +284,18 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	var st State
 	var order string
 	var rev int64
-	err := q.QueryRowContext(ctx,
-		`SELECT title, group_order, default_group, show_unconfigured, revision FROM settings WHERE id = 1`,
-	).Scan(&st.Title, &order, &st.DefaultGroup, &st.ShowUnconfigured, &rev)
+	// Backups from schema version 1 have no caddy_admin_url column.
+	hasCaddy, err := hasColumn(ctx, q, "settings", "caddy_admin_url")
+	if err != nil {
+		return State{}, 0, err
+	}
+	caddyCol := "''"
+	if hasCaddy {
+		caddyCol = "caddy_admin_url"
+	}
+	err = q.QueryRowContext(ctx,
+		`SELECT title, group_order, default_group, show_unconfigured, revision, `+caddyCol+` FROM settings WHERE id = 1`,
+	).Scan(&st.Title, &order, &st.DefaultGroup, &st.ShowUnconfigured, &rev, &st.CaddyAdminURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, 0, errors.New("settings are missing")
 	}
@@ -300,13 +339,14 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision)
-		VALUES (1, ?, ?, ?, ?, ?)
+		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url)
+		VALUES (1, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			title = excluded.title, group_order = excluded.group_order,
 			default_group = excluded.default_group,
-			show_unconfigured = excluded.show_unconfigured, revision = excluded.revision`,
-		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev,
+			show_unconfigured = excluded.show_unconfigured, revision = excluded.revision,
+			caddy_admin_url = excluded.caddy_admin_url`,
+		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL,
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
 	}
@@ -529,4 +569,16 @@ func stripAdmin(ctx context.Context, path string) error {
 		return err
 	}
 	return db.Close()
+}
+
+// hasColumn reports whether table has column. Both are constants chosen
+// by this package, bound as parameters all the same.
+func hasColumn(ctx context.Context, q querier, table, column string) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx,
+		`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("read schema: %w", err)
+	}
+	return n > 0, nil
 }

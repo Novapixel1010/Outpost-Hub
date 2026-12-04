@@ -23,67 +23,188 @@ type Host struct {
 	URL string `json:"url"`
 }
 
-// Client reads and caches hosts from the Caddy admin API.
+// Client reads and caches hosts from the Caddy admin API. Its target can
+// be changed while it runs (SetTarget); all methods are safe for
+// concurrent use and only ever send GET requests.
 type Client struct {
-	http *http.Client
+	fetchMu sync.Mutex // one fetch at a time; never held with mu during I/O
 
-	mu        sync.Mutex
-	baseURL   string
+	mu        sync.RWMutex
+	target    Target
+	http      *http.Client
+	gen       uint64 // bumped when the target changes
 	ttl       time.Duration
 	hosts     []Host
 	fetchedAt time.Time
 	lastErr   error
+	status    Status
 }
 
-// NewClient returns a client for the admin API at baseURL whose results
-// are cached for ttl.
-func NewClient(baseURL string, ttl time.Duration) *Client {
-	return &Client{
-		http:    &http.Client{Timeout: 5 * time.Second},
-		baseURL: strings.TrimRight(baseURL, "/"),
-		ttl:     ttl,
+// NewClient returns a client for the admin API at addr (see ParseTarget)
+// whose results are cached for ttl. An empty or invalid addr disables
+// discovery until SetTarget is called; the reason shows in Status.
+func NewClient(addr string, ttl time.Duration) *Client {
+	c := &Client{ttl: ttl}
+	if err := c.SetTarget(addr); err != nil {
+		c.status = Status{Endpoint: strings.TrimSpace(addr), Error: err.Error(), CheckedAt: time.Now()}
 	}
+	return c
 }
 
-// Configure updates the admin URL and cache TTL; a URL change drops the cache.
-func (c *Client) Configure(baseURL string, ttl time.Duration) {
-	baseURL = strings.TrimRight(baseURL, "/")
+// SetTarget points the client at a new admin API address and drops the
+// cache, so the next Hosts call fetches from it. An invalid address is
+// refused and the current target kept.
+func (c *Client) SetTarget(addr string) error {
+	t, err := ParseTarget(addr)
+	if err != nil && strings.TrimSpace(addr) != "" {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if baseURL != c.baseURL {
-		c.baseURL, c.hosts, c.fetchedAt, c.lastErr = baseURL, nil, time.Time{}, nil
+	if t.Raw == c.target.Raw && c.http != nil {
+		return nil
 	}
+	if c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+	c.target, c.gen = t, c.gen+1
+	c.http = nil
+	if t.Raw != "" {
+		c.http = t.client()
+	}
+	c.hosts, c.fetchedAt, c.lastErr = nil, time.Time{}, nil
+	c.status = Status{Endpoint: t.Raw}
+	return nil
+}
+
+// Target returns the current admin API address ("" when unset).
+func (c *Client) Target() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.target.Raw
+}
+
+// SetTTL changes how long results are cached.
+func (c *Client) SetTTL(ttl time.Duration) {
+	c.mu.Lock()
 	c.ttl = ttl
+	c.mu.Unlock()
+}
+
+// Configure sets the target and TTL together. Invalid addresses are
+// ignored (the current target is kept).
+func (c *Client) Configure(addr string, ttl time.Duration) {
+	_ = c.SetTarget(addr)
+	c.SetTTL(ttl)
 }
 
 // Hosts returns the discovered hosts, fetching when the cache is stale.
 // When a fetch fails, the last good list is returned with the error so
 // the dashboard keeps working while Caddy restarts.
 func (c *Client) Hosts(ctx context.Context) ([]Host, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.baseURL == "" {
-		return nil, nil
-	}
-	if !c.fetchedAt.IsZero() && time.Since(c.fetchedAt) < c.ttl {
-		return append([]Host(nil), c.hosts...), c.lastErr
-	}
-	hosts, err := c.fetch(ctx)
-	c.fetchedAt = time.Now()
-	c.lastErr = err
-	if err == nil {
-		c.hosts = hosts
-	}
-	return append([]Host(nil), c.hosts...), err
+	return c.hosts0(ctx, false)
 }
 
-func (c *Client) fetch(ctx context.Context) ([]Host, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/config/apps/http/servers", nil)
+// Refresh fetches now, whatever the cache age, and returns the result.
+func (c *Client) Refresh(ctx context.Context) Status {
+	c.hosts0(ctx, true)
+	return c.Status()
+}
+
+// Status describes the last fetch from the current target.
+func (c *Client) Status() Status {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.status
+}
+
+func (c *Client) cached() (hosts []Host, err error, fresh bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.http == nil {
+		return nil, nil, true
+	}
+	fresh = !c.fetchedAt.IsZero() && time.Since(c.fetchedAt) < c.ttl
+	return append([]Host(nil), c.hosts...), c.lastErr, fresh
+}
+
+func (c *Client) hosts0(ctx context.Context, force bool) ([]Host, error) {
+	if hosts, err, fresh := c.cached(); fresh && !force {
+		return hosts, err
+	}
+	c.fetchMu.Lock()
+	defer c.fetchMu.Unlock()
+	for attempt := 0; ; attempt++ {
+		c.mu.RLock()
+		t, hc, gen := c.target, c.http, c.gen
+		fresh := !c.fetchedAt.IsZero() && time.Since(c.fetchedAt) < c.ttl
+		c.mu.RUnlock()
+		if hc == nil {
+			return nil, nil
+		}
+		if fresh && !force {
+			// Another caller fetched while this one waited.
+			hosts, err, _ := c.cached()
+			return hosts, err
+		}
+		hosts, err := fetch(ctx, t, hc)
+		c.mu.Lock()
+		if gen != c.gen && attempt == 0 {
+			// The target changed mid-fetch; this result is for the old one.
+			c.mu.Unlock()
+			continue
+		}
+		c.fetchedAt, c.lastErr = time.Now(), err
+		if err == nil {
+			c.hosts = hosts
+		}
+		c.status = newStatus(t, len(hosts), err, c.fetchedAt)
+		out := append([]Host(nil), c.hosts...)
+		c.mu.Unlock()
+		return out, err
+	}
+}
+
+// Probe checks addr without changing the client: it fetches the server
+// config once and reports what it found.
+func Probe(ctx context.Context, addr string) Status {
+	now := time.Now()
+	t, err := ParseTarget(addr)
+	if err != nil {
+		return Status{Endpoint: strings.TrimSpace(addr), Error: err.Error(), CheckedAt: now}
+	}
+	hc := t.client()
+	defer hc.CloseIdleConnections()
+	hosts, err := fetch(ctx, t, hc)
+	return newStatus(t, len(hosts), err, time.Now())
+}
+
+// Status is the outcome of talking to the admin API.
+type Status struct {
+	Connected bool   `json:"connected"`
+	Endpoint  string `json:"endpoint"`
+	// DiscoveredCount is how many linkable hosts Caddy's config has.
+	DiscoveredCount int       `json:"discovered_count"`
+	Error           string    `json:"error"`
+	CheckedAt       time.Time `json:"checked_at"`
+}
+
+func newStatus(t Target, n int, err error, at time.Time) Status {
+	st := Status{Endpoint: t.Raw, CheckedAt: at}
+	if err != nil {
+		st.Error = Explain(t, err)
+		return st
+	}
+	st.Connected, st.DiscoveredCount = true, n
+	return st
+}
+
+func fetch(ctx context.Context, t Target, hc *http.Client) ([]Host, error) {
+	req, err := t.newRequest(ctx, "/config/apps/http/servers")
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("caddy admin API: %w", err)
 	}
@@ -93,7 +214,7 @@ func (c *Client) fetch(ctx context.Context) ([]Host, error) {
 		return nil, fmt.Errorf("caddy admin API: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("caddy admin API: %s", resp.Status)
+		return nil, &StatusError{Code: resp.StatusCode, Message: caddyMessage(body)}
 	}
 	return ParseServers(body)
 }
