@@ -1,3 +1,8 @@
+# Example config.toml. Only caddy_admin_url, icon_base_url, refresh_seconds
+# and [auth] keep applying after the first start: the title, the other
+# [defaults] and [services] are imported into dashboard.db when it is
+# created, and new [services] hosts are added to it later.
+
 title = "Home Portal"
 caddy_admin_url = "http://localhost:2019"
 

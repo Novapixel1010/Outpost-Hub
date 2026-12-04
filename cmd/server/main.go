@@ -25,6 +25,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/server"
 	"github.com/novapixel1010/outpost-hub/internal/service"
+	dashstore "github.com/novapixel1010/outpost-hub/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -83,24 +84,45 @@ func run(args []string) error {
 	ttl := func(c config.Config) time.Duration { return time.Duration(c.Defaults.RefreshSeconds) * time.Second }
 	disc := caddy.NewClient(caddyURL(cfg), ttl(cfg))
 
-	// Uploaded icons live next to config.toml, e.g. /data/icons.
-	iconStore := icons.NewStore(filepath.Join(filepath.Dir(store.Path()), "icons"))
-	agg := &service.Aggregator{Store: store, Discoverer: disc, Icons: iconStore}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// The dashboard database and uploaded icons live next to config.toml,
+	// e.g. /data/dashboard.db and /data/icons.
+	dataDir := filepath.Dir(store.Path())
+	dbPath := filepath.Join(dataDir, dashstore.FileName)
+	_, statErr := os.Stat(dbPath)
+	db, err := dashstore.Open(ctx, dbPath, store)
+	if err != nil {
+		return fmt.Errorf("open dashboard database: %w", err)
+	}
+	defer db.Close()
+	if errors.Is(statErr, os.ErrNotExist) {
+		log.Info("created the dashboard database, importing title, groups and services from config.toml", "path", db.Path())
+	}
+
+	iconStore := icons.NewStore(filepath.Join(dataDir, "icons"))
+	agg := &service.Aggregator{Store: db, Discoverer: disc, Icons: iconStore}
 	passwordHash, err := adminPassword(store, log)
 	if err != nil {
 		return err
 	}
 	authn := auth.New(passwordHash, auth.DefaultSessionTTL)
-	srv, err := server.New(agg, store, iconStore, authn, version, log)
+	srv, err := server.New(agg, db, store, iconStore, authn, version, log)
 	if err != nil {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	// Pick up config edits without a restart: poll the file, and reload on SIGHUP.
-	go watchConfig(ctx, store, log, func(c config.Config) { disc.Configure(caddyURL(c), ttl(c)) })
+	// Pick up config edits without a restart: poll the file, and reload on
+	// SIGHUP. Services newly listed in config.toml are added to the database.
+	go watchConfig(ctx, store, log, func(c config.Config) {
+		disc.Configure(caddyURL(c), ttl(c))
+		if n, err := db.Sync(ctx); err != nil {
+			log.Error("add services from config.toml", "err", err)
+		} else if n > 0 {
+			log.Info("added services from config.toml", "count", n)
+		}
+	})
 
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort(opts.addr, strconv.Itoa(opts.port)),
@@ -115,7 +137,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	log.Info("outpost hub listening", "addr", ln.Addr().String(), "config", store.Path(), "caddy", caddyURL(cfg), "version", version)
+	log.Info("outpost hub listening", "addr", ln.Addr().String(), "config", store.Path(), "db", db.Path(), "caddy", caddyURL(cfg), "version", version)
 
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()

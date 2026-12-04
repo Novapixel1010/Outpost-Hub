@@ -1,5 +1,5 @@
-// Package service merges hosts discovered from Caddy with config.toml
-// overrides into the grouped list the dashboard displays.
+// Package service merges hosts discovered from Caddy with the saved
+// per-service settings into the grouped list the dashboard displays.
 package service
 
 import (
@@ -24,7 +24,7 @@ type Item struct {
 	URL   string `json:"url"`
 	Group string `json:"group"`
 	Icon  string `json:"icon,omitempty"`
-	// IconRef is the icon value from config.toml; Icon may be resolved to a URL.
+	// IconRef is the saved icon value; Icon may be resolved to a URL.
 	IconRef     string `json:"icon_ref,omitempty"`
 	Description string `json:"description,omitempty"`
 	// Discovered is false for config-only links Caddy doesn't report.
@@ -154,9 +154,17 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// ConfigStore holds the configuration the dashboard is built from: the
+// dashboard database merged with config.toml's deployment settings.
+type ConfigStore interface {
+	Get() config.Config
+	Snapshot() (config.Config, string)
+	Update(ctx context.Context, expectVersion string, fn func(*config.Config) error) error
+}
+
 // Aggregator builds dashboards from a live config store and discoverer.
 type Aggregator struct {
-	Store      *config.Store
+	Store      ConfigStore
 	Discoverer Discoverer
 	// Icons validates uploaded icon references; nil disables icon changes.
 	Icons IconChecker

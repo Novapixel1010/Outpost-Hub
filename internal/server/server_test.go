@@ -15,6 +15,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/service"
+	"github.com/novapixel1010/outpost-hub/internal/store"
 )
 
 type fakeDisc []caddy.Host
@@ -27,28 +28,36 @@ func newTestServer(t *testing.T) *Server {
 	return s
 }
 
-func newTestServerStore(t *testing.T) (*Server, *config.Store) {
+// newTestServerStore returns a server whose dashboard database was
+// created from a config.toml listing two services.
+func newTestServerStore(t *testing.T) (*Server, *store.DB) {
 	t.Helper()
-	store, err := config.Open(filepath.Join(t.TempDir(), "config.toml"))
+	dir := t.TempDir()
+	cfgStore, err := config.Open(filepath.Join(dir, "config.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := store.Get()
+	cfg := cfgStore.Get()
 	cfg.Services["plex.home.arpa"] = config.Service{Name: "Plex", Group: "Media", Icon: "plex", Description: "Movies & TV Shows"}
 	cfg.Services["nas.lan"] = config.Service{Name: "NAS <script>", Icon: "server"}
-	if err := store.Save(cfg); err != nil {
+	if err := cfgStore.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	iconStore := icons.NewStore(filepath.Join(filepath.Dir(store.Path()), "icons"))
-	agg := &service.Aggregator{Store: store, Icons: iconStore, Discoverer: fakeDisc{
+	db, err := store.Open(context.Background(), filepath.Join(dir, store.FileName), cfgStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	iconStore := icons.NewStore(filepath.Join(dir, "icons"))
+	agg := &service.Aggregator{Store: db, Icons: iconStore, Discoverer: fakeDisc{
 		{Name: "plex.home.arpa", URL: "https://plex.home.arpa"},
 		{Name: "nas.lan", URL: "https://nas.lan"},
 	}}
-	s, err := New(agg, store, iconStore, testAuth(t), "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := New(agg, db, cfgStore, iconStore, testAuth(t), "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, store
+	return s, db
 }
 
 // get makes a signed-in GET request; getAnon makes an anonymous one.

@@ -298,8 +298,8 @@ func (a *Aggregator) Editor(ctx context.Context) Editor {
 	return BuildEditor(cfg, version, hosts, err)
 }
 
-// SaveLayout validates l and persists it to config.toml. It returns
-// config.ErrConflict if the file changed since l.Version, and wraps
+// SaveLayout validates l and saves it. It returns the store's conflict
+// error if the dashboard changed since l.Version, and wraps
 // ErrInvalidLayout for bad requests.
 func (a *Aggregator) SaveLayout(ctx context.Context, l Layout) error {
 	discovered := map[string]bool{}
@@ -307,7 +307,7 @@ func (a *Aggregator) SaveLayout(ctx context.Context, l Layout) error {
 	for _, h := range hosts {
 		discovered[h.Name] = true
 	}
-	return a.Store.Update(l.Version, func(cfg *config.Config) error {
+	return a.Store.Update(ctx, l.Version, func(cfg *config.Config) error {
 		var iconOK func(string) bool
 		if a.Icons != nil {
 			iconOK = a.Icons.Exists

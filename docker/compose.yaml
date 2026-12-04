@@ -32,7 +32,7 @@ services:
       # Makes host.docker.internal resolve to the Docker host on Linux.
       - "host.docker.internal:host-gateway"
     volumes:
-      # config.toml persists here; it is created on first start.
+      # config.toml, dashboard.db and icons/ persist here; created on first start.
       - outpost-data:/data
     read_only: true
     cap_drop: [ALL]

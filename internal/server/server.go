@@ -26,6 +26,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/service"
+	"github.com/novapixel1010/outpost-hub/internal/store"
 	"github.com/novapixel1010/outpost-hub/web"
 )
 
@@ -39,7 +40,8 @@ type Dashboarder interface {
 // Server is the HTTP front end.
 type Server struct {
 	dash    Dashboarder
-	store   *config.Store
+	db      *store.DB
+	cfg     *config.Store
 	icons   *icons.Store
 	auth    *auth.Authenticator
 	version string
@@ -48,11 +50,12 @@ type Server struct {
 	mux     *http.ServeMux
 }
 
-// New wires routes and parses the embedded templates. iconStore may be
-// nil, which disables icon uploads. Every route that changes anything, and
-// the editor's data, requires signing in through authn.
-func New(dash Dashboarder, store *config.Store, iconStore *icons.Store, authn *auth.Authenticator, version string, log *slog.Logger) (*Server, error) {
-	s := &Server{dash: dash, store: store, icons: iconStore, auth: authn, version: version, log: log, mux: http.NewServeMux()}
+// New wires routes and parses the embedded templates. db holds the
+// dashboard state and cfg is config.toml. iconStore may be nil, which
+// disables icon uploads. Every route that changes anything, the editor's
+// data and backups require signing in through authn.
+func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Store, authn *auth.Authenticator, version string, log *slog.Logger) (*Server, error) {
+	s := &Server{dash: dash, db: db, cfg: cfg, icons: iconStore, auth: authn, version: version, log: log, mux: http.NewServeMux()}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"iconURL": s.iconURL,
 		"initial": initial,
@@ -74,6 +77,8 @@ func New(dash Dashboarder, store *config.Store, iconStore *icons.Store, authn *a
 	s.mux.Handle("PUT /api/layout", protected(s.handlePutLayout))
 	s.mux.Handle("POST /api/icons", protected(s.handleUploadIcon))
 	s.mux.Handle("PUT /api/settings", protected(s.handlePutSettings))
+	s.mux.Handle("GET /api/backup", protected(s.handleBackup))
+	s.mux.Handle("POST /api/restore", protected(s.handleRestore))
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	static := http.StripPrefix("/static/", http.FileServerFS(web.Static))
@@ -111,7 +116,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if err := s.tmpl.ExecuteTemplate(&buf, "index.html", pageData{
 		Dashboard:      d,
 		Version:        s.version,
-		ConfigPath:     s.store.Path(),
+		ConfigPath:     s.cfg.Path(),
 		SignedIn:       s.auth.Authenticated(r),
 		AuthConfigured: s.auth.Configured(),
 	}); err != nil {
@@ -169,16 +174,16 @@ func (s *Server) handlePutLayout(w http.ResponseWriter, r *http.Request) {
 	err := s.dash.SaveLayout(r.Context(), l)
 	switch {
 	case err == nil:
-		s.log.Info("layout saved", "path", s.store.Path(), "groups", len(l.Groups), "hidden", len(l.Hidden), "renames", len(l.Renames), "icons", len(l.Icons))
+		s.log.Info("layout saved", "groups", len(l.Groups), "hidden", len(l.Hidden), "renames", len(l.Renames), "icons", len(l.Icons))
 		s.cleanupIcons()
-		writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "version": s.store.Version()})
-	case errors.Is(err, config.ErrConflict):
-		writeError(w, http.StatusConflict, "config.toml was changed somewhere else after you started editing. Reload the page to get the latest version, then make your changes again.")
+		writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "version": s.db.Version()})
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusConflict, "The dashboard was changed somewhere else after you started editing (in another tab, or by a restore). Reload the page to get the latest version, then make your changes again.")
 	case errors.Is(err, service.ErrInvalidLayout):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		s.log.Error("save layout", "err", err)
-		writeError(w, http.StatusInternalServerError, "Couldn't save config.toml: "+err.Error())
+		writeError(w, http.StatusInternalServerError, "Couldn't save the dashboard: "+err.Error())
 	}
 }
 
@@ -229,6 +234,10 @@ func (s *Server) iconURL(icon string) template.URL {
 		return ""
 	case strings.HasPrefix(icon, "https://"), strings.HasPrefix(icon, "http://"):
 		return template.URL(icon)
+	case icons.IsManaged(icon) && s.icons != nil && !s.icons.Exists(icon):
+		// An uploaded icon that is gone, e.g. after restoring an old
+		// backup (backups don't include icon files): show the letter.
+		return ""
 	case strings.HasPrefix(icon, "/") && !strings.HasPrefix(icon, "//"):
 		return template.URL(icon)
 	}
@@ -243,7 +252,7 @@ func (s *Server) iconURL(icon string) template.URL {
 	if _, err := fs.Stat(web.Static, "icons/"+file); err == nil {
 		return template.URL("/static/icons/" + file)
 	}
-	base := strings.TrimRight(s.store.Get().Defaults.IconBaseURL, "/")
+	base := strings.TrimRight(s.cfg.Get().Defaults.IconBaseURL, "/")
 	if base == "" {
 		return ""
 	}
@@ -297,7 +306,7 @@ const iconGrace = time.Hour
 
 // handleUploadIcon accepts a multipart upload (field "file", optional
 // "name" used for the file name), shrinks it to an icon and stores it. The
-// returned reference is saved to config.toml later, with the layout.
+// returned reference is saved later, with the layout.
 func (s *Server) handleUploadIcon(w http.ResponseWriter, r *http.Request) {
 	if s.icons == nil {
 		writeError(w, http.StatusNotFound, "icon uploads are disabled")
@@ -420,7 +429,7 @@ func (s *Server) cleanupIcons() {
 		return
 	}
 	keep := map[string]bool{}
-	for _, svc := range s.store.Get().Services {
+	for _, svc := range s.db.Get().Services {
 		keep[svc.Icon] = true
 	}
 	n, err := s.icons.Cleanup(keep, iconGrace)
@@ -519,24 +528,19 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pick up hand edits first, then change only the title on top of
-	// them. Passing the version makes the write fail rather than
-	// overwrite an edit that lands in between; retry once in that case.
+	// Change only the title. Passing the version makes the write fail
+	// rather than overwrite a save that lands in between; retry once.
 	var prev string
 	for attempt := 0; ; attempt++ {
-		if _, err := s.store.ReloadIfChanged(); err != nil {
-			writeError(w, http.StatusInternalServerError, "config.toml can't be read: "+err.Error())
-			return
-		}
-		prev = s.store.Version()
-		err = s.store.Update(prev, func(c *config.Config) error { c.Title = title; return nil })
-		if !errors.Is(err, config.ErrConflict) || attempt == 1 {
+		prev = s.db.Version()
+		err = s.db.Update(r.Context(), prev, func(c *config.Config) error { c.Title = title; return nil })
+		if !errors.Is(err, store.ErrConflict) || attempt == 1 {
 			break
 		}
 	}
 	if err != nil {
 		s.log.Error("save title", "err", err)
-		writeError(w, http.StatusInternalServerError, "Couldn't save config.toml: "+err.Error())
+		writeError(w, http.StatusInternalServerError, "Couldn't save the title: "+err.Error())
 		return
 	}
 	s.log.Info("title changed", "title", title)
@@ -545,6 +549,6 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		// Lets an open Edit session keep saving: only the title changed
 		// between these two versions.
 		"previous_version": prev,
-		"version":          s.store.Version(),
+		"version":          s.db.Version(),
 	})
 }

@@ -1,0 +1,504 @@
+// Package store keeps the dashboard's state (title, group order, and each
+// service's name, group, position, icon and visibility) in a single SQLite
+// file, dashboard.db, next to config.toml.
+//
+// It uses modernc.org/sqlite, a pure-Go SQLite, so the binary still builds
+// with CGO_ENABLED=0. config.toml keeps the deployment settings (Caddy's
+// admin URL, icon base URL, refresh interval, admin password hash); the
+// first time the database is created, the dashboard parts of config.toml
+// are imported into it.
+//
+// The whole state is small, so it is cached in memory: reads never touch
+// the database, and every write goes through a transaction and only then
+// updates the cache.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+
+	"github.com/novapixel1010/outpost-hub/internal/config"
+	_ "modernc.org/sqlite" // registers the "sqlite" driver
+)
+
+// FileName is the database file name inside the data directory.
+const FileName = "dashboard.db"
+
+const (
+	// applicationID marks a file as an Outpost Hub database ("OHUB"), so a
+	// restore can tell it apart from any other SQLite file.
+	applicationID = 0x4F485542
+	// schemaVersion is stored in PRAGMA user_version.
+	schemaVersion = 1
+)
+
+// ErrConflict means the dashboard changed since the caller read it.
+var ErrConflict = errors.New("the dashboard was changed somewhere else since it was loaded")
+
+// schema creates the tables. Statements are fixed strings; values always
+// go through bound parameters.
+var schema = []string{
+	`CREATE TABLE IF NOT EXISTS settings (
+		id                INTEGER PRIMARY KEY CHECK (id = 1),
+		title             TEXT    NOT NULL,
+		group_order       TEXT    NOT NULL DEFAULT '[]',
+		default_group     TEXT    NOT NULL,
+		show_unconfigured INTEGER NOT NULL DEFAULT 1,
+		revision          INTEGER NOT NULL DEFAULT 0
+	) STRICT`,
+	`CREATE TABLE IF NOT EXISTS services (
+		host        TEXT    PRIMARY KEY,
+		name        TEXT    NOT NULL DEFAULT '',
+		group_name  TEXT    NOT NULL DEFAULT '',
+		sort_order  INTEGER NOT NULL DEFAULT 0,
+		icon        TEXT    NOT NULL DEFAULT '',
+		description TEXT    NOT NULL DEFAULT '',
+		url         TEXT    NOT NULL DEFAULT '',
+		hidden      INTEGER NOT NULL DEFAULT 0
+	) STRICT`,
+	`CREATE INDEX IF NOT EXISTS services_group_order ON services (group_name, sort_order)`,
+}
+
+// State is the dashboard part of the configuration.
+type State struct {
+	Title            string
+	DefaultGroup     string
+	ShowUnconfigured bool
+	GroupOrder       []string
+	Services         map[string]config.Service
+}
+
+func stateOf(c config.Config) State {
+	c = c.Clone()
+	return State{
+		Title:            c.Title,
+		DefaultGroup:     c.Defaults.DefaultGroup,
+		ShowUnconfigured: c.Defaults.ShowUnconfigured,
+		GroupOrder:       c.Defaults.GroupOrder,
+		Services:         c.Services,
+	}
+}
+
+// apply overlays the state on a deployment config.
+func (st State) apply(c config.Config) config.Config {
+	c = c.Clone()
+	c.Title = st.Title
+	c.Defaults.DefaultGroup = st.DefaultGroup
+	c.Defaults.ShowUnconfigured = st.ShowUnconfigured
+	c.Defaults.GroupOrder = append([]string(nil), st.GroupOrder...)
+	c.Services = make(map[string]config.Service, len(st.Services))
+	for k, v := range st.Services {
+		c.Services[k] = v
+	}
+	return c
+}
+
+// Base supplies the deployment settings from config.toml.
+type Base interface {
+	Get() config.Config
+}
+
+// DB is the dashboard database. All methods are safe for concurrent use.
+type DB struct {
+	path string
+	base Base
+
+	mu    sync.RWMutex // guards everything below; held for writing during a restore
+	db    *sql.DB
+	state State
+	rev   int64
+	nonce string // changes on every open and restore, so old versions never match
+}
+
+// Path returns the database file path.
+func (s *DB) Path() string { return s.path }
+
+// Dir returns the directory the database lives in.
+func (s *DB) Dir() string { return filepath.Dir(s.path) }
+
+// Open opens (creating if needed) the database at path. When the file is
+// new, the dashboard settings and services in base's config are imported.
+// Afterwards, services listed in config.toml that the database doesn't
+// have yet are added (see Sync).
+func Open(ctx context.Context, path string, base Base) (*DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+	s := &DB{path: abs, base: base}
+	db, err := openSQL(abs, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := initSchema(ctx, db, stateOf(base.Get())); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", abs, err)
+	}
+	st, rev, err := load(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", abs, err)
+	}
+	s.db, s.state, s.rev, s.nonce = db, st, rev, newNonce()
+	if _, err := s.Sync(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// dsn builds a SQLite URI for path. The path is percent-escaped, so
+// characters such as '?' or '#' in a directory name can't change its
+// meaning. busy_timeout makes concurrent access (a backup while someone
+// saves, or the sqlite3 CLI poking at the file) wait instead of failing.
+func dsn(path string, readOnly bool) string {
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "foreign_keys(1)")
+	// Temporary data (for VACUUM INTO) stays in memory: in the container
+	// the root filesystem, /tmp included, is read-only.
+	q.Add("_pragma", "temp_store(memory)")
+	if readOnly {
+		q.Set("mode", "ro")
+		q.Add("_pragma", "query_only(1)")
+	}
+	return "file:" + (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath() + "?" + q.Encode()
+}
+
+func openSQL(path string, readOnly bool) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", dsn(path, readOnly))
+	if err != nil {
+		return nil, err
+	}
+	// One connection: SQLite serializes writers anyway, and the pragmas
+	// above then apply to every statement.
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func initSchema(ctx context.Context, db *sql.DB, seed State) error {
+	var appID, ver int64
+	if err := db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&appID); err != nil {
+		return err
+	}
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver); err != nil {
+		return err
+	}
+	if ver > schemaVersion {
+		return fmt.Errorf("database schema version %d is newer than this Outpost Hub understands (%d); upgrade Outpost Hub", ver, schemaVersion)
+	}
+	if appID != 0 && appID != applicationID {
+		return errors.New("not an Outpost Hub database")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, stmt := range schema {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("create schema: %w", err)
+		}
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM settings").Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		// A new database: import what config.toml had.
+		if err := writeState(ctx, tx, seed, nil, 1); err != nil {
+			return err
+		}
+	}
+	// PRAGMA values can't be bound; these are constants.
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d", applicationID)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// load reads the whole state.
+func load(ctx context.Context, q querier) (State, int64, error) {
+	var st State
+	var order string
+	var rev int64
+	err := q.QueryRowContext(ctx,
+		`SELECT title, group_order, default_group, show_unconfigured, revision FROM settings WHERE id = 1`,
+	).Scan(&st.Title, &order, &st.DefaultGroup, &st.ShowUnconfigured, &rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return State{}, 0, errors.New("settings are missing")
+	}
+	if err != nil {
+		return State{}, 0, fmt.Errorf("read settings: %w", err)
+	}
+	if err := json.Unmarshal([]byte(order), &st.GroupOrder); err != nil {
+		return State{}, 0, fmt.Errorf("settings.group_order is not a JSON list of names: %w", err)
+	}
+
+	rows, err := q.QueryContext(ctx,
+		`SELECT host, name, group_name, sort_order, icon, description, url, hidden FROM services`)
+	if err != nil {
+		return State{}, 0, fmt.Errorf("read services: %w", err)
+	}
+	defer rows.Close()
+	st.Services = map[string]config.Service{}
+	for rows.Next() {
+		var host string
+		var sv config.Service
+		if err := rows.Scan(&host, &sv.Name, &sv.Group, &sv.Order, &sv.Icon, &sv.Description, &sv.URL, &sv.Hidden); err != nil {
+			return State{}, 0, fmt.Errorf("read services: %w", err)
+		}
+		st.Services[host] = sv
+	}
+	if err := rows.Err(); err != nil {
+		return State{}, 0, fmt.Errorf("read services: %w", err)
+	}
+	return st, rev, nil
+}
+
+// writeState stores next, writing only the services that differ from
+// prev (nil writes them all).
+func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev int64) error {
+	order := next.GroupOrder
+	if order == nil {
+		order = []string{}
+	}
+	orderJSON, err := json.Marshal(order)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision)
+		VALUES (1, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			title = excluded.title, group_order = excluded.group_order,
+			default_group = excluded.default_group,
+			show_unconfigured = excluded.show_unconfigured, revision = excluded.revision`,
+		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev,
+	); err != nil {
+		return fmt.Errorf("save settings: %w", err)
+	}
+
+	hosts := make([]string, 0, len(next.Services))
+	for h := range next.Services {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	for _, h := range hosts {
+		sv := next.Services[h]
+		if prev != nil {
+			if old, ok := prev.Services[h]; ok && old == sv {
+				continue
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO services (host, name, group_name, sort_order, icon, description, url, hidden)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (host) DO UPDATE SET
+				name = excluded.name, group_name = excluded.group_name,
+				sort_order = excluded.sort_order, icon = excluded.icon,
+				description = excluded.description, url = excluded.url, hidden = excluded.hidden`,
+			h, sv.Name, sv.Group, sv.Order, sv.Icon, sv.Description, sv.URL, sv.Hidden,
+		); err != nil {
+			return fmt.Errorf("save service %q: %w", h, err)
+		}
+	}
+	if prev != nil {
+		for h := range prev.Services {
+			if _, ok := next.Services[h]; !ok {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM services WHERE host = ?`, h); err != nil {
+					return fmt.Errorf("remove service %q: %w", h, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func newNonce() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (s *DB) versionLocked() string { return fmt.Sprintf("%s.%d", s.nonce, s.rev) }
+
+// Version identifies the current state. It changes on every save and on
+// every restart or restore.
+func (s *DB) Version() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.versionLocked()
+}
+
+// Get returns the deployment config from config.toml with the dashboard
+// state from the database on top.
+func (s *DB) Get() config.Config {
+	c, _ := s.Snapshot()
+	return c
+}
+
+// Snapshot returns Get() and the version it corresponds to.
+func (s *DB) Snapshot() (config.Config, string) {
+	base := s.base.Get()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.apply(base), s.versionLocked()
+}
+
+// Update changes the dashboard state: fn edits a copy of the merged
+// config, which is validated and written in one transaction; only then is
+// it made current. Changes fn makes to deployment settings are ignored.
+//
+// If expectVersion is not empty and differs from the current version,
+// Update returns ErrConflict without calling fn.
+func (s *DB) Update(ctx context.Context, expectVersion string, fn func(*config.Config) error) error {
+	base := s.base.Get()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if expectVersion != "" && expectVersion != s.versionLocked() {
+		return ErrConflict
+	}
+	next := s.state.apply(base)
+	if err := fn(&next); err != nil {
+		return err
+	}
+	next.Normalize()
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	return s.commitLocked(ctx, stateOf(next))
+}
+
+func (s *DB) commitLocked(ctx context.Context, next State) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rev := s.rev + 1
+	if err := writeState(ctx, tx, next, &s.state, rev); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("save %s: %w", FileName, err)
+	}
+	s.state, s.rev = next, rev
+	return nil
+}
+
+// Sync adds services listed in config.toml that the database doesn't
+// have yet, so a link can still be added by hand ([services."router"]
+// with a url). Existing entries are never changed by it. It reports how
+// many were added.
+func (s *DB) Sync(ctx context.Context) (int, error) {
+	base := s.base.Get()
+	base.Normalize()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.Services = make(map[string]config.Service, len(s.state.Services))
+	for k, v := range s.state.Services {
+		next.Services[k] = v
+	}
+	added := 0
+	for h, sv := range base.Services {
+		if _, ok := next.Services[h]; !ok {
+			next.Services[h] = sv
+			added++
+		}
+	}
+	if added == 0 {
+		return 0, nil
+	}
+	return added, s.commitLocked(ctx, next)
+}
+
+// Close closes the database.
+func (s *DB) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.db.Close()
+}
+
+// Backup is a consistent copy of the database in a temporary file. Close
+// removes the file.
+type Backup struct {
+	*os.File
+	Size int64
+	name string
+}
+
+// Close closes and deletes the backup file.
+func (b *Backup) Close() error {
+	err := b.File.Close()
+	if rerr := os.Remove(b.name); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
+		err = rerr
+	}
+	return err
+}
+
+// Backup writes a snapshot of the live database with VACUUM INTO to a
+// temporary file in the data directory and returns it open for reading.
+// The caller must Close it, which deletes the file. On error nothing is
+// left behind.
+func (s *DB) Backup(ctx context.Context) (_ *Backup, err error) {
+	f, err := os.CreateTemp(s.Dir(), ".backup-*.db")
+	if err != nil {
+		return nil, fmt.Errorf("create backup file: %w", err)
+	}
+	name := f.Name()
+	f.Close()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(name)
+		}
+	}()
+
+	// VACUUM INTO accepts an existing empty file. The path is bound as a
+	// parameter, never spliced into the SQL text. The read lock keeps a
+	// restore from swapping the file underneath; reads are served from
+	// the cache meanwhile, and saves wait for the copy to finish.
+	s.mu.RLock()
+	_, err = s.db.ExecContext(ctx, `VACUUM INTO ?`, name)
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, fmt.Errorf("back up database: %w", err)
+	}
+
+	f, err = os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &Backup{File: f, Size: fi.Size(), name: name}, nil
+}
