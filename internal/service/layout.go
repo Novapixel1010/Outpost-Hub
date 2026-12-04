@@ -76,6 +76,9 @@ type Layout struct {
 	Groups []LayoutGroup `json:"groups"`
 	// Hidden lists hosts to hide.
 	Hidden []string `json:"hidden"`
+	// Icons sets the icon of the given hosts: an uploaded icon reference
+	// ("/icons/<file>.png") or "" to remove the icon.
+	Icons map[string]string `json:"icons,omitempty"`
 }
 
 // Rename is one group rename.
@@ -102,8 +105,10 @@ func invalid(format string, args ...any) error {
 const OrderStep = 10
 
 // ApplyLayout writes l into cfg. known reports whether a host may be
-// placed: it must be discovered or already have a config entry.
-func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool) error {
+// placed: it must be discovered or already have a config entry. iconOK
+// reports whether an icon reference may be stored; "" (no icon) is always
+// allowed.
+func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, iconOK func(ref string) bool) error {
 	// Validate everything before changing anything.
 	renames := map[string]string{}
 	for _, r := range l.Renames {
@@ -165,6 +170,20 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool) err
 		hide = append(hide, h)
 	}
 
+	setIcons := map[string]string{}
+	for raw, ref := range l.Icons {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		switch {
+		case h == "":
+			return invalid("empty service host")
+		case !known(h):
+			return invalid("unknown service %q", h)
+		case ref != "" && (iconOK == nil || !iconOK(ref)):
+			return invalid("icon %q for %q is not an uploaded icon", ref, h)
+		}
+		setIcons[h] = ref
+	}
+
 	if err := cfg.RenameGroups(renames); err != nil {
 		return invalid("%v", err)
 	}
@@ -185,6 +204,15 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool) err
 			continue
 		}
 		s.Hidden = true
+		cfg.Services[h] = s
+	}
+
+	for h, ref := range setIcons {
+		s, ok := cfg.Services[h]
+		if !ok && ref == "" {
+			continue // nothing to remove
+		}
+		s.Icon = ref
 		cfg.Services[h] = s
 	}
 
@@ -230,6 +258,12 @@ func defaultGroupName(cfg config.Config) string {
 	return "Services"
 }
 
+// IconChecker reports whether an icon reference may be stored by Edit
+// mode (an uploaded icon that exists on disk).
+type IconChecker interface {
+	Exists(ref string) bool
+}
+
 // Editor returns the editor view.
 func (a *Aggregator) Editor(ctx context.Context) Editor {
 	cfg, version := a.Store.Snapshot()
@@ -247,10 +281,14 @@ func (a *Aggregator) SaveLayout(ctx context.Context, l Layout) error {
 		discovered[h.Name] = true
 	}
 	return a.Store.Update(l.Version, func(cfg *config.Config) error {
+		var iconOK func(string) bool
+		if a.Icons != nil {
+			iconOK = a.Icons.Exists
+		}
 		return ApplyLayout(cfg, l, func(h string) bool {
 			_, configured := cfg.Services[h]
 			return discovered[h] || configured
-		})
+		}, iconOK)
 	})
 }
 

@@ -31,7 +31,8 @@ docker build -f docker/Dockerfile --build-arg VERSION=v0.1.0 -t outpost-hub .
 ## Where config.toml lives
 
 `compose.yaml` mounts a named volume, `outpost-data`, at `/data`. On the
-first start Outpost Hub writes a commented default `config.toml` there. Edits
+first start Outpost Hub writes a commented default `config.toml` there.
+Icons uploaded in Edit mode are stored in `/data/icons`. Edits
 are picked up without a restart. The file survives `docker compose down`;
 only `down -v` deletes it.
 

@@ -45,6 +45,36 @@
 
 <main id="editor" class="editor" aria-label="Layout editor" hidden></main>
 
+<dialog id="icon-dialog" class="icon-dialog" aria-labelledby="icon-dialog-title">
+  <form method="dialog">
+    <h2 id="icon-dialog-title">Icon for <span data-role="name"></span></h2>
+    <div class="icon-compare">
+      <figure>
+        <span class="icon icon-large" data-role="current"></span>
+        <figcaption>Current</figcaption>
+      </figure>
+      <span class="icon-arrow" aria-hidden="true">→</span>
+      <figure>
+        <span class="icon icon-large icon-empty" data-role="preview"></span>
+        <figcaption>New</figcaption>
+      </figure>
+    </div>
+    <label class="btn file-pick">
+      Choose image…
+      <input type="file" data-role="file" accept="image/png,image/webp,image/jpeg,image/gif" aria-describedby="icon-hint">
+    </label>
+    <p id="icon-hint" class="icon-hint">Recommended: 96×96 px square (PNG, WebP, or JPG). Larger images are automatically resized for fast loading.</p>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-small" data-role="remove">Remove icon</button>
+      <span class="spacer"></span>
+      <button type="submit" value="cancel" class="btn">Cancel</button>
+      <button type="button" class="btn btn-primary" data-role="apply" disabled>Use this icon</button>
+    </div>
+  </form>
+</dialog>
+
 <main id="dashboard">
 {{if .Warning}}
   <div class="notice" role="status">

@@ -29,7 +29,10 @@
     window.addEventListener("beforeunload", function (e) {
       if (state && dirty && !saving) { e.preventDefault(); e.returnValue = ""; }
     });
+    setupIconDialog();
     document.addEventListener("keydown", function (e) {
+      // Esc in the icon dialog closes only the dialog.
+      if (document.querySelector("dialog[open]")) return;
       if (e.key === "Escape" && state && !e.defaultPrevented &&
           !(e.target && e.target.matches && e.target.matches("input, select"))) cancel();
     });
@@ -107,7 +110,10 @@
   }
 
   function item(s) {
-    return { host: s.host, name: s.name, icon: s.icon || "", description: s.description || "", group: s.group };
+    return {
+      host: s.host, name: s.name, icon: s.icon || "", iconRef: s.icon_ref || "", iconChanged: false,
+      description: s.description || "", group: s.group
+    };
   }
 
   function findItem(host) {
@@ -236,7 +242,8 @@
       groups: state.groups.map(function (g) {
         return { name: g.name.trim(), services: g.items.map(function (it) { return it.host; }) };
       }),
-      hidden: state.hidden.map(function (it) { return it.host; })
+      hidden: state.hidden.map(function (it) { return it.host; }),
+      icons: changedIcons()
     };
 
     saving = true;
@@ -369,7 +376,7 @@
     });
 
     var li = el("li", { class: "card edit-card", draggable: "true", "data-host": it.host }, [
-      cardBody(it),
+      cardBody(it, true),
       el("div", { class: "card-controls" }, [
         iconButton("↑", "Move “" + it.name + "” up", "up:" + it.host, i === 0, function () { shift(it.host, -1); }),
         iconButton("↓", "Move “" + it.name + "” down", "down:" + it.host, i === g.items.length - 1, function () { shift(it.host, 1); }),
@@ -397,9 +404,14 @@
     return li;
   }
 
-  function cardBody(it) {
-    var icon = el("span", { class: "icon", "data-letter": initial(it.name) });
-    if (it.icon) icon.appendChild(el("img", { src: it.icon, alt: "", width: "40", height: "40" }));
+  function cardBody(it, editableIcon) {
+    var icon = iconBadge(it.name, it.icon);
+    if (editableIcon) {
+      var btn = el("button", { type: "button", class: "icon-edit", "data-focus": "icon:" + it.host,
+        "aria-label": "Change icon for “" + it.name + "”", title: "Change icon" }, [icon]);
+      btn.addEventListener("click", function () { openIconDialog(it); });
+      icon = btn;
+    }
     var text = el("span", { class: "text" }, [el("span", { class: "name" }, it.name)]);
     if (it.description) text.appendChild(el("span", { class: "desc" }, it.description));
     text.appendChild(el("span", { class: "host" }, it.host));
@@ -421,6 +433,134 @@
     b.disabled = disabled;
     b.addEventListener("click", onClick);
     return b;
+  }
+
+  function iconBadge(name, src) {
+    var icon = el("span", { class: "icon", "data-letter": initial(name) });
+    if (src) icon.appendChild(el("img", { src: src, alt: "", width: "40", height: "40" }));
+    return icon;
+  }
+
+  // ---- icon upload dialog ----
+
+  var MAX_UPLOAD = 5 * 1024 * 1024;
+  var dlg, dlgItem = null, dlgPending = null, dlgSeq = 0;
+
+  function changedIcons() {
+    var out = {};
+    state.groups.concat([{ items: state.hidden }]).forEach(function (g) {
+      g.items.forEach(function (it) { if (it.iconChanged) out[it.host] = it.iconRef; });
+    });
+    return out;
+  }
+
+  function part(role) { return dlg.querySelector('[data-role="' + role + '"]'); }
+
+  function setupIconDialog() {
+    dlg = document.getElementById("icon-dialog");
+    if (!dlg) return;
+    part("file").addEventListener("change", function () {
+      var f = part("file").files[0];
+      if (f) uploadIcon(f);
+    });
+    part("apply").addEventListener("click", function () {
+      if (!dlgItem || !dlgPending) return;
+      setItemIcon(dlgItem, dlgPending, dlgPending);
+      dlg.close("apply");
+    });
+    part("remove").addEventListener("click", function () {
+      if (!dlgItem) return;
+      setItemIcon(dlgItem, "", "");
+      dlg.close("remove");
+    });
+    dlg.addEventListener("close", function () {
+      var host = dlgItem && dlgItem.host;
+      dlgSeq++; // ignore uploads that finish after closing
+      dlgItem = dlgPending = null;
+      if (dlg.returnValue === "apply" || dlg.returnValue === "remove") changed("icon:" + host);
+      else if (host) {
+        var b = editor.querySelector('[data-focus="icon:' + host + '"]');
+        if (b) b.focus();
+      }
+    });
+  }
+
+  function setItemIcon(it, ref, url) {
+    it.iconRef = ref;
+    it.icon = url;
+    it.iconChanged = true;
+  }
+
+  function openIconDialog(it) {
+    if (!dlg || typeof dlg.showModal !== "function") return;
+    dlgItem = it;
+    dlgPending = null;
+    dlg.returnValue = "";
+    part("name").textContent = it.name;
+    swapIcon(part("current"), it.name, it.icon);
+    swapIcon(part("preview"), it.name, "");
+    part("preview").classList.add("icon-empty");
+    part("file").value = "";
+    part("status").textContent = "";
+    dialogError("");
+    part("apply").disabled = true;
+    part("remove").hidden = !it.iconRef;
+    dlg.showModal();
+  }
+
+  function swapIcon(slot, name, src) {
+    slot.textContent = "";
+    slot.dataset.letter = initial(name);
+    if (src) {
+      var img = el("img", { src: src, alt: "", width: "72", height: "72" });
+      img.addEventListener("error", function () { img.remove(); });
+      slot.appendChild(img);
+    }
+  }
+
+  function dialogError(msg) {
+    var box = part("error");
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+
+  function uploadIcon(file) {
+    dialogError("");
+    part("apply").disabled = true;
+    dlgPending = null;
+    if (file.size > MAX_UPLOAD) {
+      dialogError("That file is " + kb(file.size) + ". Images can be at most 5 MB.");
+      return;
+    }
+    var seq = ++dlgSeq;
+    var fd = new FormData();
+    fd.append("name", dlgItem.host);
+    fd.append("file", file);
+    part("status").textContent = "Uploading…";
+    fetch("/api/icons", { method: "POST", body: fd, headers: { Accept: "application/json" } })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (seq !== dlgSeq) return;
+          if (!r.ok) throw new Error(d.error || "Upload failed (" + r.status + ").");
+          dlgPending = d.icon;
+          swapIcon(part("preview"), dlgItem.name, d.icon);
+          part("preview").classList.remove("icon-empty");
+          part("status").textContent = d.resized
+            ? "Resized from " + d.source_width + "×" + d.source_height + " to " + d.width + "×" + d.height + " px · " + kb(d.bytes)
+            : "Kept at " + d.width + "×" + d.height + " px · " + kb(d.bytes);
+          part("apply").disabled = false;
+          part("apply").focus();
+        });
+      })
+      .catch(function (err) {
+        if (seq !== dlgSeq) return;
+        part("status").textContent = "";
+        dialogError(err instanceof TypeError ? "Couldn’t reach Outpost Hub. Check the connection and try again." : err.message);
+      });
+  }
+
+  function kb(n) {
+    return n < 1024 ? n + " bytes" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
   }
 
   // ---- drag and drop (mouse); every move also has a button ----

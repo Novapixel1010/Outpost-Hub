@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
@@ -21,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/novapixel1010/outpost-hub/internal/config"
+	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/service"
 	"github.com/novapixel1010/outpost-hub/web"
 )
@@ -36,15 +39,17 @@ type Dashboarder interface {
 type Server struct {
 	dash    Dashboarder
 	store   *config.Store
+	icons   *icons.Store
 	version string
 	log     *slog.Logger
 	tmpl    *template.Template
 	mux     *http.ServeMux
 }
 
-// New wires routes and parses the embedded templates.
-func New(dash Dashboarder, store *config.Store, version string, log *slog.Logger) (*Server, error) {
-	s := &Server{dash: dash, store: store, version: version, log: log, mux: http.NewServeMux()}
+// New wires routes and parses the embedded templates. iconStore may be
+// nil, which disables icon uploads.
+func New(dash Dashboarder, store *config.Store, iconStore *icons.Store, version string, log *slog.Logger) (*Server, error) {
+	s := &Server{dash: dash, store: store, icons: iconStore, version: version, log: log, mux: http.NewServeMux()}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"iconURL": s.iconURL,
 		"initial": initial,
@@ -59,6 +64,8 @@ func New(dash Dashboarder, store *config.Store, version string, log *slog.Logger
 	s.mux.HandleFunc("GET /api/services", s.handleAPI)
 	s.mux.HandleFunc("GET /api/layout", s.handleGetLayout)
 	s.mux.HandleFunc("PUT /api/layout", s.handlePutLayout)
+	s.mux.HandleFunc("POST /api/icons", s.handleUploadIcon)
+	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	static := http.StripPrefix("/static/", http.FileServerFS(web.Static))
 	s.mux.Handle("GET /static/", cacheFor(time.Hour, static))
@@ -145,7 +152,8 @@ func (s *Server) handlePutLayout(w http.ResponseWriter, r *http.Request) {
 	err := s.dash.SaveLayout(r.Context(), l)
 	switch {
 	case err == nil:
-		s.log.Info("layout saved", "path", s.store.Path(), "groups", len(l.Groups), "hidden", len(l.Hidden), "renames", len(l.Renames))
+		s.log.Info("layout saved", "path", s.store.Path(), "groups", len(l.Groups), "hidden", len(l.Hidden), "renames", len(l.Renames), "icons", len(l.Icons))
+		s.cleanupIcons()
 		writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "version": s.store.Version()})
 	case errors.Is(err, config.ErrConflict):
 		writeError(w, http.StatusConflict, "config.toml was changed somewhere else after you started editing. Reload the page to get the latest version, then make your changes again.")
@@ -265,4 +273,143 @@ type statusWriter struct {
 func (w *statusWriter) WriteHeader(code int) {
 	w.status = code
 	w.ResponseWriter.WriteHeader(code)
+}
+
+// iconGrace keeps fresh uploads that an open edit session hasn't saved yet.
+const iconGrace = time.Hour
+
+// handleUploadIcon accepts a multipart upload (field "file", optional
+// "name" used for the file name), shrinks it to an icon and stores it. The
+// returned reference is saved to config.toml later, with the layout.
+func (s *Server) handleUploadIcon(w http.ResponseWriter, r *http.Request) {
+	if s.icons == nil {
+		writeError(w, http.StatusNotFound, "icon uploads are disabled")
+		return
+	}
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	// The cap covers the whole request, before anything is parsed.
+	r.Body = http.MaxBytesReader(w, r.Body, icons.MaxUploadBytes+64<<10)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "expected a multipart/form-data upload with a \"file\" field")
+		return
+	}
+	var data []byte
+	var name string
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			s.uploadReadError(w, err)
+			return
+		}
+		switch part.FormName() {
+		case "file":
+			data, err = io.ReadAll(io.LimitReader(part, icons.MaxUploadBytes+1))
+			if err == nil && len(data) > icons.MaxUploadBytes {
+				err = &http.MaxBytesError{Limit: icons.MaxUploadBytes}
+			}
+		case "name":
+			var b []byte
+			b, err = io.ReadAll(io.LimitReader(part, 256))
+			name = string(b)
+		}
+		part.Close()
+		if err != nil {
+			s.uploadReadError(w, err)
+			return
+		}
+	}
+	if len(data) == 0 {
+		writeError(w, http.StatusBadRequest, "no image was uploaded")
+		return
+	}
+
+	res, err := icons.Process(data)
+	switch {
+	case errors.Is(err, icons.ErrUnsupported):
+		writeError(w, http.StatusUnsupportedMediaType, "That file isn't a supported image. Use PNG, WebP, JPG or GIF.")
+		return
+	case errors.Is(err, icons.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "That image couldn't be used: "+strings.TrimPrefix(err.Error(), "invalid image: ")+".")
+		return
+	case err != nil:
+		s.log.Error("process icon", "err", err)
+		writeError(w, http.StatusInternalServerError, "Couldn't process the image.")
+		return
+	}
+	ref, err := s.icons.Save(name, res.PNG)
+	if err != nil {
+		s.log.Error("save icon", "dir", s.icons.Dir(), "err", err)
+		writeError(w, http.StatusInternalServerError, "Couldn't save the icon: "+err.Error())
+		return
+	}
+	s.log.Info("icon uploaded", "icon", ref, "from", fmt.Sprintf("%s %dx%d", res.Format, res.SrcW, res.SrcH),
+		"to", fmt.Sprintf("%dx%d", res.Width, res.Height), "bytes", len(res.PNG))
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"icon":          ref,
+		"width":         res.Width,
+		"height":        res.Height,
+		"source_width":  res.SrcW,
+		"source_height": res.SrcH,
+		"bytes":         len(res.PNG),
+		"resized":       res.Width != res.SrcW || res.Height != res.SrcH,
+	})
+}
+
+func (s *Server) uploadReadError(w http.ResponseWriter, err error) {
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		writeError(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("That file is too big. Images can be at most %d MB.", icons.MaxUploadBytes>>20))
+		return
+	}
+	writeError(w, http.StatusBadRequest, "Couldn't read the upload: "+err.Error())
+}
+
+// handleIcon serves a file from the icon directory.
+func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {
+	if s.icons == nil {
+		http.NotFound(w, r)
+		return
+	}
+	name := r.PathValue("name")
+	f, fi, err := s.icons.Open(name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	h := w.Header()
+	if icons.IsManaged(icons.URLPrefix + name) {
+		// The name contains a hash of the content, so it never changes.
+		h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		h.Set("Cache-Control", "public, max-age=86400")
+	}
+	// Opened directly, an icon (an SVG in particular) can't run scripts.
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	http.ServeContent(w, r, name, fi.ModTime(), f)
+}
+
+// cleanupIcons removes uploaded icons no service uses any more.
+func (s *Server) cleanupIcons() {
+	if s.icons == nil {
+		return
+	}
+	keep := map[string]bool{}
+	for _, svc := range s.store.Get().Services {
+		keep[svc.Icon] = true
+	}
+	n, err := s.icons.Cleanup(keep, iconGrace)
+	if err != nil {
+		s.log.Warn("icon cleanup", "err", err)
+	} else if n > 0 {
+		s.log.Info("removed unused icons", "count", n)
+	}
 }

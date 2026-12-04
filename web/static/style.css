@@ -319,3 +319,57 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
   .edit-actions { width: 100%; justify-content: flex-end; }
   .group-name { flex: 1 1 auto; }
 }
+
+/* ---- icon editing ---- */
+.icon-edit {
+  position: relative;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.icon-edit::after {
+  content: "✎";
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  color: var(--badge-text);
+  background: var(--accent);
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+}
+.icon-edit:hover .icon, .icon-edit:focus-visible .icon { box-shadow: 0 0 0 2px var(--accent); }
+.icon-edit:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+
+.icon-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 24px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 35%);
+}
+.icon-dialog::backdrop { background: rgb(8 12 20 / 55%); }
+.icon-dialog h2 { margin: 0 0 18px; font-size: 1.15rem; }
+.icon-compare { display: flex; align-items: center; justify-content: center; gap: 20px; margin-bottom: 18px; }
+.icon-compare figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.icon-compare figcaption { color: var(--muted); font-size: .8rem; }
+.icon-arrow { color: var(--muted); font-size: 1.4rem; }
+.icon-large { width: 72px; height: 72px; border-radius: 16px; font-size: 1.8rem; }
+.icon-large.icon-empty { background: transparent; border: 2px dashed var(--border); }
+.icon-large.icon-empty::before { content: none; }
+.file-pick { position: relative; }
+.file-pick input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.file-pick:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
+.icon-hint { margin: 10px 0 0; color: var(--muted); font-size: .88rem; }
+.icon-status { margin: 10px 0 0; min-height: 1.3em; font-size: .88rem; }
+.dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 18px; }
+.dialog-actions .spacer { flex: 1; }

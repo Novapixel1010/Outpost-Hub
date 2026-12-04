@@ -69,7 +69,7 @@ func TestApplyLayout(t *testing.T) {
 		},
 		Hidden: []string{"plex.lan"},
 	}
-	if err := ApplyLayout(&cfg, l, knownIn(&cfg)); err != nil {
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil); err != nil {
 		t.Fatal(err)
 	}
 	s := cfg.Services
@@ -112,7 +112,7 @@ func TestApplyLayoutDropsEmptiedGroups(t *testing.T) {
 		{Name: "Media", Services: []string{"plex.lan", "jelly.lan", "ha.lan"}},
 		{Name: "Home"},
 	}}
-	if err := ApplyLayout(&cfg, l, knownIn(&cfg)); err != nil {
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil); err != nil {
 		t.Fatal(err)
 	}
 	// Home still holds the hidden secret.lan, so it stays listed.
@@ -120,7 +120,7 @@ func TestApplyLayoutDropsEmptiedGroups(t *testing.T) {
 		t.Errorf("group_order %v", cfg.Defaults.GroupOrder)
 	}
 	cfg.Services["secret.lan"] = config.Service{Group: "Media", Hidden: true}
-	if err := ApplyLayout(&cfg, l, knownIn(&cfg)); err != nil {
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"Media", "Spare"}; !reflect.DeepEqual(cfg.Defaults.GroupOrder, want) {
@@ -141,7 +141,7 @@ func TestApplyLayoutRejects(t *testing.T) {
 	for name, l := range cases {
 		cfg := layoutCfg()
 		before := cfg.Clone()
-		err := ApplyLayout(&cfg, l, knownIn(&cfg))
+		err := ApplyLayout(&cfg, l, knownIn(&cfg), nil)
 		if !errors.Is(err, ErrInvalidLayout) {
 			t.Errorf("%s: want ErrInvalidLayout, got %v", name, err)
 		}
@@ -154,10 +154,54 @@ func TestApplyLayoutRejects(t *testing.T) {
 func TestApplyLayoutHideUnconfiguredWhenNotShown(t *testing.T) {
 	cfg := layoutCfg()
 	cfg.Defaults.ShowUnconfigured = false
-	if err := ApplyLayout(&cfg, Layout{Hidden: []string{"new.lan"}}, knownIn(&cfg)); err != nil {
+	if err := ApplyLayout(&cfg, Layout{Hidden: []string{"new.lan"}}, knownIn(&cfg), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cfg.Services["new.lan"]; ok {
 		t.Error("should not add an entry for a host that is already off the dashboard")
+	}
+}
+
+func TestApplyLayoutIcons(t *testing.T) {
+	ok := func(ref string) bool { return ref == "/icons/plex-0123456789ab.png" }
+	cfg := layoutCfg()
+	cfg.Services["jelly.lan"] = config.Service{Name: "Jellyfin", Group: "Media", Icon: "/icons/old-0123456789ab.png"}
+	l := Layout{Icons: map[string]string{
+		"Plex.lan":  "/icons/plex-0123456789ab.png",
+		"jelly.lan": "", // remove
+		"new.lan":   "", // no entry: nothing to remove, no entry created
+	}}
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), ok); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Services["plex.lan"].Icon != "/icons/plex-0123456789ab.png" || cfg.Services["plex.lan"].Name != "Plex" {
+		t.Errorf("plex %+v", cfg.Services["plex.lan"])
+	}
+	if cfg.Services["jelly.lan"].Icon != "" {
+		t.Errorf("jelly icon not removed")
+	}
+	if _, made := cfg.Services["new.lan"]; made {
+		t.Error("entry created just to clear an icon")
+	}
+
+	for name, icons := range map[string]map[string]string{
+		"not uploaded": {"plex.lan": "/icons/plex.png"},
+		"external url": {"plex.lan": "https://evil.example/x.png"},
+		"unknown host": {"evil.example": "/icons/plex-0123456789ab.png"},
+		"blank host":   {" ": ""},
+	} {
+		cfg := layoutCfg()
+		before := cfg.Clone()
+		if err := ApplyLayout(&cfg, Layout{Icons: icons}, knownIn(&cfg), ok); !errors.Is(err, ErrInvalidLayout) {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if !reflect.DeepEqual(cfg, before) {
+			t.Errorf("%s: config changed", name)
+		}
+	}
+	// Without an icon store, only removing is allowed.
+	cfg = layoutCfg()
+	if err := ApplyLayout(&cfg, Layout{Icons: map[string]string{"plex.lan": "/icons/plex-0123456789ab.png"}}, knownIn(&cfg), nil); err == nil {
+		t.Error("expected rejection without icon store")
 	}
 }
