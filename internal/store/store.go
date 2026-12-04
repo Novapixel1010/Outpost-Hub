@@ -39,8 +39,8 @@ const (
 	// restore can tell it apart from any other SQLite file.
 	applicationID = 0x4F485542
 	// schemaVersion is stored in PRAGMA user_version. Version 2 added the
-	// Caddy admin address to settings.
-	schemaVersion = 2
+	// Caddy admin address to settings, version 3 enable_rive.
+	schemaVersion = 3
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -57,7 +57,8 @@ var schema = []string{
 		show_unconfigured INTEGER NOT NULL DEFAULT 1,
 		revision          INTEGER NOT NULL DEFAULT 0,
 		caddy_admin_url   TEXT    NOT NULL DEFAULT '',
-		caddy_admin_url_seed TEXT NOT NULL DEFAULT ''
+		caddy_admin_url_seed TEXT NOT NULL DEFAULT '',
+		enable_rive       INTEGER NOT NULL DEFAULT 0
 	) STRICT`,
 	`CREATE TABLE IF NOT EXISTS services (
 		host        TEXT    PRIMARY KEY,
@@ -83,6 +84,11 @@ type State struct {
 	// CaddyAdminURL is the admin API address set in the Admin panel (or
 	// seeded from the flag, env or config.toml); "" leaves config.toml's.
 	CaddyAdminURL string
+	// EnableRive turns on the animated header badge.
+	EnableRive bool
+	// hasRive is false for state read from a database made before
+	// enable_rive existed (an old backup).
+	hasRive bool
 }
 
 func stateOf(c config.Config) State {
@@ -94,6 +100,8 @@ func stateOf(c config.Config) State {
 		GroupOrder:       c.Defaults.GroupOrder,
 		Services:         c.Services,
 		CaddyAdminURL:    c.CaddyAdminURL,
+		EnableRive:       c.EnableRive,
+		hasRive:          true,
 	}
 }
 
@@ -104,6 +112,7 @@ func (st State) apply(c config.Config) config.Config {
 	if st.CaddyAdminURL != "" {
 		c.CaddyAdminURL = st.CaddyAdminURL
 	}
+	c.EnableRive = st.EnableRive
 	c.Defaults.DefaultGroup = st.DefaultGroup
 	c.Defaults.ShowUnconfigured = st.ShowUnconfigured
 	c.Defaults.GroupOrder = append([]string(nil), st.GroupOrder...)
@@ -242,14 +251,19 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 			return fmt.Errorf("create schema: %w", err)
 		}
 	}
-	// Version 1 databases lack the Caddy columns. Names are constants.
-	for _, col := range []string{"caddy_admin_url", "caddy_admin_url_seed"} {
-		has, err := hasColumn(ctx, tx, "settings", col)
+	// Older databases lack columns added since. Names and definitions are
+	// constants.
+	for _, col := range []struct{ name, def string }{
+		{"caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},      // version 2
+		{"caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"}, // version 2
+		{"enable_rive", "INTEGER NOT NULL DEFAULT 0"},        // version 3
+	} {
+		has, err := hasColumn(ctx, tx, "settings", col.name)
 		if err != nil {
 			return err
 		}
 		if !has {
-			if _, err := tx.ExecContext(ctx, "ALTER TABLE settings ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''"); err != nil {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE settings ADD COLUMN "+col.name+" "+col.def); err != nil {
 				return fmt.Errorf("upgrade schema: %w", err)
 			}
 		}
@@ -284,18 +298,24 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	var st State
 	var order string
 	var rev int64
-	// Backups from schema version 1 have no caddy_admin_url column.
+	// Backups from older schema versions lack newer columns.
 	hasCaddy, err := hasColumn(ctx, q, "settings", "caddy_admin_url")
 	if err != nil {
 		return State{}, 0, err
 	}
-	caddyCol := "''"
+	if st.hasRive, err = hasColumn(ctx, q, "settings", "enable_rive"); err != nil {
+		return State{}, 0, err
+	}
+	caddyCol, riveCol := "''", "0"
 	if hasCaddy {
 		caddyCol = "caddy_admin_url"
 	}
+	if st.hasRive {
+		riveCol = "enable_rive"
+	}
 	err = q.QueryRowContext(ctx,
-		`SELECT title, group_order, default_group, show_unconfigured, revision, `+caddyCol+` FROM settings WHERE id = 1`,
-	).Scan(&st.Title, &order, &st.DefaultGroup, &st.ShowUnconfigured, &rev, &st.CaddyAdminURL)
+		`SELECT title, group_order, default_group, show_unconfigured, revision, `+caddyCol+`, `+riveCol+` FROM settings WHERE id = 1`,
+	).Scan(&st.Title, &order, &st.DefaultGroup, &st.ShowUnconfigured, &rev, &st.CaddyAdminURL, &st.EnableRive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, 0, errors.New("settings are missing")
 	}
@@ -339,14 +359,14 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url)
-		VALUES (1, ?, ?, ?, ?, ?, ?)
+		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			title = excluded.title, group_order = excluded.group_order,
 			default_group = excluded.default_group,
 			show_unconfigured = excluded.show_unconfigured, revision = excluded.revision,
-			caddy_admin_url = excluded.caddy_admin_url`,
-		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL,
+			caddy_admin_url = excluded.caddy_admin_url, enable_rive = excluded.enable_rive`,
+		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL, next.EnableRive,
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
 	}

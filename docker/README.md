@@ -69,6 +69,13 @@ changed in the browser):
 - `dashboard.db`: the dashboard's title, groups and cards (SQLite), created
   on the first start from `config.toml`.
 - `icons/`: icons uploaded in Edit mode.
+- `assets/badge.riv` (optional): your own header animation, used when
+  animations are enabled (see *Animations* in the main README). To add one
+  from the current folder:
+
+  ```bash
+  docker run --rm -v docker_outpost-data:/data -v "$PWD":/in alpine sh -c 'mkdir -p /data/assets && cp /in/badge.riv /data/assets/'
+  ```
 
 Everything survives `docker compose down`; only `down -v` deletes it.
 Temporary files for backups and restores are also written to `/data` (the

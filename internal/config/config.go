@@ -26,6 +26,9 @@ type Config struct {
 	Services map[string]Service `toml:"services"`
 	// Auth protects Edit mode and the Admin panel.
 	Auth Auth `toml:"auth,omitempty"`
+	// EnableRive turns on the animated header badge. It's kept in
+	// dashboard.db and set in the Admin panel, not in config.toml.
+	EnableRive bool `toml:"-"`
 }
 
 // Auth holds the admin password. The OUTPOST_ADMIN_PASSWORD_HASH and

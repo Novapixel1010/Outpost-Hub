@@ -9,11 +9,22 @@
 <link rel="stylesheet" href="/static/style.css?v={{.Version}}">
 <script src="/static/app.js?v={{.Version}}" defer></script>
 <script src="/static/edit.js?v={{.Version}}" defer></script>
+{{- if .Rive}}
+<script src="/static/motion.js?v={{.Version}}" defer></script>
+{{- end}}
 </head>
 <body data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}">
 <header class="top">
   <div class="brand">
+  {{- with .Rive}}
+    {{- /* motion.js may draw the animated badge over the logo; same size either way. */}}
+    <span class="brand-mark" id="brand-mark" data-runtime="{{.Runtime}}" data-wasm="{{.Wasm}}"
+      data-wasm-fallback="{{.WasmFallback}}" data-badge="{{.Badge}}" data-warning="{{if $.Warning}}true{{else}}false{{end}}">
+      <img src="/static/icons/outpost.svg" alt="" width="32" height="32">
+    </span>
+  {{- else}}
     <img src="/static/icons/outpost.svg" alt="" width="32" height="32">
+  {{- end}}
     <h1 id="site-title">{{.Title}}</h1>
   </div>
   <div class="tools">
@@ -117,6 +128,19 @@
       <span class="spacer"></span>
       <button type="submit" class="btn btn-primary" data-role="submit">Save title</button>
     </div>
+  </form>
+
+  <form class="admin-section" data-role="motion-form" aria-labelledby="motion-heading" novalidate>
+    <h3 id="motion-heading">Animations</h3>
+    <label class="check">
+      <input type="checkbox" name="enable_rive" {{if .Rive}}checked{{end}} aria-describedby="motion-hint">
+      <span>Enable interactive Rive animations</span>
+    </label>
+    <p id="motion-hint" class="field-hint">Animates the header badge, which also turns amber when Caddy can’t be reached.
+      Visitors can still turn animations off with the switch at the bottom of the page, and they stay off on devices set to
+      reduce motion. While this is off, no animation code is downloaded.</p>
+    <p class="icon-status" data-role="motion-status" role="status"></p>
+    <p class="edit-error" data-role="motion-error" role="alert" hidden></p>
   </form>
 
   <form class="admin-section" data-role="caddy-form" aria-labelledby="caddy-heading" novalidate>
@@ -283,6 +307,7 @@
 
 <footer class="foot">
   {{.Total}} service{{if ne .Total 1}}s{{end}} · Outpost Hub {{.Version}}
+  {{- if .Rive}}<span id="motion-control" class="motion-control"> · <button id="motion-toggle" class="foot-btn" type="button">Animations: On</button></span>{{end}}
 </footer>
 </body>
 </html>

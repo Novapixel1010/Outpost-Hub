@@ -51,11 +51,15 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 	}
 	// Backups from before the Caddy address was kept in the database
 	// don't have one; keep the current address then.
+	// The same goes for the animation setting.
+	s.mu.RLock()
 	if st.CaddyAdminURL == "" {
-		s.mu.RLock()
 		st.CaddyAdminURL = s.state.CaddyAdminURL
-		s.mu.RUnlock()
 	}
+	if !st.hasRive {
+		st.EnableRive, st.hasRive = s.state.EnableRive, true
+	}
+	s.mu.RUnlock()
 
 	// Build the replacement next to the live file, so the swap is a rename.
 	fresh, err := s.stage(bytes.NewReader(nil), ".restore-*.db")

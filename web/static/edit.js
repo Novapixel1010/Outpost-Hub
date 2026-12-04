@@ -670,7 +670,10 @@
 
   // ---- Caddy connection (Admin panel, General) ----
 
-  var caddy = null; // { saved, stale } once set up
+  var caddy = null; // { saved, edited, seq, check } once set up
+  // A General-tab change the dashboard behind the panel doesn't show yet
+  // (a new Caddy endpoint, animations on or off): reload when it closes.
+  var reloadOnClose = false;
 
   function setupCaddy() {
     var form = dialogPart(adminDlg, "caddy-form");
@@ -679,7 +682,7 @@
     var testBtn = dialogPart(adminDlg, "caddy-test");
     var saveBtn2 = dialogPart(adminDlg, "caddy-submit");
     var box = dialogPart(adminDlg, "caddy-status");
-    caddy = { saved: null, stale: false, edited: false, seq: 0 };
+    caddy = { saved: null, edited: false, seq: 0 };
 
     function show(state, pill, detail) {
       box.dataset.state = state;
@@ -759,7 +762,7 @@
         caddy.saved = d.caddy_admin_url;
         caddy.edited = false;
         input.value = d.caddy_admin_url;
-        if (changed) caddy.stale = true;
+        if (changed) reloadOnClose = true;
         if (state && state.version === d.previous_version) state.version = d.version;
         showStatus(d.caddy, changed ? "Saved. The dashboard refreshes when you close this panel." : "Saved.");
       });
@@ -770,8 +773,52 @@
       busy(false);
       caddy.edited = false;
       showBox("caddy-error", "");
-      // Show the new Caddy's services, unless an edit session is open.
-      if (caddy.stale && !state) window.location.reload();
+    });
+  }
+
+  // ---- animations (Admin panel, General) ----
+
+  function setupMotion() {
+    var form = dialogPart(adminDlg, "motion-form");
+    if (!form) return;
+    var box = form.elements.enable_rive;
+    var saved = box.checked;
+    var seq = 0;
+    form.addEventListener("submit", function (e) { e.preventDefault(); });
+    box.addEventListener("change", function () {
+      var want = box.checked, my = ++seq;
+      showBox("motion-error", "");
+      setText("motion-status", "Saving…");
+      fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ enable_rive: want })
+      })
+        .then(function (r) {
+          if (r.status === 401) { box.checked = saved; setText("motion-status", ""); reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
+            if (my !== seq) return;
+            saved = !!d.enable_rive;
+            box.checked = saved;
+            reloadOnClose = true;
+            if (state && state.version === d.previous_version) state.version = d.version;
+            setText("motion-status", (saved ? "Animations are on." : "Animations are off.") +
+              (state ? " Visitors see the change when they reload." : " The dashboard updates when you close this panel."));
+          });
+        })
+        .catch(function (err) {
+          if (my !== seq) return;
+          box.checked = saved;
+          setText("motion-status", "");
+          showBox("motion-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+        });
+    });
+    adminDlg.addEventListener("close", function () {
+      seq++;
+      box.checked = saved;
+      setText("motion-status", "");
+      showBox("motion-error", "");
     });
   }
 
@@ -826,6 +873,11 @@
     setupBackup();
     setupPasswordChange();
     setupCaddy();
+    setupMotion();
+    adminDlg.addEventListener("close", function () {
+      // Show the change, unless an edit session is open.
+      if (reloadOnClose && !state) window.location.reload();
+    });
     input.addEventListener("input", function () { dialogPart(adminDlg, "status").textContent = ""; });
     form.addEventListener("submit", function (e) {
       e.preventDefault();

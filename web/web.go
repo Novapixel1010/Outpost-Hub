@@ -7,7 +7,7 @@ import (
 	"io/fs"
 )
 
-//go:embed templates static
+//go:embed templates static rive
 var embedded embed.FS
 
 // Templates is the html/template source tree.
@@ -15,6 +15,15 @@ var Templates = mustSub("templates")
 
 // Static is served under /static/.
 var Static = mustSub("static")
+
+// Rive holds the optional header animation: the default badge
+// (outpost.riv, made by tools/rivgen) and the Rive web runtime in
+// runtime/, the unmodified files of the npm package
+// @rive-app/canvas-lite at RiveRuntimeVersion.
+var Rive = mustSub("rive")
+
+// RiveRuntimeVersion is the vendored @rive-app/canvas-lite version.
+const RiveRuntimeVersion = "2.50.0"
 
 func mustSub(dir string) fs.FS {
 	sub, err := fs.Sub(embedded, dir)

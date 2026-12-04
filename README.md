@@ -61,7 +61,8 @@ over the config file.
 - `GET /api/services`: the same data as JSON
 - `GET /api/layout`, `PUT /api/layout`: used by Edit mode (see below)
 - `POST /api/icons`: icon upload (see below); `GET /icons/<file>` serves icons
-- `PUT /api/settings`: the Admin panel's General tab (title, Caddy admin endpoint)
+- `PUT /api/settings`: the Admin panel's General tab (title, Caddy admin
+  endpoint, animations)
 - `GET /api/admin/caddy/status`: checks the saved Caddy endpoint now;
   `POST /api/admin/caddy/test`: checks an address without saving it
 - `GET /api/backup`, `POST /api/restore`: the Admin panel's Backup & Restore
@@ -69,6 +70,8 @@ over the config file.
 - `POST /api/auth/setup`: creates the admin password on first start
 - `PUT /api/auth/password`: changes it (signed in, needs the current one)
 
+- `GET /rive/badge.riv` and `GET /rive/canvas-lite-<version>/…`: the
+  animated badge and the Rive runtime (see [Animations](#animations))
 - `GET /healthz`: liveness check (`{"status":"ok"}`)
 
 Everything that changes the dashboard, the editor's data (`/api/layout`),
@@ -84,7 +87,7 @@ Two files in the same folder (`/data` in Docker):
   name, group, position, icon, description, link and whether it's hidden.
   Edit mode and the Admin panel write here. Tables:
   - `settings`: one row with `title`, `group_order` (a JSON list),
-    `default_group`, `show_unconfigured`, `caddy_admin_url`.
+    `default_group`, `show_unconfigured`, `caddy_admin_url`, `enable_rive`.
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`.
 - **`config.toml`** holds how the server runs: `icon_base_url`, `refresh_seconds` and the optional `[auth]` password
@@ -199,7 +202,43 @@ The Admin panel has two tabs.
 
 **General** sets the dashboard title. Saving updates the header right away.
 Changing the title in the middle of an Edit session doesn't block saving
-that session. It also has the Caddy connection, below.
+that session. It also has the [animations](#animations) switch and the
+Caddy connection, below.
+
+### Animations
+
+**Enable interactive Rive animations** in the General tab turns the logo
+in the header into a small animated badge, made with
+[Rive](https://rive.app): every few seconds a soft ring pings out from it,
+it lifts when you point at it, and it turns amber while Caddy can't be
+reached. It's **off by default** and saved in `dashboard.db` (backups
+include it).
+
+- **Off:** the page is exactly as before: no animation script, runtime or
+  canvas, and nothing extra is downloaded.
+- **On:** the page also loads a small script, `motion.js`. Once the page has
+  loaded and the browser is idle, it downloads the badge and the Rive
+  runtime (about 0.5 MB of JavaScript and 0.9 MB of WebAssembly, cached by
+  the browser) and draws the badge over the logo. The logo stays
+  underneath at the same size, so nothing on the page moves. If anything
+  fails, the logo just stays.
+- **Each visitor can opt out:** a footer switch, **Animations: On/Off**,
+  turns them off on that device (remembered in the browser). Devices set
+  to *reduce motion* never load the animation, and the switch says why.
+  Either way the Rive runtime isn't downloaded at all.
+
+The runtime is served by Outpost Hub itself (no CDN, works offline); see
+[`web/rive/runtime/README.md`](web/rive/runtime/README.md). While
+animations are on, the page's Content-Security-Policy allows
+`'wasm-unsafe-eval'`, which WebAssembly needs; it doesn't otherwise.
+
+**Your own animation:** put a `.riv` file at `assets/badge.riv` in the data
+folder (`/data/assets/badge.riv` in Docker) and it replaces the built-in
+badge; no restart needed. It's drawn in a 48×48 px area centred on the
+32×32 logo. Outpost Hub plays the state machine named `status` (or the
+file's first state machine, or its first animation) and sets its boolean
+inputs `hover` and `warning` if it has them. The built-in badge is made by
+`go run ./tools/rivgen` from code you can read.
 
 ### Caddy connection
 
@@ -341,4 +380,6 @@ internal/caddy/    admin API client, cached host discovery
 internal/service/  merges discovered hosts with overrides, groups and sorts
 internal/server/   net/http routes, templates, JSON API, health check
 web/               embedded templates, CSS, JS and icons
+web/rive/          the animated badge (outpost.riv) and the vendored Rive runtime
+tools/rivgen/      generates web/rive/outpost.riv
 ```

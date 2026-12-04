@@ -91,6 +91,8 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.Handle("POST /api/restore", protected(s.handleRestore))
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
+	s.mux.HandleFunc("GET "+riveRuntimePath+"{file}", s.handleRiveRuntime)
+	s.mux.HandleFunc("GET "+riveBadgePath, s.handleRiveBadge)
 	static := http.StripPrefix("/static/", http.FileServerFS(web.Static))
 	s.mux.Handle("GET /static/", cacheFor(time.Hour, static))
 	return s, nil
@@ -102,14 +104,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")
-	h.Set("Content-Security-Policy",
-		"default-src 'self'; img-src 'self' https: http: data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", csp(false))
 	start := time.Now()
 	rw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	s.mux.ServeHTTP(rw, r)
 	if r.URL.Path != "/healthz" {
 		s.log.Debug("request", "method", r.Method, "path", r.URL.Path, "status", rw.status, "dur", time.Since(start))
 	}
+}
+
+// csp is the Content-Security-Policy. Compiling the Rive runtime's
+// WebAssembly needs 'wasm-unsafe-eval', which the dashboard allows only
+// while animations are enabled.
+func csp(wasm bool) string {
+	script := "script-src 'self'"
+	if wasm {
+		script += " 'wasm-unsafe-eval'"
+	}
+	return "default-src 'self'; img-src 'self' https: http: data:; style-src 'self'; " + script +
+		"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 }
 
 type pageData struct {
@@ -122,10 +135,13 @@ type pageData struct {
 	// PasswordSource names where the password is set when it can't be
 	// changed in the Admin panel; "" when it can.
 	PasswordSource string
+	// Rive is set when animations are enabled.
+	Rive *riveSettings
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	d := s.dash.Dashboard(r.Context())
+	rive := s.riveSettings()
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "index.html", pageData{
 		Dashboard:      d,
@@ -135,6 +151,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		AuthConfigured: s.auth.Configured(),
 		SetupRequired:  s.setupRequired(),
 		PasswordSource: s.passwordSource(),
+		Rive:           rive,
 	}); err != nil {
 		s.log.Error("render index", "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -142,6 +159,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	if rive != nil {
+		w.Header().Set("Content-Security-Policy", csp(true))
+	}
 	_, _ = w.Write(buf.Bytes())
 }
 
@@ -519,8 +539,8 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 // handlePutSettings changes dashboard-wide settings from the Admin
-// panel's General tab: the title and/or the Caddy admin address. Fields
-// left out are unchanged. A new Caddy address takes effect at once: the
+// panel's General tab: the title, the Caddy admin address and whether
+// animations are enabled. Fields left out are unchanged. A new Caddy address takes effect at once: the
 // discovery client switches to it and fetches, and the response carries
 // the connection status.
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -535,6 +555,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title         *string `json:"title"`
 		CaddyAdminURL *string `json:"caddy_admin_url"`
+		EnableRive    *bool   `json:"enable_rive"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
@@ -542,7 +563,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
-	if body.Title == nil && body.CaddyAdminURL == nil {
+	if body.Title == nil && body.CaddyAdminURL == nil && body.EnableRive == nil {
 		writeError(w, http.StatusBadRequest, "Nothing to save.")
 		return
 	}
@@ -580,6 +601,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			if body.CaddyAdminURL != nil {
 				c.CaddyAdminURL = caddyAddr
 			}
+			if body.EnableRive != nil {
+				c.EnableRive = *body.EnableRive
+			}
 			return nil
 		})
 		if !errors.Is(err, store.ErrConflict) || attempt == 1 {
@@ -595,6 +619,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	res := map[string]any{
 		"title":           cfg.Title,
 		"caddy_admin_url": cfg.CaddyAdminURL,
+		"enable_rive":     cfg.EnableRive,
 		// Lets an open Edit session keep saving: only these settings
 		// changed between the two versions.
 		"previous_version": prev,
@@ -602,6 +627,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Title != nil {
 		s.log.Info("title changed", "title", title)
+	}
+	if body.EnableRive != nil {
+		s.log.Info("animations setting changed", "enable_rive", cfg.EnableRive)
 	}
 	if body.CaddyAdminURL != nil {
 		st := s.applyCaddyTarget(r.Context())

@@ -461,8 +461,16 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 }
 
 // v1 turns a current database file into a schema version 1 one.
+// v2 turns a backup into one from schema version 2 (before enable_rive).
+func v2(t *testing.T, data []byte) []byte {
+	t.Helper()
+	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN enable_rive`)
+	return withSQL(t, data, `PRAGMA user_version = 2`)
+}
+
 func v1(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN enable_rive`)
 	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN caddy_admin_url`)
 	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN caddy_admin_url_seed`)
 	return withSQL(t, data, `PRAGMA user_version = 1`)
@@ -552,5 +560,91 @@ func TestUpgradeFromSchema1(t *testing.T) {
 	}
 	if ok, err := db.SeedCaddyAdminURL(context.Background(), "http://caddy:2019"); !ok || err != nil {
 		t.Fatalf("seed after upgrade: %v %v", ok, err)
+	}
+}
+
+func setRive(t *testing.T, db *DB, on bool) {
+	t.Helper()
+	if err := db.Update(context.Background(), "", func(c *config.Config) error { c.EnableRive = on; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnableRive(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if db.Get().EnableRive {
+		t.Fatal("animations are on by default")
+	}
+
+	// Saved, and kept across a restart.
+	setRive(t, db, true)
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if !db.Get().EnableRive {
+		t.Fatal("enable_rive lost on restart")
+	}
+	var col int
+	db.db.QueryRow(`SELECT enable_rive FROM settings`).Scan(&col)
+	if col != 1 {
+		t.Fatalf("enable_rive column = %d", col)
+	}
+
+	// A backup carries it, both ways.
+	on := backupBytes(t, db)
+	setRive(t, db, false)
+	off := backupBytes(t, db)
+	if err := db.Restore(ctx, bytes.NewReader(on)); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Get().EnableRive {
+		t.Fatal("restore didn't turn animations on")
+	}
+	if err := db.Restore(ctx, bytes.NewReader(off)); err != nil {
+		t.Fatal(err)
+	}
+	if db.Get().EnableRive {
+		t.Fatal("restore didn't turn animations off")
+	}
+
+	// Backups from before the setting existed keep the current value.
+	for name, old := range map[string][]byte{"v1": v1(t, on), "v2": v2(t, on)} {
+		for _, current := range []bool{true, false} {
+			setRive(t, db, current)
+			if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if db.Get().EnableRive != current {
+				t.Fatalf("%s backup changed enable_rive from %v", name, current)
+			}
+		}
+	}
+}
+
+func TestUpgradeFromSchema2(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	db.Update(context.Background(), "", func(c *config.Config) error { c.Title = "Before animations"; return nil })
+	if _, err := db.SetCaddyAdminURL(context.Background(), "http://kept:2019"); err != nil {
+		t.Fatal(err)
+	}
+	old := v2(t, backupBytes(t, db))
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	if c := db.Get(); c.Title != "Before animations" || c.CaddyAdminURL != "http://kept:2019" || c.EnableRive {
+		t.Fatalf("after upgrade: %+v", c)
+	}
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	if ver != 3 {
+		t.Fatalf("user_version %d", ver)
+	}
+	setRive(t, db, true)
+	if !db.Get().EnableRive {
+		t.Fatal("can't turn animations on after upgrade")
 	}
 }
