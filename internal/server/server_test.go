@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/novapixel1010/outpost-hub/internal/auth"
 	"github.com/novapixel1010/outpost-hub/internal/caddy"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/icons"
@@ -31,6 +32,12 @@ func newTestServer(t *testing.T) *Server {
 // newTestServerStore returns a server whose dashboard database was
 // created from a config.toml listing two services.
 func newTestServerStore(t *testing.T) (*Server, *store.DB) {
+	t.Helper()
+	return newTestServerAuth(t, func(*store.DB) *auth.Authenticator { return testAuth(t) })
+}
+
+// newTestServerAuth is newTestServerStore with the authenticator made by mk.
+func newTestServerAuth(t *testing.T, mk func(*store.DB) *auth.Authenticator) (*Server, *store.DB) {
 	t.Helper()
 	dir := t.TempDir()
 	cfgStore, err := config.Open(filepath.Join(dir, "config.toml"))
@@ -53,7 +60,7 @@ func newTestServerStore(t *testing.T) (*Server, *store.DB) {
 		{Name: "plex.home.arpa", URL: "https://plex.home.arpa"},
 		{Name: "nas.lan", URL: "https://nas.lan"},
 	}}
-	s, err := New(agg, db, cfgStore, iconStore, testAuth(t), "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := New(agg, db, cfgStore, iconStore, mk(db), "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

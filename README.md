@@ -49,8 +49,8 @@ connecting to Caddy's admin API from a container.
 | `--config` | `OUTPOST_CONFIG` | `config.toml` | Config file path |
 | `--caddy-api` | `OUTPOST_CADDY_API` | from config | Overrides `caddy_admin_url` |
 | `--debug` | `OUTPOST_DEBUG` | off | Log each request |
-| | `OUTPOST_ADMIN_PASSWORD_HASH` | none | bcrypt hash of the admin password (see [Signing in](#signing-in)) |
-| | `OUTPOST_ADMIN_PASSWORD` | none | Plain admin password, used if no hash is set |
+| | `OUTPOST_ADMIN_PASSWORD_HASH` | none | Optional bcrypt hash of the admin password, instead of creating it in the browser (see [Signing in](#signing-in)) |
+| | `OUTPOST_ADMIN_PASSWORD` | none | Optional plain admin password, used if no hash is set |
 
 Flags take precedence over environment variables, and both take precedence
 over the config file.
@@ -64,6 +64,8 @@ over the config file.
 - `PUT /api/settings`: the Admin panel (dashboard title)
 - `GET /api/backup`, `POST /api/restore`: the Admin panel's Backup & Restore
 - `GET /api/auth/status`, `POST /api/auth/login`, `POST /api/auth/logout`
+- `POST /api/auth/setup`: creates the admin password on first start
+- `PUT /api/auth/password`: changes it (signed in, needs the current one)
 
 - `GET /healthz`: liveness check (`{"status":"ok"}`)
 
@@ -135,10 +137,24 @@ Editing needs the admin password. Clicking **Edit** while signed out asks
 for it. After you sign in, the header also shows **Admin panel** and
 **Sign out**.
 
-Set the password in one of these ways (the first one found wins):
+**First start:** open the dashboard in a browser and you're asked to
+create the admin password (at least 8 characters). Its bcrypt hash is
+stored in `dashboard.db`, and you're signed in straight away. **Whoever
+does this first becomes the admin**, so do it before making the dashboard
+reachable from the internet. Once a password exists, setup is refused.
+"Not now" closes the prompt; it comes back on the next visit, or when you
+click **Edit**.
 
-1. **`OUTPOST_ADMIN_PASSWORD_HASH`**, a bcrypt hash (recommended). Make one
-   with the built-in command, which reads the password from standard input:
+Change it later in **Admin panel → General → Admin password**. You need
+the current password, and every other browser is signed out. The password
+is never part of a backup, and restoring a backup keeps the current one.
+
+You can also set the password from outside instead. The first one found
+wins, and then the browser setup and the change form are turned off (the
+Admin panel says where the password is set):
+
+1. **`OUTPOST_ADMIN_PASSWORD_HASH`**, a bcrypt hash. Make one with the
+   built-in command, which reads the password from standard input:
 
    ```bash
    ./outpost-hub hash-password
@@ -151,8 +167,17 @@ Set the password in one of these ways (the first one found wins):
 3. **`password_hash`** under `[auth]` in `config.toml`. Changing it there
    takes effect without a restart.
 
-If no password is set, editing stays locked, the server logs how to set
-one, and **Edit** explains what to do.
+**Forgot the password?** Start the server once with
+`OUTPOST_ADMIN_PASSWORD` set to a temporary password and sign in with it.
+To go back to a password kept in the database, which you can change in the
+browser, remove the variable and restart: the one saved in `dashboard.db`
+applies again. If there's no saved one, or you've forgotten it too, delete
+the `admin` table's row with the `sqlite3` tool while the server is
+stopped, and you'll be asked to create a new one:
+
+```bash
+sqlite3 /path/to/dashboard.db 'DELETE FROM admin'
+```
 
 How sessions work:
 
@@ -160,7 +185,8 @@ How sessions work:
   `Secure` when the request came over HTTPS.
 - **Length:** a session lasts 7 days.
 - **Restarts and password changes:** sessions are kept in memory, so
-  restarting the server or changing the password signs everyone out.
+  restarting the server signs everyone out. Changing the password signs
+  out everyone except the browser that changed it.
 - **Wrong passwords:** they all get the same message. After 5 in a row
   from the same address, you have to wait 30 seconds, and the wait doubles
   with each further miss, up to 15 minutes. Behind a reverse proxy all

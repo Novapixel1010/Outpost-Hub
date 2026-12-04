@@ -67,6 +67,7 @@ var schema = []string{
 		hidden      INTEGER NOT NULL DEFAULT 0
 	) STRICT`,
 	`CREATE INDEX IF NOT EXISTS services_group_order ON services (group_name, sort_order)`,
+	adminSchema,
 }
 
 // State is the dashboard part of the configuration.
@@ -118,6 +119,7 @@ type DB struct {
 	state State
 	rev   int64
 	nonce string // changes on every open and restore, so old versions never match
+	admin string // admin password hash, "" until first-run setup
 }
 
 // Path returns the database file path.
@@ -152,7 +154,12 @@ func Open(ctx context.Context, path string, base Base) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", abs, err)
 	}
-	s.db, s.state, s.rev, s.nonce = db, st, rev, newNonce()
+	admin, err := loadAdmin(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", abs, err)
+	}
+	s.db, s.state, s.rev, s.nonce, s.admin = db, st, rev, newNonce(), admin
 	if _, err := s.Sync(ctx); err != nil {
 		db.Close()
 		return nil, err
@@ -490,6 +497,10 @@ func (s *DB) Backup(ctx context.Context) (_ *Backup, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("back up database: %w", err)
 	}
+	// A backup is a file people keep around; leave the password hash out.
+	if err = stripAdmin(ctx, name); err != nil {
+		return nil, fmt.Errorf("back up database: %w", err)
+	}
 
 	f, err = os.Open(name)
 	if err != nil {
@@ -501,4 +512,21 @@ func (s *DB) Backup(ctx context.Context) (_ *Backup, err error) {
 		return nil, err
 	}
 	return &Backup{File: f, Size: fi.Size(), name: name}, nil
+}
+
+// stripAdmin removes the admin password from a backup copy, and vacuums
+// so the deleted row doesn't linger in a free page.
+func stripAdmin(ctx context.Context, path string) error {
+	db, err := openSQL(path, false)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `DELETE FROM admin`); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `VACUUM`); err != nil {
+		return err
+	}
+	return db.Close()
 }

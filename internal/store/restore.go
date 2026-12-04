@@ -67,7 +67,13 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 	// Once the swap starts, a client hanging up must not interrupt it.
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
-	err = s.swapLocked(ctx, fresh)
+	// The current admin password carries over; a backup never sets it.
+	if s.admin != "" {
+		err = keepAdmin(ctx, fresh, s.admin)
+	}
+	if err == nil {
+		err = s.swapLocked(ctx, fresh)
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -281,4 +287,17 @@ func syncDir(dir string) {
 		_ = d.Sync()
 		d.Close()
 	}
+}
+
+// keepAdmin writes the admin password hash into the database at path.
+func keepAdmin(ctx context.Context, path, hash string) error {
+	db, err := openSQL(path, false)
+	if err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	defer db.Close()
+	if err := writeAdmin(ctx, db, hash); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	return db.Close()
 }

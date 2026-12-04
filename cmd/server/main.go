@@ -103,7 +103,7 @@ func run(args []string) error {
 
 	iconStore := icons.NewStore(filepath.Join(dataDir, "icons"))
 	agg := &service.Aggregator{Store: db, Discoverer: disc, Icons: iconStore}
-	passwordHash, err := adminPassword(store, log)
+	passwordHash, passwordSource, err := adminPassword(store, db, log)
 	if err != nil {
 		return err
 	}
@@ -112,6 +112,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	srv.SetPasswordSource(passwordSource)
 
 	// Pick up config edits without a restart: poll the file, and reload on
 	// SIGHUP. Services newly listed in config.toml are added to the database.
@@ -222,34 +223,51 @@ func env(key, def string) string {
 }
 
 // adminPassword decides where the admin password comes from, in order:
-// OUTPOST_ADMIN_PASSWORD_HASH, OUTPOST_ADMIN_PASSWORD (hashed now, kept
-// only in memory), then auth.password_hash in config.toml, which is read
-// live so changing it there needs no restart.
-func adminPassword(store *config.Store, log *slog.Logger) (func() string, error) {
+//  1. OUTPOST_ADMIN_PASSWORD_HASH
+//  2. OUTPOST_ADMIN_PASSWORD (hashed now, kept only in memory)
+//  3. auth.password_hash in config.toml, read live
+//  4. the dashboard database, where it is created on first start in the
+//     browser and changed in the Admin panel.
+//
+// It returns the current hash and where the password is set when that is
+// outside the app ("" for the database).
+func adminPassword(store *config.Store, db *dashstore.DB, log *slog.Logger) (hash, source func() string, err error) {
 	if h := os.Getenv("OUTPOST_ADMIN_PASSWORD_HASH"); h != "" {
 		if _, err := bcrypt.Cost([]byte(h)); err != nil {
-			return nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD_HASH is not a bcrypt hash: %w (make one with `outpost-hub hash-password`)", err)
+			return nil, nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD_HASH is not a bcrypt hash: %w (make one with `outpost-hub hash-password`)", err)
 		}
-		log.Info("editing is protected by OUTPOST_ADMIN_PASSWORD_HASH")
-		return func() string { return h }, nil
+		log.Info("the admin password is set by OUTPOST_ADMIN_PASSWORD_HASH")
+		return func() string { return h }, func() string { return "the OUTPOST_ADMIN_PASSWORD_HASH environment variable" }, nil
 	}
 	if pw := os.Getenv("OUTPOST_ADMIN_PASSWORD"); pw != "" {
 		h, err := auth.HashPassword(pw)
 		if err != nil {
-			return nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD: %w", err)
+			return nil, nil, fmt.Errorf("OUTPOST_ADMIN_PASSWORD: %w", err)
 		}
-		log.Info("editing is protected by OUTPOST_ADMIN_PASSWORD")
-		return func() string { return h }, nil
+		log.Info("the admin password is set by OUTPOST_ADMIN_PASSWORD")
+		return func() string { return h }, func() string { return "the OUTPOST_ADMIN_PASSWORD environment variable" }, nil
 	}
 	fromConfig := func() string { return store.Get().Auth.PasswordHash }
-	if fromConfig() != "" {
-		log.Info("editing is protected by auth.password_hash in config.toml")
-	} else {
-		log.Warn("editing is locked: no admin password is set. " +
-			"Set OUTPOST_ADMIN_PASSWORD_HASH (make one with `outpost-hub hash-password`), " +
-			"OUTPOST_ADMIN_PASSWORD, or [auth] password_hash in config.toml")
+	hash = func() string {
+		if h := fromConfig(); h != "" {
+			return h
+		}
+		return db.AdminHash()
 	}
-	return fromConfig, nil
+	source = func() string {
+		if fromConfig() != "" {
+			return "auth.password_hash in config.toml"
+		}
+		return ""
+	}
+	switch {
+	case fromConfig() != "":
+		log.Info("the admin password is set by auth.password_hash in config.toml")
+	case db.AdminHash() == "":
+		log.Warn("no admin password yet: open the dashboard in a browser to create one. " +
+			"Until then, whoever opens it first can set it, so don't expose it to the internet before that")
+	}
+	return hash, source, nil
 }
 
 // hashPassword prints a bcrypt hash of the password read from stdin.

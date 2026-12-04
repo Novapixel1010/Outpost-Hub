@@ -4,7 +4,7 @@
   "use strict";
 
   var startBtn, actions, saveBtn, cancelBtn, bar, errBox, editor, dashboard, search;
-  var adminBtn, signoutBtn, signinDlg, adminDlg;
+  var adminBtn, signoutBtn, signinDlg, adminDlg, setupDlg;
   var afterSignIn = null; // what to do once signed in
   var state = null; // working copy while editing; null when not editing
   var dirty = false;
@@ -34,6 +34,7 @@
     adminBtn.addEventListener("click", openAdmin);
     signoutBtn.addEventListener("click", signOut);
     setupSignIn();
+    setupFirstRun();
     setupAdmin();
     updateAuthUI();
     cancelBtn.addEventListener("click", cancel);
@@ -42,6 +43,8 @@
       if (state && dirty && !saving) { e.preventDefault(); e.returnValue = ""; }
     });
     setupIconDialog();
+    // A fresh install: ask for the admin password straight away.
+    if (setupRequired()) openSetup(null);
     document.addEventListener("keydown", function (e) {
       // Esc in the icon dialog closes only the dialog.
       if (document.querySelector("dialog[open]")) return;
@@ -583,6 +586,7 @@
   }
 
   function openSignIn(next) {
+    if (setupRequired()) { openSetup(next); return; }
     var configured = document.body.dataset.authConfigured === "true";
     afterSignIn = next;
     dialogPart(signinDlg, "ready").hidden = !configured;
@@ -594,6 +598,116 @@
     if (configured) dialogPart(signinDlg, "form").elements.password.focus();
   }
 
+  // ---- first-run setup: create the admin password ----
+
+  function setupRequired() { return document.body.dataset.setupRequired === "true"; }
+
+  function checkNewPassword(pw, again) {
+    if (pw.length < 8) return "Use at least 8 characters.";
+    if (pw !== again) return "The two passwords don’t match.";
+    return "";
+  }
+
+  function setupFirstRun() {
+    setupDlg = document.getElementById("setup-dialog");
+    if (!setupDlg) return;
+    var form = dialogPart(setupDlg, "form");
+    var pw = form.elements.password, again = form.elements.confirm;
+    dialogPart(setupDlg, "cancel").addEventListener("click", function () { setupDlg.close(); });
+    setupDlg.addEventListener("close", function () {
+      pw.value = "";
+      again.value = "";
+      afterSignIn = null;
+    });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var problem = checkNewPassword(pw.value, again.value);
+      modalError(setupDlg, problem);
+      if (problem) { (pw.value.length < 8 ? pw : again).focus(); return; }
+      var submit = dialogPart(setupDlg, "submit");
+      submit.disabled = true;
+      fetch("/api/auth/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ password: pw.value })
+      })
+        .then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (r.status === 409) {
+              // Someone else finished setup first: sign in instead.
+              document.body.dataset.setupRequired = "false";
+              document.body.dataset.authConfigured = "true";
+              var next = afterSignIn;
+              setupDlg.close();
+              openSignIn(next);
+              modalError(signinDlg, d.error || "An admin password has already been set. Sign in instead.");
+              return;
+            }
+            if (!r.ok) throw new Error(d.error || "Couldn’t save the password (" + r.status + ").");
+            document.body.dataset.setupRequired = "false";
+            document.body.dataset.authConfigured = "true";
+            var after = afterSignIn;
+            setupDlg.close();
+            setSignedIn(!!d.signed_in);
+            if (after && d.signed_in) after();
+            else if (d.signed_in) adminBtn.focus();
+          });
+        })
+        .catch(function (err) {
+          modalError(setupDlg, err instanceof TypeError ? "Couldn’t reach Outpost Hub. Try again." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+  }
+
+  function openSetup(next) {
+    if (!setupDlg) return;
+    modalError(setupDlg, "");
+    setupDlg.showModal();
+    afterSignIn = next; // after showModal: closing an open dialog clears it
+    dialogPart(setupDlg, "form").elements.password.focus();
+  }
+
+  // ---- change password (Admin panel, General) ----
+
+  function setupPasswordChange() {
+    var form = dialogPart(adminDlg, "pw-form");
+    if (!form) return; // the password is set outside the app
+    var cur = form.elements.current, pw = form.elements["new"], again = form.elements.confirm;
+    var submit = dialogPart(adminDlg, "pw-submit");
+    function clear() { cur.value = ""; pw.value = ""; again.value = ""; }
+    adminDlg.addEventListener("close", function () {
+      clear();
+      showBox("pw-error", "");
+      setText("pw-status", "");
+    });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      setText("pw-status", "");
+      var problem = !cur.value ? "Enter your current password." : checkNewPassword(pw.value, again.value);
+      showBox("pw-error", problem);
+      if (problem) return;
+      submit.disabled = true;
+      fetch("/api/auth/password", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ current: cur.value, "new": pw.value })
+      })
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t change the password (" + r.status + ").");
+            clear();
+            setText("pw-status", "Password changed. Every other browser has been signed out.");
+          });
+        })
+        .catch(function (err) {
+          showBox("pw-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub, so the password wasn’t changed." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+  }
+
   function setupAdmin() {
     adminDlg = document.getElementById("admin-dialog");
     var form = dialogPart(adminDlg, "form");
@@ -603,6 +717,7 @@
     dialogPart(adminDlg, "signout").addEventListener("click", signOut);
     setupAdminTabs();
     setupBackup();
+    setupPasswordChange();
     input.addEventListener("input", function () { dialogPart(adminDlg, "status").textContent = ""; });
     form.addEventListener("submit", function (e) {
       e.preventDefault();

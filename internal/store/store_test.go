@@ -379,3 +379,82 @@ func modeOf(t *testing.T, p string) os.FileMode {
 	}
 	return fi.Mode().Perm()
 }
+
+const (
+	hashA = "$2a$10$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	hashB = "$2a$10$bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+func TestAdminPassword(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if db.AdminHash() != "" {
+		t.Fatal("new database has a password")
+	}
+	if err := db.SetupAdmin(ctx, "plain text"); err == nil {
+		t.Fatal("non-bcrypt value accepted")
+	}
+
+	// Only one of many concurrent setups wins.
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := db.SetupAdmin(ctx, hashA)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				wins++
+			} else if !errors.Is(err, ErrAdminExists) {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if wins != 1 || db.AdminHash() != hashA {
+		t.Fatalf("wins %d, hash %q", wins, db.AdminHash())
+	}
+
+	// Backups leave the hash out, even in free pages.
+	snap := backupBytes(t, db)
+	if bytes.Contains(snap, []byte(hashA)) {
+		t.Fatal("backup contains the password hash")
+	}
+
+	// Change the password, then restore the backup: the new one stays.
+	if err := db.SetAdminHash(ctx, hashB); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if db.AdminHash() != hashB {
+		t.Fatalf("restore changed the password to %q", db.AdminHash())
+	}
+	db.Close()
+	if h := openTest(t, dir, seedBase()).AdminHash(); h != hashB {
+		t.Fatalf("after reopen: %q", h)
+	}
+}
+
+func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t, t.TempDir(), seedBase())
+	if err := db.SetupAdmin(ctx, hashA); err != nil {
+		t.Fatal(err)
+	}
+	// A crafted backup with someone else's password in it.
+	evil := withSQL(t, backupBytes(t, db), `INSERT INTO admin VALUES (1, '`+hashB+`', 0)`)
+	if err := db.Restore(ctx, bytes.NewReader(evil)); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	db.db.QueryRow(`SELECT password_hash FROM admin`).Scan(&stored)
+	if db.AdminHash() != hashA || stored != hashA {
+		t.Fatalf("password taken from the upload: cache %q, file %q", db.AdminHash(), stored)
+	}
+}

@@ -46,8 +46,12 @@ type Server struct {
 	auth    *auth.Authenticator
 	version string
 	log     *slog.Logger
-	tmpl    *template.Template
-	mux     *http.ServeMux
+	// pwSource names where the admin password is set outside the app, or
+	// returns "" when it's kept in the database (set up and changed in
+	// the browser). nil means outside the app.
+	pwSource func() string
+	tmpl     *template.Template
+	mux      *http.ServeMux
 }
 
 // New wires routes and parses the embedded templates. db holds the
@@ -71,12 +75,14 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	s.mux.HandleFunc("POST /api/auth/setup", s.handleSetup)
 
 	protected := func(h http.HandlerFunc) http.Handler { return authn.Require(h) }
 	s.mux.Handle("GET /api/layout", protected(s.handleGetLayout))
 	s.mux.Handle("PUT /api/layout", protected(s.handlePutLayout))
 	s.mux.Handle("POST /api/icons", protected(s.handleUploadIcon))
 	s.mux.Handle("PUT /api/settings", protected(s.handlePutSettings))
+	s.mux.Handle("PUT /api/auth/password", protected(s.handleChangePassword))
 	s.mux.Handle("GET /api/backup", protected(s.handleBackup))
 	s.mux.Handle("POST /api/restore", protected(s.handleRestore))
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
@@ -108,6 +114,10 @@ type pageData struct {
 	ConfigPath     string
 	SignedIn       bool
 	AuthConfigured bool
+	SetupRequired  bool
+	// PasswordSource names where the password is set when it can't be
+	// changed in the Admin panel; "" when it can.
+	PasswordSource string
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +129,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		ConfigPath:     s.cfg.Path(),
 		SignedIn:       s.auth.Authenticated(r),
 		AuthConfigured: s.auth.Configured(),
+		SetupRequired:  s.setupRequired(),
+		PasswordSource: s.passwordSource(),
 	}); err != nil {
 		s.log.Error("render index", "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -443,8 +455,9 @@ func (s *Server) cleanupIcons() {
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]bool{
-		"configured": s.auth.Configured(),
-		"signed_in":  s.auth.Authenticated(r),
+		"configured":     s.auth.Configured(),
+		"signed_in":      s.auth.Authenticated(r),
+		"setup_required": s.setupRequired(),
 	})
 }
 
@@ -468,6 +481,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		auth.SetCookie(w, r, token, expires)
 		s.log.Info("admin signed in", "client", auth.ClientKey(r))
 		writeJSON(w, http.StatusOK, map[string]bool{"signed_in": true})
+	case errors.Is(err, auth.ErrNotConfigured) && s.setupRequired():
+		writeError(w, http.StatusConflict, "No admin password has been created yet. Reload the page to create one.")
 	case errors.Is(err, auth.ErrNotConfigured):
 		writeError(w, http.StatusServiceUnavailable, notConfiguredMsg)
 	case errors.As(err, &tooMany):

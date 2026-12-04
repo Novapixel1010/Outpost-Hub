@@ -23,8 +23,9 @@ services:
       #           uncomment the `networks` sections below.
       # This overrides caddy_admin_url in config.toml.
       OUTPOST_CADDY_API: ${OUTPOST_CADDY_API:-http://host.docker.internal:2019}
-      # Password for Edit mode and the Admin panel. Put the hash in
-      # docker/.env in single quotes (bcrypt hashes contain "$"):
+      # Optional. By default you create the admin password in the browser
+      # on first start. To set it here instead, put a hash in docker/.env
+      # in single quotes (bcrypt hashes contain "$"):
       #   OUTPOST_ADMIN_PASSWORD_HASH='$2a$10$...'
       # Make one with: docker run --rm -i outpost-hub hash-password
       OUTPOST_ADMIN_PASSWORD_HASH: ${OUTPOST_ADMIN_PASSWORD_HASH:-}

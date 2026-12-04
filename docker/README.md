@@ -31,9 +31,20 @@ docker build -f docker/Dockerfile --build-arg VERSION=v0.1.0 -t outpost-hub .
 
 ## Setting the admin password
 
-Editing is locked until an admin password is set:
+After `docker compose -f docker/compose.yaml up -d`, open the dashboard in a
+browser. You're asked to create the admin password, and you're signed in.
+**Whoever does this first becomes the admin**, so do it before Caddy makes
+the dashboard reachable from the internet. Change it later in **Admin
+panel → General**.
 
-1. Make a hash. Type the password and press Enter:
+The image has no shell, so `docker exec -it outpost-hub sh` doesn't work,
+and you don't need it.
+
+**Setting the password in the compose file instead** (it then can't be
+changed in the browser):
+
+1. Make a hash. This runs Outpost Hub's own command, not a shell; type the
+   password and press Enter:
 
    ```bash
    docker run --rm -i outpost-hub hash-password

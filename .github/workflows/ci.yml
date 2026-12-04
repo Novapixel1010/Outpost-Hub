@@ -45,6 +45,8 @@ jobs:
           # The page renders, so config.toml and dashboard.db were created in the volume.
           curl -fsS http://localhost:8080/ | grep -q '<title>Home Portal</title>'
           docker compose -f docker/compose.yaml logs | grep -q 'created the dashboard database'
+          # No password configured, so the browser is asked to create one.
+          curl -fsS http://localhost:8080/api/auth/status | grep -q '"setup_required": true'
           # Writes and backups are refused without signing in.
           code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' \
             -d '{"title":"x"}' http://localhost:8080/api/settings)
