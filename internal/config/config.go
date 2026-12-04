@@ -26,9 +26,17 @@ type Config struct {
 	Services map[string]Service `toml:"services"`
 	// Auth protects Edit mode and the Admin panel.
 	Auth Auth `toml:"auth,omitempty"`
-	// EnableRive turns on the animated header badge. It's kept in
-	// dashboard.db and set in the Admin panel, not in config.toml.
+	// EnableRive is the global switch for Rive animations (the header
+	// badge and per-card animations). It, BaseTheme and RiveTheme are kept
+	// in dashboard.db and set in the Admin panel's Theme tab, not in
+	// config.toml.
 	EnableRive bool `toml:"-"`
+	// BaseTheme is the CSS-only main theme (see BaseThemes). It never
+	// depends on Rive.
+	BaseTheme string `toml:"-"`
+	// RiveTheme picks the Rive pack for the header badge (see RiveThemes).
+	// It only matters while EnableRive is on.
+	RiveTheme string `toml:"-"`
 }
 
 // Auth holds the admin password. The OUTPOST_ADMIN_PASSWORD_HASH and
@@ -84,6 +92,14 @@ type Service struct {
 	Hidden bool `toml:"hidden,omitempty"`
 	// Order sorts services within a group (lower first, then by name).
 	Order int `toml:"order,omitempty"`
+	// RiveAsset is the card's Rive animation (see CleanRiveAsset): a
+	// built-in file like "movie-watcher.riv", an uploaded one like
+	// "custom:my-character.riv", or "" for none. It's shown only while
+	// Rive animations are enabled.
+	RiveAsset string `toml:"rive_asset,omitempty"`
+	// RiveTrigger is when the card animation plays (see RiveTriggers);
+	// "" means "hover".
+	RiveTrigger string `toml:"rive_trigger,omitempty"`
 }
 
 // Default returns the configuration used when no file exists and as the
@@ -98,8 +114,85 @@ func Default() Config {
 			IconBaseURL:      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg",
 			RefreshSeconds:   30,
 		},
-		Services: map[string]Service{},
+		Services:  map[string]Service{},
+		BaseTheme: DefaultBaseTheme,
+		RiveTheme: DefaultRiveTheme,
 	}
+}
+
+// Main (base) themes: pure CSS, applied as data-base-theme on <html>.
+const DefaultBaseTheme = "classic"
+
+// BaseThemes lists the main themes, in the order the Admin panel shows them.
+var BaseThemes = []string{"classic", "halloween"}
+
+// Rive packs for the header badge. "none" keeps the static logo while
+// card animations still play.
+const DefaultRiveTheme = "default"
+
+// RiveThemes lists the Rive packs.
+var RiveThemes = []string{"none", "default", "halloween"}
+
+// RiveTriggers lists when a card animation plays: while the card is
+// pointed at or focused ("hover"), only while it has keyboard focus
+// ("focus"), or all the time ("always").
+var RiveTriggers = []string{"hover", "focus", "always"}
+
+// DefaultRiveTrigger is used when a card has none.
+const DefaultRiveTrigger = "hover"
+
+// RiveCustomPrefix marks an uploaded card animation, kept in the data
+// folder's rive/ directory, as opposed to a built-in one.
+const RiveCustomPrefix = "custom:"
+
+// MaxRiveNameLen bounds a .riv file name (without ".riv").
+const MaxRiveNameLen = 60
+
+func oneOf(v string, list []string) bool {
+	for _, x := range list {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidBaseTheme, ValidRiveTheme and ValidRiveTrigger check names.
+func ValidBaseTheme(v string) bool   { return oneOf(v, BaseThemes) }
+func ValidRiveTheme(v string) bool   { return oneOf(v, RiveThemes) }
+func ValidRiveTrigger(v string) bool { return oneOf(v, RiveTriggers) }
+
+// ValidRiveFileName reports whether name is a safe .riv file name:
+// lower-case letters, digits, "-" and "_", then ".riv". It can't contain
+// a path.
+func ValidRiveFileName(name string) bool {
+	base, ok := strings.CutSuffix(name, ".riv")
+	if !ok || base == "" || len(base) > MaxRiveNameLen {
+		return false
+	}
+	for i, r := range base {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+		case (r == '-' || r == '_') && i > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// CleanRiveAsset trims a card animation reference and checks its form:
+// "" (none), "<name>.riv" (built in) or "custom:<name>.riv" (uploaded).
+// Whether the file exists is checked where files are known.
+func CleanRiveAsset(ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", nil
+	}
+	if !ValidRiveFileName(strings.TrimPrefix(ref, RiveCustomPrefix)) {
+		return "", fmt.Errorf("%q isn't a Rive animation name like movie-watcher.riv or custom:my-file.riv", ref)
+	}
+	return ref, nil
 }
 
 // Validate checks values that would otherwise fail confusingly at runtime.
@@ -125,6 +218,18 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("services.%q.url %q must be an absolute URL", host, s.URL)
 			}
 		}
+		if _, err := CleanRiveAsset(s.RiveAsset); err != nil {
+			return fmt.Errorf("services.%q.rive_asset: %w", host, err)
+		}
+		if s.RiveTrigger != "" && !ValidRiveTrigger(s.RiveTrigger) {
+			return fmt.Errorf("services.%q.rive_trigger %q must be one of %s", host, s.RiveTrigger, strings.Join(RiveTriggers, ", "))
+		}
+	}
+	if c.BaseTheme != "" && !ValidBaseTheme(c.BaseTheme) {
+		return fmt.Errorf("unknown main theme %q", c.BaseTheme)
+	}
+	if c.RiveTheme != "" && !ValidRiveTheme(c.RiveTheme) {
+		return fmt.Errorf("unknown Rive theme %q", c.RiveTheme)
 	}
 	return nil
 }

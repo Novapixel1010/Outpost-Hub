@@ -63,14 +63,20 @@ type Server struct {
 func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Store, authn *auth.Authenticator, version string, log *slog.Logger) (*Server, error) {
 	s := &Server{dash: dash, db: db, cfg: cfg, icons: iconStore, auth: authn, version: version, log: log, mux: http.NewServeMux()}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
-		"iconURL": s.iconURL,
-		"initial": initial,
-		"slug":    slug,
+		"iconURL":        s.iconURL,
+		"initial":        initial,
+		"slug":           slug,
+		"title":          themeTitle,
+		"riveThemeLabel": riveThemeLabel,
 	}).ParseFS(web.Templates, "*.html")
 	if err != nil {
 		return nil, err
 	}
 	s.tmpl = tmpl
+	// Card animations saved in Edit mode must name an existing .riv file.
+	if agg, ok := dash.(*service.Aggregator); ok && agg.RiveOK == nil {
+		agg.RiveOK = s.riveAssetExists
+	}
 
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /api/services", s.handleAPI)
@@ -89,10 +95,14 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.Handle("POST /api/admin/caddy/test", protected(s.handleCaddyTest))
 	s.mux.Handle("GET /api/backup", protected(s.handleBackup))
 	s.mux.Handle("POST /api/restore", protected(s.handleRestore))
+	s.mux.Handle("GET /api/rive", protected(s.handleListRive))
+	s.mux.Handle("POST /api/rive", protected(s.handleUploadRive))
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET "+riveRuntimePath+"{file}", s.handleRiveRuntime)
 	s.mux.HandleFunc("GET "+riveBadgePath, s.handleRiveBadge)
+	s.mux.HandleFunc("GET "+riveCardsPath+"{name}", s.handleRiveCard)
+	s.mux.HandleFunc("GET "+riveCustomPath+"{name}", s.handleRiveCustom)
 	static := http.StripPrefix("/static/", http.FileServerFS(web.Static))
 	s.mux.Handle("GET /static/", cacheFor(time.Hour, static))
 	return s, nil
@@ -135,13 +145,23 @@ type pageData struct {
 	// PasswordSource names where the password is set when it can't be
 	// changed in the Admin panel; "" when it can.
 	PasswordSource string
-	// Rive is set when animations are enabled.
-	Rive *riveSettings
+	// BaseTheme is the CSS main theme, set on <html>.
+	BaseTheme string
+	// Rive is set when Rive is enabled and something on the page is
+	// animated; RiveCards holds the animated cards by host.
+	Rive      *riveSettings
+	RiveCards map[string]*cardRive
+	// For the Admin panel's Theme tab.
+	EnableRive bool
+	RiveTheme  string
+	BaseThemes []string
+	RiveThemes []string
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	d := s.dash.Dashboard(r.Context())
-	rive := s.riveSettings()
+	cfg := s.db.Get()
+	rive, riveCards := s.pageRive(cfg, d)
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "index.html", pageData{
 		Dashboard:      d,
@@ -151,7 +171,13 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		AuthConfigured: s.auth.Configured(),
 		SetupRequired:  s.setupRequired(),
 		PasswordSource: s.passwordSource(),
+		BaseTheme:      firstNonEmpty(cfg.BaseTheme, config.DefaultBaseTheme),
 		Rive:           rive,
+		RiveCards:      riveCards,
+		EnableRive:     cfg.EnableRive,
+		RiveTheme:      firstNonEmpty(cfg.RiveTheme, config.DefaultRiveTheme),
+		BaseThemes:     config.BaseThemes,
+		RiveThemes:     config.RiveThemes,
 	}); err != nil {
 		s.log.Error("render index", "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -556,6 +582,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		Title         *string `json:"title"`
 		CaddyAdminURL *string `json:"caddy_admin_url"`
 		EnableRive    *bool   `json:"enable_rive"`
+		BaseTheme     *string `json:"base_theme"`
+		RiveTheme     *string `json:"rive_theme"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
@@ -563,8 +591,16 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
-	if body.Title == nil && body.CaddyAdminURL == nil && body.EnableRive == nil {
+	if body.Title == nil && body.CaddyAdminURL == nil && body.EnableRive == nil && body.BaseTheme == nil && body.RiveTheme == nil {
 		writeError(w, http.StatusBadRequest, "Nothing to save.")
+		return
+	}
+	if body.BaseTheme != nil && !config.ValidBaseTheme(*body.BaseTheme) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Unknown main theme %q: choose one of %s.", *body.BaseTheme, strings.Join(config.BaseThemes, ", ")))
+		return
+	}
+	if body.RiveTheme != nil && !config.ValidRiveTheme(*body.RiveTheme) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Unknown Rive theme %q: choose one of %s.", *body.RiveTheme, strings.Join(config.RiveThemes, ", ")))
 		return
 	}
 	var title, caddyAddr string
@@ -604,6 +640,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			if body.EnableRive != nil {
 				c.EnableRive = *body.EnableRive
 			}
+			if body.BaseTheme != nil {
+				c.BaseTheme = *body.BaseTheme
+			}
+			if body.RiveTheme != nil {
+				c.RiveTheme = *body.RiveTheme
+			}
 			return nil
 		})
 		if !errors.Is(err, store.ErrConflict) || attempt == 1 {
@@ -620,6 +662,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		"title":           cfg.Title,
 		"caddy_admin_url": cfg.CaddyAdminURL,
 		"enable_rive":     cfg.EnableRive,
+		"base_theme":      firstNonEmpty(cfg.BaseTheme, config.DefaultBaseTheme),
+		"rive_theme":      firstNonEmpty(cfg.RiveTheme, config.DefaultRiveTheme),
 		// Lets an open Edit session keep saving: only these settings
 		// changed between the two versions.
 		"previous_version": prev,
@@ -628,8 +672,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Title != nil {
 		s.log.Info("title changed", "title", title)
 	}
-	if body.EnableRive != nil {
-		s.log.Info("animations setting changed", "enable_rive", cfg.EnableRive)
+	if body.EnableRive != nil || body.BaseTheme != nil || body.RiveTheme != nil {
+		s.log.Info("theme settings changed", "base_theme", cfg.BaseTheme, "enable_rive", cfg.EnableRive, "rive_theme", cfg.RiveTheme)
 	}
 	if body.CaddyAdminURL != nil {
 		st := s.applyCaddyTarget(r.Context())

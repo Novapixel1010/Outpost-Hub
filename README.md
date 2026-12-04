@@ -16,9 +16,10 @@ and the arrangement is kept in a single SQLite file, `dashboard.db`.
   An invalid edit is logged and the previous config stays in use.
 - Light and dark themes, phone-friendly layout, live search (press `/`).
 - **Edit** mode in the browser, behind an admin password: rename and
-  reorder groups, rename and move cards, change icons, and hide or restore
-  cards. The **Admin panel** changes the dashboard title and downloads or
-  restores backups.
+  reorder groups, rename and move cards, change icons, give cards Rive
+  animations, and hide or restore cards. The **Admin panel** changes the
+  dashboard title, the theme and animations, and downloads or restores
+  backups.
 
 ## Run
 
@@ -61,8 +62,9 @@ over the config file.
 - `GET /api/services`: the same data as JSON
 - `GET /api/layout`, `PUT /api/layout`: used by Edit mode (see below)
 - `POST /api/icons`: icon upload (see below); `GET /icons/<file>` serves icons
-- `PUT /api/settings`: the Admin panel's General tab (title, Caddy admin
-  endpoint, animations)
+- `PUT /api/settings`: the Admin panel's General and Theme tabs (`title`,
+  `caddy_admin_url`, `base_theme`, `enable_rive`, `rive_theme`); unknown
+  theme names get a `400` listing the valid ones
 - `GET /api/admin/caddy/status`: checks the saved Caddy endpoint now;
   `POST /api/admin/caddy/test`: checks an address without saving it
 - `GET /api/backup`, `POST /api/restore`: the Admin panel's Backup & Restore
@@ -70,12 +72,17 @@ over the config file.
 - `POST /api/auth/setup`: creates the admin password on first start
 - `PUT /api/auth/password`: changes it (signed in, needs the current one)
 
-- `GET /rive/badge.riv` and `GET /rive/canvas-lite-<version>/…`: the
-  animated badge and the Rive runtime (see [Animations](#animations))
+- `GET /api/rive`: lists the card animations (built in and uploaded);
+  `POST /api/rive`: uploads one (multipart field `file`, see
+  [Card animations](#card-animations))
+- `GET /rive/badge.riv`, `GET /rive/cards/<file>.riv`,
+  `GET /rive/custom/<file>.riv` and `GET /rive/canvas-lite-<version>/…`:
+  the header badge, built-in and uploaded card animations, and the Rive
+  runtime (see [Animations](#animations))
 - `GET /healthz`: liveness check (`{"status":"ok"}`)
 
 Everything that changes the dashboard, the editor's data (`/api/layout`),
-the Caddy connection endpoints and backups need a signed-in session; without one these return `401`. The
+the Caddy connection endpoints, backups and animation uploads need a signed-in session; without one these return `401`. The
 dashboard, `/api/services` and `/healthz` stay public.
 
 ## Where settings live
@@ -87,9 +94,15 @@ Two files in the same folder (`/data` in Docker):
   name, group, position, icon, description, link and whether it's hidden.
   Edit mode and the Admin panel write here. Tables:
   - `settings`: one row with `title`, `group_order` (a JSON list),
-    `default_group`, `show_unconfigured`, `caddy_admin_url`, `enable_rive`.
+    `default_group`, `show_unconfigured`, `caddy_admin_url`, `enable_rive`,
+    `base_theme` (default `classic`), `rive_theme` (default `default`).
   - `services`: one row per host with `host` (the key), `name`,
-    `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`.
+    `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`,
+    `rive_asset` (default empty), `rive_trigger` (default `hover`).
+
+  Older databases get the new columns, with their defaults, at startup.
+  Restoring a backup made before a setting existed keeps that setting's
+  current value.
 - **`config.toml`** holds how the server runs: `icon_base_url`, `refresh_seconds` and the optional `[auth]` password
   hash. Edits apply live.
 
@@ -198,47 +211,101 @@ How sessions work:
 
 ## Admin panel
 
-The Admin panel has two tabs.
+The Admin panel has three tabs.
 
 **General** sets the dashboard title. Saving updates the header right away.
 Changing the title in the middle of an Edit session doesn't block saving
-that session. It also has the [animations](#animations) switch and the
-Caddy connection, below.
+that session. It also has the Caddy connection, below.
+
+**Theme** keeps the look and the animations apart:
+
+- **Main theme** (marked *No Rive needed*): **Classic** or **Halloween**
+  (pumpkin orange and purple, in light and dark, with a seasonal stripe and
+  a recoloured logo). Plain CSS: picking one previews it at once, **Save
+  theme** makes it everyone's, and it works the same with animations off.
+- **Enable interactive Rive animations**: the global switch for every
+  [animation](#animations), the header badge and card characters.
+- **Rive theme** (marked *Requires Rive*, dimmed and disabled while the
+  switch is off): the animated header badge, **Default** (blue),
+  **Halloween** (pumpkin and purple) or **None** (no header animation; card
+  animations still play).
+
+Saving shows *Saved* or the reason it failed. Turning animations on or off,
+or changing the Rive theme, refreshes the dashboard when you close the
+panel. All three are in `dashboard.db`, and backups include them.
 
 ### Animations
 
-**Enable interactive Rive animations** in the General tab turns the logo
-in the header into a small animated badge, made with
-[Rive](https://rive.app): every few seconds a soft ring pings out from it,
-it lifts when you point at it, and it turns amber while Caddy can't be
-reached. It's **off by default** and saved in `dashboard.db` (backups
-include it).
+Animations are made with [Rive](https://rive.app) and **off by default**.
+With **Enable interactive Rive animations** on (Theme tab):
 
-- **Off:** the page is exactly as before: no animation script, runtime or
-  canvas, and nothing extra is downloaded.
-- **On:** the page also loads a small script, `motion.js`. Once the page has
-  loaded and the browser is idle, it downloads the badge and the Rive
-  runtime (about 0.5 MB of JavaScript and 0.9 MB of WebAssembly, cached by
-  the browser) and draws the badge over the logo. The logo stays
-  underneath at the same size, so nothing on the page moves. If anything
-  fails, the logo just stays.
+- the logo becomes the Rive theme's badge: every few seconds a soft ring
+  pings out from it, it lifts when you point at it, and it turns red or
+  amber while Caddy can't be reached;
+- cards you've given an animation get it (see
+  [Card animations](#card-animations)).
+
+- **Off:** the page is exactly as before: no animation script, runtime,
+  canvas or `.riv` file, and nothing extra is downloaded.
+- **On:** if the page has anything animated, it also loads a small script,
+  `motion.js`. Once the page has loaded and the browser is idle, it
+  downloads the `.riv` files and the Rive runtime (about 0.5 MB of
+  JavaScript and 0.9 MB of WebAssembly, once, cached by the browser) and
+  draws the animations. The logo stays underneath the badge at the same
+  size, so nothing on the page moves. If anything fails, the page just
+  looks as it would without Rive.
 - **Each visitor can opt out:** a footer switch, **Animations: On/Off**,
-  turns them off on that device (remembered in the browser). Devices set
-  to *reduce motion* never load the animation, and the switch says why.
-  Either way the Rive runtime isn't downloaded at all.
+  turns them all off on that device at once (remembered in the browser).
+  Devices set to *reduce motion* never load them, and the switch says why.
+  Either way no Rive runtime or `.riv` file is downloaded.
 
 The runtime is served by Outpost Hub itself (no CDN, works offline); see
 [`web/rive/runtime/README.md`](web/rive/runtime/README.md). While
 animations are on, the page's Content-Security-Policy allows
 `'wasm-unsafe-eval'`, which WebAssembly needs; it doesn't otherwise.
 
-**Your own animation:** put a `.riv` file at `assets/badge.riv` in the data
-folder (`/data/assets/badge.riv` in Docker) and it replaces the built-in
+**Your own header badge:** put a `.riv` file at `assets/badge.riv` in the data
+folder (`/data/assets/badge.riv` in Docker) and it replaces the Rive theme's
 badge; no restart needed. It's drawn in a 48×48 px area centred on the
 32×32 logo. Outpost Hub plays the state machine named `status` (or the
 file's first state machine, or its first animation) and sets its boolean
-inputs `hover` and `warning` if it has them. The built-in badge is made by
-`go run ./tools/rivgen` from code you can read.
+inputs `hover` and `warning` if it has them. The built-in animations are
+made by `go run ./tools/rivgen web/rive` from code you can read.
+
+### Card animations
+
+A card can have its own Rive character, such as the built-in **Movie
+watcher** (a popcorn-eating film fan) on a Movies or Jellyfin card, or the
+**Ghost**. It peeks over the card's top-right edge while you point at the
+card or focus it with the keyboard. Clicking the card opens the service as
+usual: the animation never takes the click.
+
+In [Edit mode](#edit-mode), click a card's **✨** button:
+
+- **Animation:** None, a built-in one, or one you've uploaded.
+- **Upload .riv…:** a `.riv` file exported from Rive (format 7, at most
+  8 MB). It's saved in the data folder's `rive/` folder (`/data/rive` in
+  Docker) under a cleaned-up name (`Movie Watcher (v2).riv` →
+  `movie-watcher-v2.riv`). Wrong type, empty, too big or old-format files
+  are refused with the reason.
+- **Plays:** *On hover or keyboard focus* (the default), *On keyboard focus
+  only*, or *Always*.
+
+Then **Save changes**. Each card stores `rive_asset` (`movie-watcher.riv`
+for a built-in file, `custom:<file>.riv` for an upload) and `rive_trigger`.
+
+**Swapping an animation:** pick another one with ✨, or upload a new
+version **with the same file name**: every card using it switches to it at
+the next page load (its URL carries a new `?v=`, so browsers don't keep the
+old one). You can also copy files into the `rive/` folder yourself.
+
+**Making one:** it's drawn in a 64×64 px area whose bottom edge sits on the
+card's top edge, so a character rising from the bottom pops up over the
+card. Give it a state machine named `card` with a boolean input `active`:
+Outpost Hub sets it to true while the card is hovered or focused and false
+afterwards, then pauses the animation. A file without them still works: its
+first animation shows while the card is active. Cards without an animation
+get no canvas at all.
 
 ### Caddy connection
 
@@ -283,7 +350,8 @@ restoring one switches to it.
   `outpost-hub-backup-2026-12-04-141722.db`. It's made with SQLite's
   `VACUUM INTO` while the server keeps running, so it's always consistent.
   The temporary copy in the data folder is deleted once it's sent. A
-  backup doesn't include uploaded icon images or `config.toml`; to keep
+  backup includes the themes and each card's animation setting, but not
+  uploaded icon images, uploaded `.riv` files or `config.toml`; to keep
   those too, back up the whole data folder.
 - **Restore** uploads a backup (at most 32 MB) and replaces the current
   dashboard with it, after a warning and a confirmation. The file is
@@ -320,13 +388,15 @@ editing, cards don't open their links. In edit mode you can:
   to the name made from the address (`home-assistant.lan` → "Home
   Assistant").
 - **Change a card's icon** by clicking the icon (see below).
+- **Give a card an animation** with its ✨ button (see
+  [Card animations](#card-animations)).
 
 **Save changes** writes everything at once. **Cancel** (or Esc) discards
 your edits.
 
 What a save writes, in one database transaction: the group order and, for
 each card, its group, position (10, 20, 30…), whether it's hidden, and its
-name or icon if you changed them.
+name, icon or animation if you changed them.
 
 What can go wrong:
 
@@ -380,6 +450,6 @@ internal/caddy/    admin API client, cached host discovery
 internal/service/  merges discovered hosts with overrides, groups and sorts
 internal/server/   net/http routes, templates, JSON API, health check
 web/               embedded templates, CSS, JS and icons
-web/rive/          the animated badge (outpost.riv) and the vendored Rive runtime
-tools/rivgen/      generates web/rive/outpost.riv
+web/rive/          header badges (outpost*.riv), card animations (cards/) and the vendored Rive runtime
+tools/rivgen/      generates the built-in .riv files in web/rive
 ```

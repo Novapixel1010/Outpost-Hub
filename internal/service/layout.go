@@ -82,6 +82,16 @@ type Layout struct {
 	// Names sets the display name of the given hosts; "" goes back to the
 	// name made from the hostname.
 	Names map[string]string `json:"names,omitempty"`
+	// Rive sets the Rive animation of the given hosts' cards; an empty
+	// asset removes it.
+	Rive map[string]CardRive `json:"rive,omitempty"`
+}
+
+// CardRive is a card's Rive animation: a .riv reference (see
+// config.CleanRiveAsset) and when it plays (see config.RiveTriggers).
+type CardRive struct {
+	Asset   string `json:"asset"`
+	Trigger string `json:"trigger"`
 }
 
 // Rename is one group rename.
@@ -109,9 +119,9 @@ const OrderStep = 10
 
 // ApplyLayout writes l into cfg. known reports whether a host may be
 // placed: it must be discovered or already have a config entry. iconOK
-// reports whether an icon reference may be stored; "" (no icon) is always
-// allowed.
-func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, iconOK func(ref string) bool) error {
+// reports whether an icon reference may be stored, riveOK whether a card
+// animation may; "" (none) is always allowed.
+func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, iconOK, riveOK func(ref string) bool) error {
 	// Validate everything before changing anything.
 	renames := map[string]string{}
 	for _, r := range l.Renames {
@@ -203,6 +213,35 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		setNames[h] = clean
 	}
 
+	setRive := map[string]CardRive{}
+	for raw, cr := range l.Rive {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if h == "" {
+			return invalid("empty service host")
+		}
+		if !known(h) {
+			return invalid("unknown service %q", h)
+		}
+		asset, err := config.CleanRiveAsset(cr.Asset)
+		if err != nil {
+			return invalid("%v", err)
+		}
+		if asset != "" && (riveOK == nil || !riveOK(asset)) {
+			return invalid("there's no Rive animation %q", asset)
+		}
+		trigger := strings.TrimSpace(cr.Trigger)
+		if trigger == "" {
+			trigger = config.DefaultRiveTrigger
+		}
+		if !config.ValidRiveTrigger(trigger) {
+			return invalid("animation trigger %q for %q must be one of %s", trigger, h, strings.Join(config.RiveTriggers, ", "))
+		}
+		if asset == "" {
+			trigger = ""
+		}
+		setRive[h] = CardRive{Asset: asset, Trigger: trigger}
+	}
+
 	if err := cfg.RenameGroups(renames); err != nil {
 		return invalid("%v", err)
 	}
@@ -232,6 +271,14 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 			continue
 		}
 		s.Name = name
+		cfg.Services[h] = s
+	}
+	for h, cr := range setRive {
+		s, ok := cfg.Services[h]
+		if !ok && cr.Asset == "" {
+			continue // nothing to remove
+		}
+		s.RiveAsset, s.RiveTrigger = cr.Asset, cr.Trigger
 		cfg.Services[h] = s
 	}
 	for h, ref := range setIcons {
@@ -315,7 +362,7 @@ func (a *Aggregator) SaveLayout(ctx context.Context, l Layout) error {
 		return ApplyLayout(cfg, l, func(h string) bool {
 			_, configured := cfg.Services[h]
 			return discovered[h] || configured
-		}, iconOK)
+		}, iconOK, a.RiveOK)
 	})
 }
 

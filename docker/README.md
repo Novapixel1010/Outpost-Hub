@@ -69,6 +69,10 @@ changed in the browser):
 - `dashboard.db`: the dashboard's title, groups and cards (SQLite), created
   on the first start from `config.toml`.
 - `icons/`: icons uploaded in Edit mode.
+- `rive/`: card animations (`.riv`) uploaded in Edit mode (✨). Uploading a
+  file with the same name replaces it on every card using it; you can also
+  copy files in here directly (lower-case letters, digits, `-` and `_`,
+  ending in `.riv`) and pick them in Edit mode.
 - `assets/badge.riv` (optional): your own header animation, used when
   animations are enabled (see *Animations* in the main README). To add one
   from the current folder:
@@ -87,7 +91,9 @@ To keep everything, including icons, copy the whole volume, for example:
 docker run --rm -v docker_outpost-data:/data -v "$PWD":/out alpine tar czf /out/outpost-data.tgz -C /data .
 ```
 
-For just the dashboard, use **Admin panel → Backup & Restore** instead.
+For just the dashboard, use **Admin panel → Backup & Restore** instead
+(it keeps the themes and which animation each card uses, but not the
+uploaded icon and `.riv` files themselves).
 
 Edit `config.toml` in place, for example:
 

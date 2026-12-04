@@ -461,16 +461,31 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 }
 
 // v1 turns a current database file into a schema version 1 one.
-// v2 turns a backup into one from schema version 2 (before enable_rive).
+// v3 turns a backup into one from schema version 3 (before themes and
+// card animations), v2 before enable_rive, v1 before the Caddy address.
+func v3(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`ALTER TABLE settings DROP COLUMN base_theme`,
+		`ALTER TABLE settings DROP COLUMN rive_theme`,
+		`ALTER TABLE services DROP COLUMN rive_asset`,
+		`ALTER TABLE services DROP COLUMN rive_trigger`,
+		`PRAGMA user_version = 3`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 func v2(t *testing.T, data []byte) []byte {
 	t.Helper()
-	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN enable_rive`)
+	data = withSQL(t, v3(t, data), `ALTER TABLE settings DROP COLUMN enable_rive`)
 	return withSQL(t, data, `PRAGMA user_version = 2`)
 }
 
 func v1(t *testing.T, data []byte) []byte {
 	t.Helper()
-	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN enable_rive`)
+	data = v2(t, data)
 	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN caddy_admin_url`)
 	data = withSQL(t, data, `ALTER TABLE settings DROP COLUMN caddy_admin_url_seed`)
 	return withSQL(t, data, `PRAGMA user_version = 1`)
@@ -640,11 +655,107 @@ func TestUpgradeFromSchema2(t *testing.T) {
 	}
 	var ver int
 	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
-	if ver != 3 {
+	if ver != schemaVersion {
 		t.Fatalf("user_version %d", ver)
 	}
 	setRive(t, db, true)
 	if !db.Get().EnableRive {
 		t.Fatal("can't turn animations on after upgrade")
+	}
+}
+
+func TestThemesAndCardAnimations(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if c := db.Get(); c.BaseTheme != "classic" || c.RiveTheme != "default" {
+		t.Fatalf("defaults: %q %q", c.BaseTheme, c.RiveTheme)
+	}
+	set := func(base, pack, movies, trigger string) {
+		t.Helper()
+		err := db.Update(ctx, "", func(c *config.Config) error {
+			c.BaseTheme, c.RiveTheme = base, pack
+			sv := c.Services["plex.home.arpa"]
+			sv.RiveAsset, sv.RiveTrigger = movies, trigger
+			c.Services["plex.home.arpa"] = sv
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("halloween", "halloween", "movie-watcher.riv", "always")
+
+	// Kept across a restart, in the columns the task names.
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	c := db.Get()
+	if c.BaseTheme != "halloween" || c.RiveTheme != "halloween" ||
+		c.Services["plex.home.arpa"].RiveAsset != "movie-watcher.riv" || c.Services["plex.home.arpa"].RiveTrigger != "always" {
+		t.Fatalf("after restart: %+v", c)
+	}
+	var base, pack, asset, trigger string
+	db.db.QueryRow(`SELECT base_theme, rive_theme FROM settings`).Scan(&base, &pack)
+	db.db.QueryRow(`SELECT rive_asset, rive_trigger FROM services WHERE host = 'plex.home.arpa'`).Scan(&asset, &trigger)
+	if base != "halloween" || pack != "halloween" || asset != "movie-watcher.riv" || trigger != "always" {
+		t.Fatalf("columns: %q %q %q %q", base, pack, asset, trigger)
+	}
+	// A card without a trigger is stored as "hover".
+	db.db.QueryRow(`SELECT rive_trigger FROM services WHERE host = 'router'`).Scan(&trigger)
+	if trigger != "hover" {
+		t.Fatalf("default trigger %q", trigger)
+	}
+
+	// Backups carry everything.
+	snap := backupBytes(t, db)
+	set("classic", "none", "", "hover")
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	c = db.Get()
+	if c.BaseTheme != "halloween" || c.RiveTheme != "halloween" || c.Services["plex.home.arpa"].RiveAsset != "movie-watcher.riv" {
+		t.Fatalf("after restore: %q %q %+v", c.BaseTheme, c.RiveTheme, c.Services["plex.home.arpa"])
+	}
+
+	// A backup from before themes keeps the current themes and the current
+	// cards' animations.
+	old := v3(t, snap)
+	set("classic", "none", "custom:mine.riv", "focus")
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	c = db.Get()
+	if c.BaseTheme != "classic" || c.RiveTheme != "none" || c.Services["plex.home.arpa"].RiveAsset != "custom:mine.riv" || c.Services["plex.home.arpa"].RiveTrigger != "focus" {
+		t.Fatalf("after v3 restore: %q %q %+v", c.BaseTheme, c.RiveTheme, c.Services["plex.home.arpa"])
+	}
+
+	// Unknown values are refused, in saves and in backups.
+	if err := db.Update(ctx, "", func(c *config.Config) error { c.BaseTheme = "neon"; return nil }); err == nil {
+		t.Error("unknown theme saved")
+	}
+	bad := withSQL(t, snap, `UPDATE services SET rive_asset = '../../etc/passwd' WHERE host = 'plex.home.arpa'`)
+	if err := db.Restore(ctx, bytes.NewReader(bad)); !errors.Is(err, ErrInvalidBackup) {
+		t.Errorf("backup with a path as rive_asset: %v", err)
+	}
+}
+
+func TestUpgradeFromSchema3(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	setRive(t, db, true)
+	old := v3(t, backupBytes(t, db))
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	c := db.Get()
+	if !c.EnableRive || c.BaseTheme != "classic" || c.RiveTheme != "default" {
+		t.Fatalf("after upgrade: %v %q %q", c.EnableRive, c.BaseTheme, c.RiveTheme)
+	}
+	var trigger string
+	db.db.QueryRow(`SELECT rive_trigger FROM services LIMIT 1`).Scan(&trigger)
+	if trigger != "hover" {
+		t.Fatalf("migrated trigger %q", trigger)
 	}
 }

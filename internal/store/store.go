@@ -39,8 +39,9 @@ const (
 	// restore can tell it apart from any other SQLite file.
 	applicationID = 0x4F485542
 	// schemaVersion is stored in PRAGMA user_version. Version 2 added the
-	// Caddy admin address to settings, version 3 enable_rive.
-	schemaVersion = 3
+	// Caddy admin address to settings, version 3 enable_rive, version 4 the
+	// themes (settings) and per-card Rive animations (services).
+	schemaVersion = 4
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -58,7 +59,9 @@ var schema = []string{
 		revision          INTEGER NOT NULL DEFAULT 0,
 		caddy_admin_url   TEXT    NOT NULL DEFAULT '',
 		caddy_admin_url_seed TEXT NOT NULL DEFAULT '',
-		enable_rive       INTEGER NOT NULL DEFAULT 0
+		enable_rive       INTEGER NOT NULL DEFAULT 0,
+		base_theme        TEXT    NOT NULL DEFAULT 'classic',
+		rive_theme        TEXT    NOT NULL DEFAULT 'default'
 	) STRICT`,
 	`CREATE TABLE IF NOT EXISTS services (
 		host        TEXT    PRIMARY KEY,
@@ -68,7 +71,9 @@ var schema = []string{
 		icon        TEXT    NOT NULL DEFAULT '',
 		description TEXT    NOT NULL DEFAULT '',
 		url         TEXT    NOT NULL DEFAULT '',
-		hidden      INTEGER NOT NULL DEFAULT 0
+		hidden      INTEGER NOT NULL DEFAULT 0,
+		rive_asset  TEXT    NOT NULL DEFAULT '',
+		rive_trigger TEXT   NOT NULL DEFAULT 'hover'
 	) STRICT`,
 	`CREATE INDEX IF NOT EXISTS services_group_order ON services (group_name, sort_order)`,
 	adminSchema,
@@ -84,11 +89,14 @@ type State struct {
 	// CaddyAdminURL is the admin API address set in the Admin panel (or
 	// seeded from the flag, env or config.toml); "" leaves config.toml's.
 	CaddyAdminURL string
-	// EnableRive turns on the animated header badge.
+	// EnableRive is the global switch for Rive animations.
 	EnableRive bool
-	// hasRive is false for state read from a database made before
-	// enable_rive existed (an old backup).
-	hasRive bool
+	// BaseTheme is the CSS main theme, RiveTheme the header badge's pack.
+	BaseTheme string
+	RiveTheme string
+	// hasRive, hasTheme and hasCardRive are false for state read from a
+	// database made before those columns existed (an old backup).
+	hasRive, hasTheme, hasCardRive bool
 }
 
 func stateOf(c config.Config) State {
@@ -101,7 +109,11 @@ func stateOf(c config.Config) State {
 		Services:         c.Services,
 		CaddyAdminURL:    c.CaddyAdminURL,
 		EnableRive:       c.EnableRive,
+		BaseTheme:        c.BaseTheme,
+		RiveTheme:        c.RiveTheme,
 		hasRive:          true,
+		hasTheme:         true,
+		hasCardRive:      true,
 	}
 }
 
@@ -113,6 +125,12 @@ func (st State) apply(c config.Config) config.Config {
 		c.CaddyAdminURL = st.CaddyAdminURL
 	}
 	c.EnableRive = st.EnableRive
+	if st.BaseTheme != "" {
+		c.BaseTheme = st.BaseTheme
+	}
+	if st.RiveTheme != "" {
+		c.RiveTheme = st.RiveTheme
+	}
 	c.Defaults.DefaultGroup = st.DefaultGroup
 	c.Defaults.ShowUnconfigured = st.ShowUnconfigured
 	c.Defaults.GroupOrder = append([]string(nil), st.GroupOrder...)
@@ -253,17 +271,21 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 	}
 	// Older databases lack columns added since. Names and definitions are
 	// constants.
-	for _, col := range []struct{ name, def string }{
-		{"caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},      // version 2
-		{"caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"}, // version 2
-		{"enable_rive", "INTEGER NOT NULL DEFAULT 0"},        // version 3
+	for _, col := range []struct{ table, name, def string }{
+		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},      // version 2
+		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"}, // version 2
+		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},        // version 3
+		{"settings", "base_theme", "TEXT NOT NULL DEFAULT 'classic'"},    // version 4
+		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},    // version 4
+		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},           // version 4
+		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},    // version 4
 	} {
-		has, err := hasColumn(ctx, tx, "settings", col.name)
+		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
 			return err
 		}
 		if !has {
-			if _, err := tx.ExecContext(ctx, "ALTER TABLE settings ADD COLUMN "+col.name+" "+col.def); err != nil {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+col.table+" ADD COLUMN "+col.name+" "+col.def); err != nil {
 				return fmt.Errorf("upgrade schema: %w", err)
 			}
 		}
@@ -306,16 +328,26 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	if st.hasRive, err = hasColumn(ctx, q, "settings", "enable_rive"); err != nil {
 		return State{}, 0, err
 	}
-	caddyCol, riveCol := "''", "0"
+	if st.hasTheme, err = hasColumn(ctx, q, "settings", "base_theme"); err != nil {
+		return State{}, 0, err
+	}
+	if st.hasCardRive, err = hasColumn(ctx, q, "services", "rive_asset"); err != nil {
+		return State{}, 0, err
+	}
+	// Column names are constants.
+	caddyCol, riveCol, themeCols := "''", "0", "'', ''"
 	if hasCaddy {
 		caddyCol = "caddy_admin_url"
 	}
 	if st.hasRive {
 		riveCol = "enable_rive"
 	}
+	if st.hasTheme {
+		themeCols = "base_theme, rive_theme"
+	}
 	err = q.QueryRowContext(ctx,
-		`SELECT title, group_order, default_group, show_unconfigured, revision, `+caddyCol+`, `+riveCol+` FROM settings WHERE id = 1`,
-	).Scan(&st.Title, &order, &st.DefaultGroup, &st.ShowUnconfigured, &rev, &st.CaddyAdminURL, &st.EnableRive)
+		`SELECT title, group_order, default_group, show_unconfigured, revision, `+caddyCol+`, `+riveCol+`, `+themeCols+` FROM settings WHERE id = 1`,
+	).Scan(&st.Title, &order, &st.DefaultGroup, &st.ShowUnconfigured, &rev, &st.CaddyAdminURL, &st.EnableRive, &st.BaseTheme, &st.RiveTheme)
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, 0, errors.New("settings are missing")
 	}
@@ -326,8 +358,12 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 		return State{}, 0, fmt.Errorf("settings.group_order is not a JSON list of names: %w", err)
 	}
 
+	cardRiveCols := "'', ''"
+	if st.hasCardRive {
+		cardRiveCols = "rive_asset, rive_trigger"
+	}
 	rows, err := q.QueryContext(ctx,
-		`SELECT host, name, group_name, sort_order, icon, description, url, hidden FROM services`)
+		`SELECT host, name, group_name, sort_order, icon, description, url, hidden, `+cardRiveCols+` FROM services`)
 	if err != nil {
 		return State{}, 0, fmt.Errorf("read services: %w", err)
 	}
@@ -336,7 +372,7 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	for rows.Next() {
 		var host string
 		var sv config.Service
-		if err := rows.Scan(&host, &sv.Name, &sv.Group, &sv.Order, &sv.Icon, &sv.Description, &sv.URL, &sv.Hidden); err != nil {
+		if err := rows.Scan(&host, &sv.Name, &sv.Group, &sv.Order, &sv.Icon, &sv.Description, &sv.URL, &sv.Hidden, &sv.RiveAsset, &sv.RiveTrigger); err != nil {
 			return State{}, 0, fmt.Errorf("read services: %w", err)
 		}
 		st.Services[host] = sv
@@ -359,14 +395,16 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive, base_theme, rive_theme)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			title = excluded.title, group_order = excluded.group_order,
 			default_group = excluded.default_group,
 			show_unconfigured = excluded.show_unconfigured, revision = excluded.revision,
-			caddy_admin_url = excluded.caddy_admin_url, enable_rive = excluded.enable_rive`,
+			caddy_admin_url = excluded.caddy_admin_url, enable_rive = excluded.enable_rive,
+			base_theme = excluded.base_theme, rive_theme = excluded.rive_theme`,
 		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL, next.EnableRive,
+		orDefault(next.BaseTheme, config.DefaultBaseTheme), orDefault(next.RiveTheme, config.DefaultRiveTheme),
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
 	}
@@ -384,13 +422,15 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO services (host, name, group_name, sort_order, icon, description, url, hidden)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO services (host, name, group_name, sort_order, icon, description, url, hidden, rive_asset, rive_trigger)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (host) DO UPDATE SET
 				name = excluded.name, group_name = excluded.group_name,
 				sort_order = excluded.sort_order, icon = excluded.icon,
-				description = excluded.description, url = excluded.url, hidden = excluded.hidden`,
+				description = excluded.description, url = excluded.url, hidden = excluded.hidden,
+				rive_asset = excluded.rive_asset, rive_trigger = excluded.rive_trigger`,
 			h, sv.Name, sv.Group, sv.Order, sv.Icon, sv.Description, sv.URL, sv.Hidden,
+			sv.RiveAsset, orDefault(sv.RiveTrigger, config.DefaultRiveTrigger),
 		); err != nil {
 			return fmt.Errorf("save service %q: %w", h, err)
 		}
@@ -405,6 +445,13 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		}
 	}
 	return nil
+}
+
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
 }
 
 func newNonce() string {

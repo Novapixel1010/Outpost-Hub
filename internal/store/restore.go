@@ -59,6 +59,19 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 	if !st.hasRive {
 		st.EnableRive, st.hasRive = s.state.EnableRive, true
 	}
+	if !st.hasTheme {
+		st.BaseTheme, st.RiveTheme, st.hasTheme = s.state.BaseTheme, s.state.RiveTheme, true
+	}
+	if !st.hasCardRive {
+		// Cards in both keep their current animation.
+		for h, sv := range st.Services {
+			if cur, ok := s.state.Services[h]; ok {
+				sv.RiveAsset, sv.RiveTrigger = cur.RiveAsset, cur.RiveTrigger
+				st.Services[h] = sv
+			}
+		}
+		st.hasCardRive = true
+	}
 	s.mu.RUnlock()
 
 	// Build the replacement next to the live file, so the swap is a rename.

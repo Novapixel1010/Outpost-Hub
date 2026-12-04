@@ -1,5 +1,6 @@
 <!doctype html>
-<html lang="en">
+{{- /* The main (base) theme is plain CSS (data-base-theme), so it never depends on Rive. */}}
+<html lang="en" data-base-theme="{{.BaseTheme}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,17 +14,17 @@
 <script src="/static/motion.js?v={{.Version}}" defer></script>
 {{- end}}
 </head>
-<body data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}">
+<body{{with .Rive}} data-rive-runtime="{{.Runtime}}" data-rive-wasm="{{.Wasm}}" data-rive-wasm-fallback="{{.WasmFallback}}"{{end}} data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}">
 <header class="top">
   <div class="brand">
-  {{- with .Rive}}
-    {{- /* motion.js may draw the animated badge over the logo; same size either way. */}}
-    <span class="brand-mark" id="brand-mark" data-runtime="{{.Runtime}}" data-wasm="{{.Wasm}}"
-      data-wasm-fallback="{{.WasmFallback}}" data-badge="{{.Badge}}" data-warning="{{if $.Warning}}true{{else}}false{{end}}">
-      <img src="/static/icons/outpost.svg" alt="" width="32" height="32">
+  {{- /* The logo is inline SVG coloured by the main theme's CSS variables. */}}
+  {{- if and .Rive .Rive.Badge}}
+    {{- /* motion.js may draw the Rive theme's animated badge over the logo; same size either way. */}}
+    <span class="brand-mark" id="brand-mark" data-badge="{{.Rive.Badge}}" data-warning="{{if $.Warning}}true{{else}}false{{end}}">
+      <svg class="logo" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect class="logo-tile" width="32" height="32" rx="8"/><path class="logo-house" d="M16 6 6 14v12h7v-7h6v7h7V14z"/></svg>
     </span>
   {{- else}}
-    <img src="/static/icons/outpost.svg" alt="" width="32" height="32">
+    <svg class="logo" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect class="logo-tile" width="32" height="32" rx="8"/><path class="logo-house" d="M16 6 6 14v12h7v-7h6v7h7V14z"/></svg>
   {{- end}}
     <h1 id="site-title">{{.Title}}</h1>
   </div>
@@ -113,6 +114,7 @@
   <h2 id="admin-title">Admin panel</h2>
   <div class="tabs" role="tablist" aria-label="Admin panel sections">
     <button type="button" class="tab" role="tab" id="admin-tab-general" aria-controls="admin-general" aria-selected="true">General</button>
+    <button type="button" class="tab" role="tab" id="admin-tab-theme" aria-controls="admin-theme" aria-selected="false" tabindex="-1">Theme</button>
     <button type="button" class="tab" role="tab" id="admin-tab-backup" aria-controls="admin-backup" aria-selected="false" tabindex="-1">Backup &amp; Restore</button>
   </div>
 
@@ -128,19 +130,6 @@
       <span class="spacer"></span>
       <button type="submit" class="btn btn-primary" data-role="submit">Save title</button>
     </div>
-  </form>
-
-  <form class="admin-section" data-role="motion-form" aria-labelledby="motion-heading" novalidate>
-    <h3 id="motion-heading">Animations</h3>
-    <label class="check">
-      <input type="checkbox" name="enable_rive" {{if .Rive}}checked{{end}} aria-describedby="motion-hint">
-      <span>Enable interactive Rive animations</span>
-    </label>
-    <p id="motion-hint" class="field-hint">Animates the header badge, which also turns amber when Caddy can’t be reached.
-      Visitors can still turn animations off with the switch at the bottom of the page, and they stay off on devices set to
-      reduce motion. While this is off, no animation code is downloaded.</p>
-    <p class="icon-status" data-role="motion-status" role="status"></p>
-    <p class="edit-error" data-role="motion-error" role="alert" hidden></p>
   </form>
 
   <form class="admin-section" data-role="caddy-form" aria-labelledby="caddy-heading" novalidate>
@@ -194,13 +183,59 @@
   </section>
   </div>
 
+  <div id="admin-theme" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-theme" hidden>
+  <form class="admin-section theme-form" data-role="theme-form" novalidate>
+    <fieldset class="theme-group" aria-describedby="base-theme-hint">
+      <legend><h3>Main theme</h3> <span class="tag tag-ok">No Rive needed</span></legend>
+      <p id="base-theme-hint" class="field-hint">Colours and styling for everyone. Plain CSS: works with animations off.</p>
+      <div class="theme-options">
+        {{- range .BaseThemes}}
+        <label class="theme-option">
+          <input type="radio" name="base_theme" value="{{.}}" {{if eq . $.BaseTheme}}checked{{end}}>
+          <span class="theme-swatch" data-base-theme="{{.}}" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span class="theme-name">{{title .}}</span>
+        </label>
+        {{- end}}
+      </div>
+    </fieldset>
+
+    <fieldset class="theme-group" aria-describedby="rive-hint">
+      <legend><h3>Rive animations</h3></legend>
+      <label class="check">
+        <input type="checkbox" name="enable_rive" {{if .EnableRive}}checked{{end}} aria-describedby="rive-hint">
+        <span>Enable interactive Rive animations</span>
+      </label>
+      <p id="rive-hint" class="field-hint">The global switch for every Rive animation: the header badge and card characters.
+        While it’s off, no Rive code or <code>.riv</code> file is downloaded. Visitors can still turn animations off with the
+        switch at the bottom of the page, and they stay off on devices set to reduce motion.</p>
+      <div class="rive-dependent" data-role="rive-dependent">
+        <label class="field">
+          <span>Rive theme <span class="tag tag-rive" title="Only shows while Rive animations are enabled">Requires Rive</span></span>
+          <select name="rive_theme" aria-describedby="rive-theme-hint">
+            {{- range .RiveThemes}}
+            <option value="{{.}}" {{if eq . $.RiveTheme}}selected{{end}}>{{riveThemeLabel .}}</option>
+            {{- end}}
+          </select>
+        </label>
+        <p id="rive-theme-hint" class="field-hint">The animated header badge. Card characters are chosen per card in Edit mode (✨).</p>
+      </div>
+    </fieldset>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save theme</button>
+    </div>
+  </form>
+  </div>
+
   <div id="admin-backup" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-backup" hidden>
     <section class="admin-section" aria-labelledby="backup-heading">
       <h3 id="backup-heading">Back up</h3>
-      <p class="modal-text">Download a copy of the dashboard: its title, groups, and every card’s name,
-        position, icon and visibility. Take one before big changes.</p>
-      <p class="modal-text">Uploaded icon images and <code>config.toml</code> aren’t included; back up the
-        data folder to keep those too.</p>
+      <p class="modal-text">Download a copy of the dashboard: its title, themes and animation settings, groups,
+        and every card’s name, position, icon, animation and visibility. Take one before big changes.</p>
+      <p class="modal-text">Uploaded icon images, uploaded <code>.riv</code> animations and <code>config.toml</code>
+        aren’t included; back up the data folder to keep those too.</p>
       <button type="button" class="btn" data-role="backup">
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
         Download backup
@@ -213,7 +248,7 @@
       <h3 id="restore-heading">Restore</h3>
       <div class="callout-danger" id="restore-warning">
         <strong>Restoring replaces the current dashboard.</strong>
-        The title, groups, card names, order, icons and hidden cards all become what they were in the backup.
+        The title, themes, groups, card names, order, icons, animations and hidden cards all become what they were in the backup.
         Anything changed since that backup is lost, and unsaved edits are discarded.
       </div>
       <div class="restore-pick">
@@ -266,6 +301,38 @@
   </form>
 </dialog>
 
+<dialog id="rive-dialog" class="icon-dialog rive-dialog" aria-labelledby="rive-dialog-title">
+  <form method="dialog">
+    <h2 id="rive-dialog-title">Animation for <span data-role="name"></span></h2>
+    <p class="callout-warn" data-role="off-note" hidden>Rive animations are off (Admin panel → Theme), so this
+      animation is saved but won’t play until they’re turned on.</p>
+    <label class="field">
+      <span>Animation <span class="tag tag-rive">Requires Rive</span></span>
+      <select data-role="asset"></select>
+    </label>
+    <label class="btn file-pick">
+      Upload .riv…
+      <input type="file" data-role="file" accept=".riv" aria-describedby="rive-hint">
+    </label>
+    <p id="rive-hint" class="icon-hint">A <code>.riv</code> file exported from Rive (format 7, up to 8 MB). It’s drawn 64×64 px,
+      peeking over the card’s top edge. Give it a state machine named <code>card</code> with a boolean input
+      <code>active</code> to show and hide it; otherwise its first animation plays while active.
+      Uploading a file with the same name swaps it on every card using it. Files are kept in
+      <code data-role="folder">the data folder’s rive/ folder</code>.</p>
+    <label class="field">
+      <span>Plays</span>
+      <select data-role="trigger"></select>
+    </label>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" value="cancel" class="btn">Cancel</button>
+      <button type="button" class="btn btn-primary" data-role="apply">Use this animation</button>
+    </div>
+  </form>
+</dialog>
+
 <main id="dashboard">
 {{if .Warning}}
   <div class="notice" role="status">
@@ -279,7 +346,11 @@
     <h2 id="g-{{.Name | slug}}">{{.Name}}</h2>
     <ul class="grid">
     {{range .Services}}
-      <li class="card" data-search="{{.Name}} {{.Description}} {{.Host}} {{.Group}}">
+      {{- /* RIVE CARD ANIMATION SLOT: a card with a .riv animation (set in Edit mode, ✨) gets
+           data-rive / data-rive-trigger; motion.js adds the canvas. Cards without one get nothing. */}}
+      <li class="card" data-search="{{.Name}} {{.Description}} {{.Host}} {{.Group}}"
+        {{- with index $.RiveCards .Host}} data-rive="{{.URL}}" data-rive-trigger="{{.Trigger}}"{{end}}>
+        <!-- RIVE CARD ANIMATION SLOT -->
         <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">
           <span class="icon" data-letter="{{initial .Name}}">
             {{with iconURL .Icon}}<img src="{{.}}" alt="" loading="lazy" width="40" height="40">{{end}}

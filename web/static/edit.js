@@ -43,6 +43,7 @@
       if (state && dirty && !saving) { e.preventDefault(); e.returnValue = ""; }
     });
     setupIconDialog();
+    setupRiveDialog();
     // A fresh install: ask for the admin password straight away.
     if (setupRequired()) openSetup(null);
     document.addEventListener("keydown", function (e) {
@@ -134,6 +135,7 @@
   function item(s) {
     return {
       host: s.host, name: s.name, origName: s.name, icon: s.icon || "", iconRef: s.icon_ref || "", iconChanged: false,
+      riveAsset: s.rive_asset || "", riveTrigger: s.rive_trigger || "hover", riveChanged: false,
       description: s.description || "", group: s.group
     };
   }
@@ -273,7 +275,8 @@
       }),
       hidden: state.hidden.map(function (it) { return it.host; }),
       icons: changedIcons(),
-      names: changedNames()
+      names: changedNames(),
+      rive: changedRive()
     };
 
     saving = true;
@@ -417,6 +420,7 @@
       el("div", { class: "card-controls" }, [
         iconButton("↑", "Move “" + it.name + "” up", "up:" + it.host, i === 0, function () { shift(it.host, -1); }),
         iconButton("↓", "Move “" + it.name + "” down", "down:" + it.host, i === g.items.length - 1, function () { shift(it.host, 1); }),
+        riveButton(it),
         select,
         hide
       ])
@@ -671,8 +675,8 @@
   // ---- Caddy connection (Admin panel, General) ----
 
   var caddy = null; // { saved, edited, seq, check } once set up
-  // A General-tab change the dashboard behind the panel doesn't show yet
-  // (a new Caddy endpoint, animations on or off): reload when it closes.
+  // A change the dashboard behind the panel doesn't show yet (a new Caddy
+  // endpoint, Rive animations on or off): reload when it closes.
   var reloadOnClose = false;
 
   function setupCaddy() {
@@ -776,49 +780,96 @@
     });
   }
 
-  // ---- animations (Admin panel, General) ----
+  // ---- Theme tab (Admin panel) ----
+  //
+  // The main theme is plain CSS (data-base-theme on <html>), previewed as
+  // soon as it's picked and never dependent on Rive. Rive animations have
+  // their own global switch; the Rive theme only matters while it's on.
 
-  function setupMotion() {
-    var form = dialogPart(adminDlg, "motion-form");
+  var riveEnabled = false; // the saved global Rive switch
+
+  function setupTheme() {
+    var form = dialogPart(adminDlg, "theme-form");
     if (!form) return;
+    var radios = Array.prototype.slice.call(form.querySelectorAll('input[name="base_theme"]'));
     var box = form.elements.enable_rive;
-    var saved = box.checked;
-    var seq = 0;
-    form.addEventListener("submit", function (e) { e.preventDefault(); });
-    box.addEventListener("change", function () {
-      var want = box.checked, my = ++seq;
-      showBox("motion-error", "");
-      setText("motion-status", "Saving…");
+    var select = form.elements.rive_theme;
+    var dependent = dialogPart(adminDlg, "rive-dependent");
+    var submit = form.querySelector('[data-role="submit"]');
+    var status = form.querySelector('[data-role="status"]');
+    var error = form.querySelector('[data-role="error"]');
+    var root = document.documentElement;
+    var saved = { base: current(), rive: box.checked, pack: select.value };
+    riveEnabled = saved.rive;
+
+    function current() {
+      var r = radios.filter(function (x) { return x.checked; })[0];
+      return r ? r.value : root.dataset.baseTheme || "classic";
+    }
+    function say(msg) { status.textContent = msg; }
+    function fail(msg) { error.textContent = msg; error.hidden = !msg; }
+    // The Rive theme only applies while Rive is on: dim and disable it.
+    function syncRive() {
+      dependent.classList.toggle("is-off", !box.checked);
+      select.disabled = !box.checked;
+    }
+    function reset() {
+      radios.forEach(function (r) { r.checked = r.value === saved.base; });
+      box.checked = saved.rive;
+      select.value = saved.pack;
+      root.dataset.baseTheme = saved.base;
+      syncRive();
+    }
+
+    radios.forEach(function (r) {
+      r.addEventListener("change", function () {
+        root.dataset.baseTheme = current(); // live preview; Cancel/close without saving reverts it
+        say(current() !== saved.base ? "Previewing. Save to keep it." : "");
+        fail("");
+      });
+    });
+    box.addEventListener("change", function () { syncRive(); say(""); fail(""); });
+    select.addEventListener("change", function () { say(""); fail(""); });
+    syncRive();
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var body = { base_theme: current(), enable_rive: box.checked };
+      if (box.checked) body.rive_theme = select.value;
+      submit.disabled = true;
+      fail("");
+      say("Saving…");
       fetch("/api/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ enable_rive: want })
+        body: JSON.stringify(body)
       })
         .then(function (r) {
-          if (r.status === 401) { box.checked = saved; setText("motion-status", ""); reauth(); return; }
+          if (r.status === 401) { say(""); reauth(); return; }
           return r.json().catch(function () { return {}; }).then(function (d) {
             if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
-            if (my !== seq) return;
-            saved = !!d.enable_rive;
-            box.checked = saved;
-            reloadOnClose = true;
+            var riveChanged = !!d.enable_rive !== saved.rive || (d.enable_rive && d.rive_theme !== saved.pack);
+            saved = { base: d.base_theme, rive: !!d.enable_rive, pack: d.rive_theme };
+            riveEnabled = saved.rive;
+            reset();
+            if (riveChanged) reloadOnClose = true;
             if (state && state.version === d.previous_version) state.version = d.version;
-            setText("motion-status", (saved ? "Animations are on." : "Animations are off.") +
-              (state ? " Visitors see the change when they reload." : " The dashboard updates when you close this panel."));
+            say("Saved. " + (riveChanged
+              ? (state ? "Animations change when the page reloads." : "Animations update when you close this panel.")
+              : "The theme is live for everyone."));
           });
         })
         .catch(function (err) {
-          if (my !== seq) return;
-          box.checked = saved;
-          setText("motion-status", "");
-          showBox("motion-error", err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
-        });
+          say("");
+          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
     });
+
     adminDlg.addEventListener("close", function () {
-      seq++;
-      box.checked = saved;
-      setText("motion-status", "");
-      showBox("motion-error", "");
+      reset(); // drop an unsaved preview
+      say("");
+      fail("");
     });
   }
 
@@ -873,7 +924,7 @@
     setupBackup();
     setupPasswordChange();
     setupCaddy();
-    setupMotion();
+    setupTheme();
     adminDlg.addEventListener("close", function () {
       // Show the change, unless an edit session is open.
       if (reloadOnClose && !state) window.location.reload();
@@ -1112,6 +1163,177 @@
         setSignedIn(false);
         startBtn.focus();
       });
+  }
+
+  // ---- card animations (Rive), chosen per card in Edit mode ----
+  //
+  // HOW TO SWAP A CARD ANIMATION: open Edit mode, click ✨ on the card and
+  // pick another animation, or upload a .riv. Uploading a file with the
+  // same name as an existing one replaces it on every card that uses it.
+  // Uploads are kept in <data dir>/rive. Saved per card as rive_asset
+  // ("movie-watcher.riv" built in, "custom:<file>.riv" uploaded) and
+  // rive_trigger (hover, focus or always).
+
+  var riveDlg = null, riveItem = null, riveSeq = 0, riveList = null;
+  var TRIGGERS = { hover: "On hover or keyboard focus", focus: "On keyboard focus only", always: "Always" };
+
+  function riveButton(it) {
+    var label = "Animation for “" + it.name + "”" + (it.riveAsset ? ": " + riveLabel(it.riveAsset) : "");
+    var b = iconButton("✨", label, "rive:" + it.host, false, function () { openRiveDialog(it); });
+    b.classList.add("rive-btn");
+    if (it.riveAsset) b.classList.add("is-set");
+    return b;
+  }
+
+  function riveLabel(ref) {
+    var name = ref.replace(/^custom:/, "").replace(/\.riv$/, "").replace(/[-_]+/g, " ");
+    return name.charAt(0).toUpperCase() + name.slice(1) + (ref.indexOf("custom:") === 0 ? " (uploaded)" : "");
+  }
+
+  function changedRive() {
+    var out = {};
+    state.groups.concat([{ items: state.hidden }]).forEach(function (g) {
+      g.items.forEach(function (it) {
+        if (it.riveChanged) out[it.host] = { asset: it.riveAsset, trigger: it.riveAsset ? it.riveTrigger : "" };
+      });
+    });
+    return out;
+  }
+
+  function rpart(role) { return riveDlg.querySelector('[data-role="' + role + '"]'); }
+
+  function riveError(msg) {
+    var box = rpart("error");
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+
+  function setupRiveDialog() {
+    riveDlg = document.getElementById("rive-dialog");
+    if (!riveDlg) return;
+    var trig = rpart("trigger");
+    Object.keys(TRIGGERS).forEach(function (k) { trig.appendChild(el("option", { value: k }, TRIGGERS[k])); });
+    rpart("asset").addEventListener("change", function () {
+      trig.disabled = !rpart("asset").value;
+      riveError("");
+    });
+    rpart("file").addEventListener("change", function () {
+      var f = rpart("file").files[0];
+      if (f) uploadRive(f);
+    });
+    rpart("apply").addEventListener("click", function () {
+      if (!riveItem) return;
+      var asset = rpart("asset").value;
+      var trigger = asset ? trig.value : "hover";
+      if (asset !== riveItem.riveAsset || (asset && trigger !== riveItem.riveTrigger)) {
+        riveItem.riveAsset = asset;
+        riveItem.riveTrigger = trigger;
+        riveItem.riveChanged = true;
+        riveDlg.close("apply");
+      } else {
+        riveDlg.close("");
+      }
+    });
+    riveDlg.addEventListener("close", function () {
+      var host = riveItem && riveItem.host;
+      riveSeq++; // ignore uploads and lists that arrive after closing
+      riveItem = null;
+      if (riveDlg.returnValue === "apply") changed("rive:" + host);
+      else if (host) {
+        var b = editor.querySelector('[data-focus="rive:' + host + '"]');
+        if (b) b.focus();
+      }
+    });
+  }
+
+  function openRiveDialog(it) {
+    if (!riveDlg || typeof riveDlg.showModal !== "function") return;
+    riveItem = it;
+    riveDlg.returnValue = "";
+    rpart("name").textContent = it.name;
+    rpart("file").value = "";
+    rpart("status").textContent = "";
+    rpart("off-note").hidden = riveEnabled;
+    riveError("");
+    rpart("trigger").value = it.riveTrigger || "hover";
+    rpart("trigger").disabled = !it.riveAsset;
+    fillRiveOptions(it.riveAsset);
+    riveDlg.showModal();
+    loadRiveList(it.riveAsset);
+  }
+
+  // fillRiveOptions lists None, the built-in animations and the uploaded
+  // ones, selecting ref. A saved reference that's missing stays listed.
+  function fillRiveOptions(ref) {
+    var sel = rpart("asset");
+    sel.textContent = "";
+    sel.appendChild(el("option", { value: "" }, "None"));
+    var assets = (riveList && riveList.assets) || [];
+    var groups = [["Built in", assets.filter(function (a) { return !a.custom; })],
+      ["Uploaded", assets.filter(function (a) { return a.custom; })]];
+    var found = !ref;
+    groups.forEach(function (g) {
+      if (!g[1].length) return;
+      var og = el("optgroup", { label: g[0] });
+      g[1].forEach(function (a) {
+        og.appendChild(el("option", { value: a.asset }, riveLabel(a.asset).replace(" (uploaded)", "") +
+          (a.custom ? " · " + kb(a.bytes) : "")));
+        if (a.asset === ref) found = true;
+      });
+      sel.appendChild(og);
+    });
+    if (!found) sel.appendChild(el("option", { value: ref }, riveLabel(ref) + " (missing)"));
+    sel.value = ref || "";
+  }
+
+  function loadRiveList(select) {
+    var my = ++riveSeq;
+    return fetch("/api/rive", { headers: { Accept: "application/json" }, cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 401) { riveDlg.close(); setSignedIn(false); showError("Your session ended. Sign in again, then click Save changes."); openSignIn(null); return null; }
+        if (!r.ok) throw new Error("Couldn’t list the animations (" + r.status + ").");
+        return r.json();
+      })
+      .then(function (d) {
+        if (!d || my !== riveSeq) return;
+        riveList = d;
+        fillRiveOptions(select);
+        rpart("trigger").disabled = !rpart("asset").value;
+        rpart("folder").textContent = d.folder;
+      })
+      .catch(function (err) { if (my === riveSeq) riveError(err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message); });
+  }
+
+  function uploadRive(file) {
+    riveError("");
+    var max = (riveList && riveList.max_size) || 8 << 20;
+    if (!/\.riv$/i.test(file.name)) { riveError("Choose a .riv file (exported from Rive)."); return; }
+    if (!file.size) { riveError("That file is empty."); return; }
+    if (file.size > max) { riveError("That file is " + kb(file.size) + ". Animations can be at most " + kb(max) + "."); return; }
+    var my = ++riveSeq;
+    var fd = new FormData();
+    fd.append("file", file);
+    rpart("status").textContent = "Uploading…";
+    fetch("/api/rive", { method: "POST", body: fd, headers: { Accept: "application/json" } })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (my !== riveSeq) return;
+          if (r.status === 401) throw new Error("Your session ended. Close this, sign in again and retry.");
+          if (!r.ok) throw new Error(d.error || "Upload failed (" + r.status + ").");
+          var a = d.asset;
+          return loadRiveList(a.asset).then(function () {
+            rpart("trigger").disabled = false;
+            rpart("status").textContent = (d.replaced ? "Replaced " : "Uploaded ") + a.name + " · " + kb(a.bytes) +
+              (d.replaced ? ". Every card using it gets the new version." : ". Click Use this animation, then Save changes.");
+          });
+        });
+      })
+      .catch(function (err) {
+        if (my !== riveSeq) return;
+        rpart("status").textContent = "";
+        riveError(err instanceof TypeError ? "Couldn’t reach Outpost Hub. Check the connection and try again." : err.message);
+      })
+      .then(function () { rpart("file").value = ""; });
   }
 
   function changedIcons() {

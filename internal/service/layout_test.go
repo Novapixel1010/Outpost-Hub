@@ -70,7 +70,7 @@ func TestApplyLayout(t *testing.T) {
 		},
 		Hidden: []string{"plex.lan"},
 	}
-	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil); err != nil {
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := cfg.Services
@@ -113,7 +113,7 @@ func TestApplyLayoutDropsEmptiedGroups(t *testing.T) {
 		{Name: "Media", Services: []string{"plex.lan", "jelly.lan", "ha.lan"}},
 		{Name: "Home"},
 	}}
-	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil); err != nil {
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Home still holds the hidden secret.lan, so it stays listed.
@@ -121,7 +121,7 @@ func TestApplyLayoutDropsEmptiedGroups(t *testing.T) {
 		t.Errorf("group_order %v", cfg.Defaults.GroupOrder)
 	}
 	cfg.Services["secret.lan"] = config.Service{Group: "Media", Hidden: true}
-	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil); err != nil {
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"Media", "Spare"}; !reflect.DeepEqual(cfg.Defaults.GroupOrder, want) {
@@ -142,7 +142,7 @@ func TestApplyLayoutRejects(t *testing.T) {
 	for name, l := range cases {
 		cfg := layoutCfg()
 		before := cfg.Clone()
-		err := ApplyLayout(&cfg, l, knownIn(&cfg), nil)
+		err := ApplyLayout(&cfg, l, knownIn(&cfg), nil, nil)
 		if !errors.Is(err, ErrInvalidLayout) {
 			t.Errorf("%s: want ErrInvalidLayout, got %v", name, err)
 		}
@@ -155,7 +155,7 @@ func TestApplyLayoutRejects(t *testing.T) {
 func TestApplyLayoutHideUnconfiguredWhenNotShown(t *testing.T) {
 	cfg := layoutCfg()
 	cfg.Defaults.ShowUnconfigured = false
-	if err := ApplyLayout(&cfg, Layout{Hidden: []string{"new.lan"}}, knownIn(&cfg), nil); err != nil {
+	if err := ApplyLayout(&cfg, Layout{Hidden: []string{"new.lan"}}, knownIn(&cfg), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cfg.Services["new.lan"]; ok {
@@ -172,7 +172,7 @@ func TestApplyLayoutIcons(t *testing.T) {
 		"jelly.lan": "", // remove
 		"new.lan":   "", // no entry: nothing to remove, no entry created
 	}}
-	if err := ApplyLayout(&cfg, l, knownIn(&cfg), ok); err != nil {
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), ok, nil); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Services["plex.lan"].Icon != "/icons/plex-0123456789ab.png" || cfg.Services["plex.lan"].Name != "Plex" {
@@ -193,7 +193,7 @@ func TestApplyLayoutIcons(t *testing.T) {
 	} {
 		cfg := layoutCfg()
 		before := cfg.Clone()
-		if err := ApplyLayout(&cfg, Layout{Icons: icons}, knownIn(&cfg), ok); !errors.Is(err, ErrInvalidLayout) {
+		if err := ApplyLayout(&cfg, Layout{Icons: icons}, knownIn(&cfg), ok, nil); !errors.Is(err, ErrInvalidLayout) {
 			t.Errorf("%s: got %v", name, err)
 		}
 		if !reflect.DeepEqual(cfg, before) {
@@ -202,7 +202,7 @@ func TestApplyLayoutIcons(t *testing.T) {
 	}
 	// Without an icon store, only removing is allowed.
 	cfg = layoutCfg()
-	if err := ApplyLayout(&cfg, Layout{Icons: map[string]string{"plex.lan": "/icons/plex-0123456789ab.png"}}, knownIn(&cfg), nil); err == nil {
+	if err := ApplyLayout(&cfg, Layout{Icons: map[string]string{"plex.lan": "/icons/plex-0123456789ab.png"}}, knownIn(&cfg), nil, nil); err == nil {
 		t.Error("expected rejection without icon store")
 	}
 }
@@ -214,7 +214,7 @@ func TestApplyLayoutNames(t *testing.T) {
 		"jelly.lan": "", // back to the hostname
 		"new.lan":   "Brand New",
 	}}
-	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil); err != nil {
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Services["plex.lan"].Name != "Plex Media" || cfg.Services["plex.lan"].Group != "Media" {
@@ -240,11 +240,73 @@ func TestApplyLayoutNames(t *testing.T) {
 	} {
 		cfg := layoutCfg()
 		before := cfg.Clone()
-		if err := ApplyLayout(&cfg, Layout{Names: names}, knownIn(&cfg), nil); !errors.Is(err, ErrInvalidLayout) {
+		if err := ApplyLayout(&cfg, Layout{Names: names}, knownIn(&cfg), nil, nil); !errors.Is(err, ErrInvalidLayout) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if !reflect.DeepEqual(cfg, before) {
 			t.Errorf("%s: config changed", name)
+		}
+	}
+}
+
+func TestApplyLayoutCardAnimations(t *testing.T) {
+	cfg := layoutCfg()
+	exists := func(ref string) bool { return ref == "movie-watcher.riv" || ref == "custom:mine.riv" }
+	l := Layout{Rive: map[string]CardRive{
+		"jelly.lan": {Asset: "movie-watcher.riv"}, // trigger defaults to hover
+		"ha.lan":    {Asset: " custom:mine.riv ", Trigger: "always"},
+		"new.lan":   {Asset: ""}, // removing from a card without one adds nothing
+	}}
+	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil, exists); err != nil {
+		t.Fatal(err)
+	}
+	if s := cfg.Services["jelly.lan"]; s.RiveAsset != "movie-watcher.riv" || s.RiveTrigger != "hover" {
+		t.Errorf("jelly: %+v", s)
+	}
+	if s := cfg.Services["ha.lan"]; s.RiveAsset != "custom:mine.riv" || s.RiveTrigger != "always" {
+		t.Errorf("ha: %+v", s)
+	}
+	if _, ok := cfg.Services["new.lan"]; ok {
+		t.Error("entry added just to remove an animation")
+	}
+	// The dashboard carries it.
+	d := Build(cfg, layoutHosts, nil)
+	found := false
+	for _, g := range d.Groups {
+		for _, it := range g.Services {
+			if it.Host == "jelly.lan" {
+				found = it.RiveAsset == "movie-watcher.riv" && it.RiveTrigger == "hover"
+			}
+		}
+	}
+	if !found {
+		t.Error("card animation missing from the dashboard")
+	}
+	// Removing clears both fields.
+	if err := ApplyLayout(&cfg, Layout{Rive: map[string]CardRive{"jelly.lan": {}}}, knownIn(&cfg), nil, exists); err != nil {
+		t.Fatal(err)
+	}
+	if s := cfg.Services["jelly.lan"]; s.RiveAsset != "" || s.RiveTrigger != "" {
+		t.Errorf("removed: %+v", s)
+	}
+
+	for name, bad := range map[string]map[string]CardRive{
+		"missing file":  {"jelly.lan": {Asset: "nope.riv"}},
+		"path":          {"jelly.lan": {Asset: "../../etc/passwd"}},
+		"not .riv":      {"jelly.lan": {Asset: "custom:x.png"}},
+		"trigger":       {"jelly.lan": {Asset: "movie-watcher.riv", Trigger: "click"}},
+		"unknown host":  {"ghost.lan": {Asset: "movie-watcher.riv"}},
+		"empty host":    {" ": {Asset: "movie-watcher.riv"}},
+		"no checker ok": nil,
+	} {
+		if bad == nil {
+			if err := ApplyLayout(&cfg, Layout{Rive: map[string]CardRive{"jelly.lan": {Asset: "movie-watcher.riv"}}}, knownIn(&cfg), nil, nil); !errors.Is(err, ErrInvalidLayout) {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if err := ApplyLayout(&cfg, Layout{Rive: bad}, knownIn(&cfg), nil, exists); !errors.Is(err, ErrInvalidLayout) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

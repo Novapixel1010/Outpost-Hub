@@ -31,7 +31,11 @@ type Item struct {
 	Discovered bool `json:"discovered"`
 	// Hidden is set only in the editor view (see BuildEditor).
 	Hidden bool `json:"hidden,omitempty"`
-	order  int
+	// RiveAsset and RiveTrigger are the card's Rive animation, if any
+	// (see config.Service).
+	RiveAsset   string `json:"rive_asset,omitempty"`
+	RiveTrigger string `json:"rive_trigger,omitempty"`
+	order       int
 }
 
 // Group is a titled set of cards.
@@ -101,6 +105,11 @@ func apply(it Item, ov config.Service, defaultGroup string) Item {
 	it.Icon = ov.Icon
 	it.IconRef = ov.Icon
 	it.Description = ov.Description
+	it.RiveAsset = ov.RiveAsset
+	it.RiveTrigger = ""
+	if ov.RiveAsset != "" {
+		it.RiveTrigger = firstNonEmpty(ov.RiveTrigger, config.DefaultRiveTrigger)
+	}
 	it.order = ov.Order
 	if ov.URL != "" {
 		it.URL = ov.URL
@@ -168,6 +177,9 @@ type Aggregator struct {
 	Discoverer Discoverer
 	// Icons validates uploaded icon references; nil disables icon changes.
 	Icons IconChecker
+	// RiveOK reports whether a card animation reference names an existing
+	// .riv file; nil disables card animation changes.
+	RiveOK func(ref string) bool
 }
 
 // Dashboard returns the current dashboard.

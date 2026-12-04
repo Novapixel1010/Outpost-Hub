@@ -13,6 +13,8 @@
   --danger-border: #e08a8a;
   --shadow: 0 1px 2px rgb(20 30 60 / 6%), 0 2px 8px rgb(20 30 60 / 6%);
   --radius: 14px;
+  --logo-tile: #3f6fd8;
+  --logo-house: #ffffff;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -49,6 +51,53 @@
   --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 2px 10px rgb(0 0 0 / 25%);
   color-scheme: dark;
 }
+
+/* ---- Main (base) themes ----
+   Plain CSS, chosen in the Admin panel's Theme tab and set as
+   data-base-theme on <html>. They never depend on Rive. Each theme sets
+   the same tokens for light and dark (data-theme is the visitor's
+   light/dark choice). Classic is the default above. */
+:root[data-base-theme="halloween"] {
+  --bg: #fbf3ea;
+  --surface: #fffaf4;
+  --surface-hover: #fff0e0;
+  --border: #ecd8c2;
+  --text: #2b1a3d;
+  --muted: #6c5877;
+  --accent: #b9530b;
+  --badge-text: #ffffff;
+  --logo-tile: #e8741c;
+  --logo-house: #2b1a3d;
+  --season: linear-gradient(90deg, #e8741c, #8e5bd0);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-base-theme="halloween"]:not([data-theme="light"]) {
+    --bg: #14101b;
+    --surface: #1e1727;
+    --surface-hover: #2a1f36;
+    --border: #3a2c4a;
+    --text: #f2eaf7;
+    --muted: #b4a3c6;
+    --accent: #ff9a3d;
+    --badge-text: #1a1020;
+    --logo-tile: #ff8a2a;
+    --logo-house: #1a1020;
+  }
+}
+:root[data-base-theme="halloween"][data-theme="dark"] {
+  --bg: #14101b;
+  --surface: #1e1727;
+  --surface-hover: #2a1f36;
+  --border: #3a2c4a;
+  --text: #f2eaf7;
+  --muted: #b4a3c6;
+  --accent: #ff9a3d;
+  --badge-text: #1a1020;
+  --logo-tile: #ff8a2a;
+  --logo-house: #1a1020;
+}
+/* A seasonal touch: an orange-to-purple stripe along the top. */
+:root[data-base-theme="halloween"] body { border-top: 4px solid; border-image: var(--season) 1; }
 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -489,13 +538,13 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
    The slot is the logo's size; the canvas overhangs it by 8px on each side
    for the badge's ping ring, without taking any layout space. */
 .brand-mark { position: relative; flex: none; width: 32px; height: 32px; }
-.brand-mark img { display: block; }
+.brand-mark .logo { display: block; }
 .brand-canvas {
   position: absolute; inset: -8px; width: 48px; height: 48px;
   pointer-events: none; opacity: 0; transition: opacity .2s ease;
 }
 .brand-mark.is-live .brand-canvas { opacity: 1; }
-.brand-mark.is-live img { visibility: hidden; }
+.brand-mark.is-live .logo { visibility: hidden; }
 
 /* In the layout from the start, so showing it moves nothing. */
 .motion-control { visibility: hidden; }
@@ -511,3 +560,61 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 
 .check { display: flex; align-items: center; gap: 10px; font-weight: 600; cursor: pointer; }
 .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); flex: none; }
+
+/* The logo: inline SVG coloured by the main theme. */
+.logo { display: block; flex: none; }
+.logo-tile { fill: var(--logo-tile); }
+.logo-house { fill: var(--logo-house); }
+
+/* ---- Card animations (Rive) ----
+   RIVE CARD ANIMATION SLOT: motion.js adds a .card-rive canvas only to
+   cards with data-rive, and only while Rive may run. The character peeks
+   over the card's top-right edge and never takes clicks, so the card's
+   link works as usual. */
+.card[data-rive] { position: relative; }
+.card-rive {
+  position: absolute; right: 18px; bottom: calc(100% - 2px); z-index: 1;
+  width: 64px; height: 64px;
+  pointer-events: none; opacity: 0; transition: opacity .2s ease;
+}
+.card-rive.is-live { opacity: 1; }
+
+/* ---- Admin panel: Theme tab ---- */
+.theme-group { border: 0; margin: 0 0 18px; padding: 0; min-width: 0; }
+.theme-group legend { display: flex; align-items: center; gap: 8px; padding: 0; margin-bottom: 6px; }
+.theme-group legend h3 { margin: 0; }
+.theme-group .field-hint { margin-top: 4px; }
+.theme-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
+.theme-option {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+}
+.theme-option:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.theme-option:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.theme-option input { margin: 0; accent-color: var(--accent); }
+.theme-name { font-weight: 600; }
+.theme-swatch { display: inline-flex; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); flex: none; }
+.theme-swatch span { width: 10px; height: 20px; }
+.theme-swatch[data-base-theme="classic"] span:nth-child(1) { background: #f4f6fa; }
+.theme-swatch[data-base-theme="classic"] span:nth-child(2) { background: #3f6fd8; }
+.theme-swatch[data-base-theme="classic"] span:nth-child(3) { background: #11151d; }
+.theme-swatch[data-base-theme="halloween"] span:nth-child(1) { background: #fbf3ea; }
+.theme-swatch[data-base-theme="halloween"] span:nth-child(2) { background: #e8741c; }
+.theme-swatch[data-base-theme="halloween"] span:nth-child(3) { background: #8e5bd0; }
+.tag {
+  display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: .72rem !important;
+  font-weight: 650; letter-spacing: .02em; vertical-align: middle; white-space: nowrap;
+  border: 1px solid var(--border); color: var(--muted); background: var(--bg);
+}
+.tag-rive { color: var(--accent); border-color: var(--accent); }
+.rive-dependent { margin-top: 14px; transition: opacity .15s ease; }
+.rive-dependent.is-off { opacity: .5; }
+.field select {
+  padding: 9px 10px; font: inherit; color: inherit; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 10px;
+}
+.field select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.rive-dialog .field { margin-bottom: 12px; }
+.rive-dialog .file-pick { margin-bottom: 4px; }
+.rive-btn.is-set { color: var(--accent); border-color: var(--accent); }
+.rive-dialog .callout-warn, .rive-dialog .icon-hint { margin: 0 0 14px; }
