@@ -40,8 +40,10 @@ const (
 	applicationID = 0x4F485542
 	// schemaVersion is stored in PRAGMA user_version. Version 2 added the
 	// Caddy admin address to settings, version 3 enable_rive, version 4 the
-	// themes (settings) and per-card Rive animations (services).
-	schemaVersion = 4
+	// themes (settings) and per-card Rive animations (services), version 5
+	// the theme slug and the snow setting (base_theme, from version 4, is
+	// left unused in upgraded databases).
+	schemaVersion = 5
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -60,8 +62,9 @@ var schema = []string{
 		caddy_admin_url   TEXT    NOT NULL DEFAULT '',
 		caddy_admin_url_seed TEXT NOT NULL DEFAULT '',
 		enable_rive       INTEGER NOT NULL DEFAULT 0,
-		base_theme        TEXT    NOT NULL DEFAULT 'classic',
-		rive_theme        TEXT    NOT NULL DEFAULT 'default'
+		rive_theme        TEXT    NOT NULL DEFAULT 'default',
+		theme             TEXT    NOT NULL DEFAULT 'default',
+		snow_enabled      INTEGER
 	) STRICT`,
 	`CREATE TABLE IF NOT EXISTS services (
 		host        TEXT    PRIMARY KEY,
@@ -91,12 +94,15 @@ type State struct {
 	CaddyAdminURL string
 	// EnableRive is the global switch for Rive animations.
 	EnableRive bool
-	// BaseTheme is the CSS main theme, RiveTheme the header badge's pack.
-	BaseTheme string
+	// Theme is the CSS theme's slug, RiveTheme the header badge's pack.
+	Theme     string
 	RiveTheme string
-	// hasRive, hasTheme and hasCardRive are false for state read from a
-	// database made before those columns existed (an old backup).
-	hasRive, hasTheme, hasCardRive bool
+	// SnowEnabled turns the snow overlay on or off; nil (NULL) follows
+	// the theme's default.
+	SnowEnabled *bool
+	// hasRive, hasTheme, hasCardRive and hasSnow are false for state read
+	// from a database made before those columns existed (an old backup).
+	hasRive, hasTheme, hasCardRive, hasSnow bool
 }
 
 func stateOf(c config.Config) State {
@@ -109,11 +115,13 @@ func stateOf(c config.Config) State {
 		Services:         c.Services,
 		CaddyAdminURL:    c.CaddyAdminURL,
 		EnableRive:       c.EnableRive,
-		BaseTheme:        c.BaseTheme,
+		Theme:            c.Theme,
 		RiveTheme:        c.RiveTheme,
+		SnowEnabled:      c.SnowEnabled,
 		hasRive:          true,
 		hasTheme:         true,
 		hasCardRive:      true,
+		hasSnow:          true,
 	}
 }
 
@@ -125,8 +133,13 @@ func (st State) apply(c config.Config) config.Config {
 		c.CaddyAdminURL = st.CaddyAdminURL
 	}
 	c.EnableRive = st.EnableRive
-	if st.BaseTheme != "" {
-		c.BaseTheme = st.BaseTheme
+	if st.Theme != "" {
+		c.Theme = st.Theme
+	}
+	c.SnowEnabled = nil
+	if st.SnowEnabled != nil {
+		v := *st.SnowEnabled
+		c.SnowEnabled = &v
 	}
 	if st.RiveTheme != "" {
 		c.RiveTheme = st.RiveTheme
@@ -275,8 +288,9 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},      // version 2
 		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"}, // version 2
 		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},        // version 3
-		{"settings", "base_theme", "TEXT NOT NULL DEFAULT 'classic'"},    // version 4
 		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},    // version 4
+		{"settings", "theme", "TEXT NOT NULL DEFAULT 'default'"},         // version 5
+		{"settings", "snow_enabled", "INTEGER"},                          // version 5
 		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},           // version 4
 		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},    // version 4
 	} {
@@ -287,6 +301,19 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		if !has {
 			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+col.table+" ADD COLUMN "+col.name+" "+col.def); err != nil {
 				return fmt.Errorf("upgrade schema: %w", err)
+			}
+			if col.name == "theme" {
+				// Version 4 kept the CSS theme in base_theme, where the
+				// default was called "classic".
+				hasBase, err := hasColumn(ctx, tx, "settings", "base_theme")
+				if err != nil {
+					return err
+				}
+				if hasBase {
+					if _, err := tx.ExecContext(ctx, `UPDATE settings SET theme = CASE base_theme WHEN 'classic' THEN 'default' WHEN '' THEN 'default' ELSE base_theme END`); err != nil {
+						return fmt.Errorf("upgrade schema: %w", err)
+					}
+				}
 			}
 		}
 	}
@@ -328,26 +355,46 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	if st.hasRive, err = hasColumn(ctx, q, "settings", "enable_rive"); err != nil {
 		return State{}, 0, err
 	}
-	if st.hasTheme, err = hasColumn(ctx, q, "settings", "base_theme"); err != nil {
+	hasThemeSlug, err := hasColumn(ctx, q, "settings", "theme")
+	if err != nil {
+		return State{}, 0, err
+	}
+	hasBaseTheme, err := hasColumn(ctx, q, "settings", "base_theme")
+	if err != nil {
+		return State{}, 0, err
+	}
+	st.hasTheme = hasThemeSlug || hasBaseTheme
+	if st.hasSnow, err = hasColumn(ctx, q, "settings", "snow_enabled"); err != nil {
 		return State{}, 0, err
 	}
 	if st.hasCardRive, err = hasColumn(ctx, q, "services", "rive_asset"); err != nil {
 		return State{}, 0, err
 	}
 	// Column names are constants.
-	caddyCol, riveCol, themeCols := "''", "0", "'', ''"
+	caddyCol, riveCol, themeCols, snowCol := "''", "0", "'', ''", "NULL"
 	if hasCaddy {
 		caddyCol = "caddy_admin_url"
 	}
 	if st.hasRive {
 		riveCol = "enable_rive"
 	}
-	if st.hasTheme {
-		themeCols = "base_theme, rive_theme"
+	switch {
+	case hasThemeSlug:
+		themeCols = "theme, rive_theme"
+	case hasBaseTheme: // version 4
+		themeCols = "CASE base_theme WHEN 'classic' THEN 'default' ELSE base_theme END, rive_theme"
 	}
+	if st.hasSnow {
+		snowCol = "snow_enabled"
+	}
+	var snow sql.NullBool
 	err = q.QueryRowContext(ctx,
-		`SELECT title, group_order, default_group, show_unconfigured, revision, `+caddyCol+`, `+riveCol+`, `+themeCols+` FROM settings WHERE id = 1`,
-	).Scan(&st.Title, &order, &st.DefaultGroup, &st.ShowUnconfigured, &rev, &st.CaddyAdminURL, &st.EnableRive, &st.BaseTheme, &st.RiveTheme)
+		`SELECT title, group_order, default_group, show_unconfigured, revision, `+caddyCol+`, `+riveCol+`, `+themeCols+`, `+snowCol+` FROM settings WHERE id = 1`,
+	).Scan(&st.Title, &order, &st.DefaultGroup, &st.ShowUnconfigured, &rev, &st.CaddyAdminURL, &st.EnableRive, &st.Theme, &st.RiveTheme, &snow)
+	if snow.Valid {
+		v := snow.Bool
+		st.SnowEnabled = &v
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, 0, errors.New("settings are missing")
 	}
@@ -395,16 +442,17 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive, base_theme, rive_theme)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive, theme, rive_theme, snow_enabled)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			title = excluded.title, group_order = excluded.group_order,
 			default_group = excluded.default_group,
 			show_unconfigured = excluded.show_unconfigured, revision = excluded.revision,
 			caddy_admin_url = excluded.caddy_admin_url, enable_rive = excluded.enable_rive,
-			base_theme = excluded.base_theme, rive_theme = excluded.rive_theme`,
+			theme = excluded.theme, rive_theme = excluded.rive_theme,
+			snow_enabled = excluded.snow_enabled`,
 		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL, next.EnableRive,
-		orDefault(next.BaseTheme, config.DefaultBaseTheme), orDefault(next.RiveTheme, config.DefaultRiveTheme),
+		orDefault(next.Theme, config.DefaultTheme), orDefault(next.RiveTheme, config.DefaultRiveTheme), next.SnowEnabled,
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
 	}

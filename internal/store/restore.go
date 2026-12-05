@@ -60,7 +60,10 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 		st.EnableRive, st.hasRive = s.state.EnableRive, true
 	}
 	if !st.hasTheme {
-		st.BaseTheme, st.RiveTheme, st.hasTheme = s.state.BaseTheme, s.state.RiveTheme, true
+		st.Theme, st.RiveTheme, st.hasTheme = s.state.Theme, s.state.RiveTheme, true
+	}
+	if !st.hasSnow {
+		st.SnowEnabled, st.hasSnow = s.state.SnowEnabled, true
 	}
 	if !st.hasCardRive {
 		// Cards in both keep their current animation.

@@ -7,7 +7,7 @@ import (
 	"io/fs"
 )
 
-//go:embed templates static rive
+//go:embed templates static rive themes
 var embedded embed.FS
 
 // Templates is the html/template source tree.
@@ -21,6 +21,11 @@ var Static = mustSub("static")
 // runtime/, the unmodified files of the npm package
 // @rive-app/canvas-lite at RiveRuntimeVersion.
 var Rive = mustSub("rive")
+
+// Themes holds the built-in themes (default, christmas, halloween), one
+// folder each with theme.css and theme.json. They're copied to
+// <data dir>/themes on startup where missing, and served from there.
+var Themes = mustSub("themes")
 
 // RiveRuntimeVersion is the vendored @rive-app/canvas-lite version.
 const RiveRuntimeVersion = "2.57.1"

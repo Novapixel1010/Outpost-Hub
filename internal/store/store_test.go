@@ -460,11 +460,27 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 	}
 }
 
-// v1 turns a current database file into a schema version 1 one.
-// v3 turns a backup into one from schema version 3 (before themes and
-// card animations), v2 before enable_rive, v1 before the Caddy address.
+// v4 turns a backup into one from schema version 4 (the CSS theme in
+// base_theme, with "classic" for the default, and no snow setting), v3
+// before themes and card animations, v2 before enable_rive, v1 before the
+// Caddy address.
+func v4(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`ALTER TABLE settings ADD COLUMN base_theme TEXT NOT NULL DEFAULT 'classic'`,
+		`UPDATE settings SET base_theme = CASE theme WHEN 'default' THEN 'classic' ELSE theme END`,
+		`ALTER TABLE settings DROP COLUMN theme`,
+		`ALTER TABLE settings DROP COLUMN snow_enabled`,
+		`PRAGMA user_version = 4`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 func v3(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = v4(t, data)
 	for _, stmt := range []string{
 		`ALTER TABLE settings DROP COLUMN base_theme`,
 		`ALTER TABLE settings DROP COLUMN rive_theme`,
@@ -668,13 +684,13 @@ func TestThemesAndCardAnimations(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
 	db := openTest(t, dir, seedBase())
-	if c := db.Get(); c.BaseTheme != "classic" || c.RiveTheme != "default" {
-		t.Fatalf("defaults: %q %q", c.BaseTheme, c.RiveTheme)
+	if c := db.Get(); c.Theme != "default" || c.RiveTheme != "default" || c.SnowEnabled != nil {
+		t.Fatalf("defaults: %q %q %v", c.Theme, c.RiveTheme, c.SnowEnabled)
 	}
 	set := func(base, pack, movies, trigger string) {
 		t.Helper()
 		err := db.Update(ctx, "", func(c *config.Config) error {
-			c.BaseTheme, c.RiveTheme = base, pack
+			c.Theme, c.RiveTheme = base, pack
 			sv := c.Services["plex.home.arpa"]
 			sv.RiveAsset, sv.RiveTrigger = movies, trigger
 			c.Services["plex.home.arpa"] = sv
@@ -690,12 +706,12 @@ func TestThemesAndCardAnimations(t *testing.T) {
 	db.Close()
 	db = openTest(t, dir, seedBase())
 	c := db.Get()
-	if c.BaseTheme != "halloween" || c.RiveTheme != "halloween" ||
+	if c.Theme != "halloween" || c.RiveTheme != "halloween" ||
 		c.Services["plex.home.arpa"].RiveAsset != "movie-watcher.riv" || c.Services["plex.home.arpa"].RiveTrigger != "always" {
 		t.Fatalf("after restart: %+v", c)
 	}
 	var base, pack, asset, trigger string
-	db.db.QueryRow(`SELECT base_theme, rive_theme FROM settings`).Scan(&base, &pack)
+	db.db.QueryRow(`SELECT theme, rive_theme FROM settings`).Scan(&base, &pack)
 	db.db.QueryRow(`SELECT rive_asset, rive_trigger FROM services WHERE host = 'plex.home.arpa'`).Scan(&asset, &trigger)
 	if base != "halloween" || pack != "halloween" || asset != "movie-watcher.riv" || trigger != "always" {
 		t.Fatalf("columns: %q %q %q %q", base, pack, asset, trigger)
@@ -708,30 +724,32 @@ func TestThemesAndCardAnimations(t *testing.T) {
 
 	// Backups carry everything.
 	snap := backupBytes(t, db)
-	set("classic", "none", "", "hover")
+	set("default", "none", "", "hover")
 	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
 		t.Fatal(err)
 	}
 	c = db.Get()
-	if c.BaseTheme != "halloween" || c.RiveTheme != "halloween" || c.Services["plex.home.arpa"].RiveAsset != "movie-watcher.riv" {
-		t.Fatalf("after restore: %q %q %+v", c.BaseTheme, c.RiveTheme, c.Services["plex.home.arpa"])
+	if c.Theme != "halloween" || c.RiveTheme != "halloween" || c.Services["plex.home.arpa"].RiveAsset != "movie-watcher.riv" {
+		t.Fatalf("after restore: %q %q %+v", c.Theme, c.RiveTheme, c.Services["plex.home.arpa"])
 	}
 
 	// A backup from before themes keeps the current themes and the current
 	// cards' animations.
 	old := v3(t, snap)
-	set("classic", "none", "custom:mine.riv", "focus")
+	set("default", "none", "custom:mine.riv", "focus")
 	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
 		t.Fatal(err)
 	}
 	c = db.Get()
-	if c.BaseTheme != "classic" || c.RiveTheme != "none" || c.Services["plex.home.arpa"].RiveAsset != "custom:mine.riv" || c.Services["plex.home.arpa"].RiveTrigger != "focus" {
-		t.Fatalf("after v3 restore: %q %q %+v", c.BaseTheme, c.RiveTheme, c.Services["plex.home.arpa"])
+	if c.Theme != "default" || c.RiveTheme != "none" || c.Services["plex.home.arpa"].RiveAsset != "custom:mine.riv" || c.Services["plex.home.arpa"].RiveTrigger != "focus" {
+		t.Fatalf("after v3 restore: %q %q %+v", c.Theme, c.RiveTheme, c.Services["plex.home.arpa"])
 	}
 
 	// Unknown values are refused, in saves and in backups.
-	if err := db.Update(ctx, "", func(c *config.Config) error { c.BaseTheme = "neon"; return nil }); err == nil {
-		t.Error("unknown theme saved")
+	for _, bad := range []string{"../etc", "Neon", "a/b", `a\b`, "..", strings.Repeat("x", 41)} {
+		if err := db.Update(ctx, "", func(c *config.Config) error { c.Theme = bad; return nil }); err == nil {
+			t.Errorf("theme %q saved", bad)
+		}
 	}
 	bad := withSQL(t, snap, `UPDATE services SET rive_asset = '../../etc/passwd' WHERE host = 'plex.home.arpa'`)
 	if err := db.Restore(ctx, bytes.NewReader(bad)); !errors.Is(err, ErrInvalidBackup) {
@@ -750,12 +768,103 @@ func TestUpgradeFromSchema3(t *testing.T) {
 	}
 	db = openTest(t, dir, seedBase())
 	c := db.Get()
-	if !c.EnableRive || c.BaseTheme != "classic" || c.RiveTheme != "default" {
-		t.Fatalf("after upgrade: %v %q %q", c.EnableRive, c.BaseTheme, c.RiveTheme)
+	if !c.EnableRive || c.Theme != "default" || c.RiveTheme != "default" {
+		t.Fatalf("after upgrade: %v %q %q", c.EnableRive, c.Theme, c.RiveTheme)
 	}
 	var trigger string
 	db.db.QueryRow(`SELECT rive_trigger FROM services LIMIT 1`).Scan(&trigger)
 	if trigger != "hover" {
 		t.Fatalf("migrated trigger %q", trigger)
+	}
+}
+
+func setThemeSnow(t *testing.T, db *DB, theme string, snow *bool) {
+	t.Helper()
+	if err := db.Update(context.Background(), "", func(c *config.Config) error {
+		c.Theme, c.SnowEnabled = theme, snow
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestThemeAndSnow(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+
+	// NULL follows the theme; true and false are kept as such.
+	for _, snow := range []*bool{nil, boolPtr(false), boolPtr(true)} {
+		setThemeSnow(t, db, "christmas", snow)
+		db.Close()
+		db = openTest(t, dir, seedBase())
+		c := db.Get()
+		var col sql.NullBool
+		var theme string
+		db.db.QueryRow(`SELECT theme, snow_enabled FROM settings`).Scan(&theme, &col)
+		if c.Theme != "christmas" || theme != "christmas" || (c.SnowEnabled == nil) != (snow == nil) ||
+			(snow != nil && (*c.SnowEnabled != *snow || !col.Valid || col.Bool != *snow)) || (snow == nil && col.Valid) {
+			t.Fatalf("snow %v: got %q %v, column %v", snow, c.Theme, c.SnowEnabled, col)
+		}
+	}
+
+	// Backups carry both.
+	snap := backupBytes(t, db)
+	setThemeSnow(t, db, "default", boolPtr(false))
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if c := db.Get(); c.Theme != "christmas" || c.SnowEnabled == nil || !*c.SnowEnabled {
+		t.Fatalf("after restore: %q %v", c.Theme, c.SnowEnabled)
+	}
+
+	// A version 4 backup: its theme ("classic" means "default"); the
+	// current snow setting stays.
+	setThemeSnow(t, db, "halloween", nil)
+	old := v4(t, backupBytes(t, db))
+	setThemeSnow(t, db, "christmas", boolPtr(false))
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	if c := db.Get(); c.Theme != "halloween" || c.SnowEnabled == nil || *c.SnowEnabled {
+		t.Fatalf("after v4 restore: %q %v", c.Theme, c.SnowEnabled)
+	}
+	setThemeSnow(t, db, "default", nil)
+	old = v4(t, backupBytes(t, db))
+	setThemeSnow(t, db, "christmas", nil)
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	if c := db.Get(); c.Theme != "default" {
+		t.Fatalf("classic not mapped to default: %q", c.Theme)
+	}
+}
+
+func TestUpgradeFromSchema4(t *testing.T) {
+	for _, c := range []struct{ theme, want string }{{"default", "default"}, {"halloween", "halloween"}} {
+		dir := t.TempDir()
+		db := openTest(t, dir, seedBase())
+		setThemeSnow(t, db, c.theme, nil)
+		old := v4(t, backupBytes(t, db))
+		db.Close()
+		if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		db = openTest(t, dir, seedBase())
+		var ver int
+		db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+		if got := db.Get(); got.Theme != c.want || got.SnowEnabled != nil || ver != schemaVersion {
+			t.Fatalf("%s: after upgrade %q %v v%d", c.theme, got.Theme, got.SnowEnabled, ver)
+		}
+		// Saving works on the upgraded file, which keeps the old column.
+		setThemeSnow(t, db, "christmas", boolPtr(true))
+		db.Close()
+		db = openTest(t, dir, seedBase())
+		if got := db.Get(); got.Theme != "christmas" || got.SnowEnabled == nil || !*got.SnowEnabled {
+			t.Fatalf("%s: save after upgrade: %q %v", c.theme, got.Theme, got.SnowEnabled)
+		}
+		db.Close()
 	}
 }

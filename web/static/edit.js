@@ -782,16 +782,20 @@
 
   // ---- Theme tab (Admin panel) ----
   //
-  // The main theme is plain CSS (data-base-theme on <html>), previewed as
-  // soon as it's picked and never dependent on Rive. Rive animations have
-  // their own global switch; the Rive theme only matters while it's on.
+  // The main theme is a CSS file (themes/<slug>/theme.css, linked as
+  // #theme-css), previewed as soon as it's picked and never dependent on
+  // Rive. Snow follows the theme unless turned on or off here. Rive
+  // animations have their own global switch; the Rive theme only matters
+  // while it's on.
 
   var riveEnabled = false; // the saved global Rive switch
+  var themeTab = null;     // { load: fn } once set up
 
   function setupTheme() {
     var form = dialogPart(adminDlg, "theme-form");
     if (!form) return;
-    var radios = Array.prototype.slice.call(form.querySelectorAll('input[name="base_theme"]'));
+    var list = form.querySelector('[data-role="theme-list"]');
+    var snowSel = form.elements.snow_enabled;
     var box = form.elements.enable_rive;
     var select = form.elements.rive_theme;
     var dependent = dialogPart(adminDlg, "rive-dependent");
@@ -799,12 +803,18 @@
     var status = form.querySelector('[data-role="status"]');
     var error = form.querySelector('[data-role="error"]');
     var root = document.documentElement;
-    var saved = { base: current(), rive: box.checked, pack: select.value };
+    var themes = {}; // slug -> theme info from /api/themes
+    var saved = { theme: list.dataset.current || "default", snow: snowSel.value, rive: box.checked, pack: select.value };
+    var initialHref = themeLink() ? themeLink().getAttribute("href") : "";
+    var savedHref = initialHref;
+    var showingSnow = document.body.dataset.snow === "on"; // what this page loaded with
     riveEnabled = saved.rive;
 
+    function themeLink() { return document.getElementById("theme-css"); }
+    function radios() { return Array.prototype.slice.call(list.querySelectorAll('input[name="theme"]')); }
     function current() {
-      var r = radios.filter(function (x) { return x.checked; })[0];
-      return r ? r.value : root.dataset.baseTheme || "classic";
+      var r = radios().filter(function (x) { return x.checked; })[0];
+      return r ? r.value : saved.theme;
     }
     function say(msg) { status.textContent = msg; }
     function fail(msg) { error.textContent = msg; error.hidden = !msg; }
@@ -813,28 +823,122 @@
       dependent.classList.toggle("is-off", !box.checked);
       select.disabled = !box.checked;
     }
+    // Swap the theme stylesheet: a live preview that only this browser sees.
+    function preview(href, slug) {
+      var link = themeLink();
+      if (!href) { if (link) link.remove(); }
+      else {
+        if (!link) {
+          link = document.createElement("link");
+          link.rel = "stylesheet";
+          link.id = "theme-css";
+          document.head.appendChild(link);
+        }
+        if (link.getAttribute("href") !== href) link.setAttribute("href", href);
+      }
+      root.dataset.themeSlug = slug;
+    }
+    function hrefFor(slug) { return themes[slug] ? themes[slug].url : savedHref; }
+    function snowFor(slug, sel) {
+      if (sel === "on") return true;
+      if (sel === "off") return false;
+      return !!(themes[slug] && themes[slug].snow);
+    }
     function reset() {
-      radios.forEach(function (r) { r.checked = r.value === saved.base; });
+      radios().forEach(function (r) { r.checked = r.value === saved.theme; });
+      snowSel.value = saved.snow;
       box.checked = saved.rive;
       select.value = saved.pack;
-      root.dataset.baseTheme = saved.base;
+      preview(savedHref, saved.theme);
       syncRive();
     }
 
-    radios.forEach(function (r) {
-      r.addEventListener("change", function () {
-        root.dataset.baseTheme = current(); // live preview; Cancel/close without saving reverts it
-        say(current() !== saved.base ? "Previewing. Save to keep it." : "");
-        fail("");
+    function render(data) {
+      themes = {};
+      list.textContent = "";
+      (data.themes || []).forEach(function (t) {
+        themes[t.slug] = t;
+        var label = document.createElement("label");
+        label.className = "theme-option";
+        var input = document.createElement("input");
+        input.type = "radio";
+        input.name = "theme";
+        input.value = t.slug;
+        var sw = document.createElement("span");
+        sw.className = "theme-swatch";
+        sw.setAttribute("aria-hidden", "true");
+        (t.swatch && t.swatch.length ? t.swatch : []).forEach(function (c) {
+          var s = document.createElement("span");
+          s.style.background = c; // CSSOM, so it's allowed by the page's CSP
+          sw.appendChild(s);
+        });
+        var text = document.createElement("span");
+        text.className = "theme-text";
+        var name = document.createElement("span");
+        name.className = "theme-name";
+        name.textContent = t.name || t.slug;
+        text.appendChild(name);
+        if (!t.builtin) {
+          var tag = document.createElement("span");
+          tag.className = "tag";
+          tag.textContent = "Custom";
+          name.appendChild(document.createTextNode(" "));
+          name.appendChild(tag);
+        }
+        if (t.description) {
+          var desc = document.createElement("span");
+          desc.className = "theme-desc";
+          desc.textContent = t.description;
+          text.appendChild(desc);
+        }
+        label.appendChild(input);
+        if (sw.childNodes.length) label.appendChild(sw);
+        label.appendChild(text);
+        list.appendChild(label);
       });
+      saved.theme = data.active || saved.theme;
+      if (themes[saved.theme]) savedHref = themes[saved.theme].url;
+      var folder = dialogPart(adminDlg, "themes-folder");
+      if (folder && data.folder) folder.textContent = data.folder;
+      var max = dialogPart(adminDlg, "max-size");
+      if (max && data.max_size) max.textContent = Math.round(data.max_size / 1048576) + " MB";
+    }
+
+    // load fetches the installed themes; keep picks the theme to select
+    // (a just-uploaded one) instead of the saved one.
+    function load(keep) {
+      return fetch("/api/themes", { headers: { Accept: "application/json" } })
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return; }
+          if (!r.ok) throw new Error("Couldn’t load the themes (" + r.status + ").");
+          return r.json().then(function (d) {
+            var pick = keep || current();
+            render(d);
+            radios().forEach(function (r) { r.checked = r.value === (themes[pick] ? pick : saved.theme); });
+            preview(hrefFor(current()), current());
+          });
+        })
+        .catch(function (err) {
+          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub to list the themes." : err.message);
+        });
+    }
+    themeTab = { load: load };
+
+    list.addEventListener("change", function (e) {
+      if (!e.target || e.target.name !== "theme") return;
+      preview(hrefFor(current()), current()); // Cancel/close without saving reverts it
+      say(current() !== saved.theme ? "Previewing. Save to make it everyone’s." : "");
+      fail("");
     });
+    snowSel.addEventListener("change", function () { say(""); fail(""); });
     box.addEventListener("change", function () { syncRive(); say(""); fail(""); });
     select.addEventListener("change", function () { say(""); fail(""); });
     syncRive();
 
     form.addEventListener("submit", function (e) {
       e.preventDefault();
-      var body = { base_theme: current(), enable_rive: box.checked };
+      var snow = snowSel.value === "on" ? true : snowSel.value === "off" ? false : null;
+      var body = { theme: current(), snow_enabled: snow, enable_rive: box.checked };
       if (box.checked) body.rive_theme = select.value;
       submit.disabled = true;
       fail("");
@@ -849,13 +953,20 @@
           return r.json().catch(function () { return {}; }).then(function (d) {
             if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
             var riveChanged = !!d.enable_rive !== saved.rive || (d.enable_rive && d.rive_theme !== saved.pack);
-            saved = { base: d.base_theme, rive: !!d.enable_rive, pack: d.rive_theme };
+            var snowChanged = !!d.snow !== showingSnow;
+            saved = {
+              theme: d.theme,
+              snow: d.snow_enabled === true ? "on" : d.snow_enabled === false ? "off" : "theme",
+              rive: !!d.enable_rive,
+              pack: d.rive_theme
+            };
+            savedHref = hrefFor(d.theme);
             riveEnabled = saved.rive;
             reset();
-            if (riveChanged) reloadOnClose = true;
+            if (riveChanged || snowChanged) reloadOnClose = true;
             if (state && state.version === d.previous_version) state.version = d.version;
-            say("Saved. " + (riveChanged
-              ? (state ? "Animations change when the page reloads." : "Animations update when you close this panel.")
+            say("Saved. " + (riveChanged || snowChanged
+              ? (state ? "Animations and snow change when the page reloads." : "Animations and snow update when you close this panel.")
               : "The theme is live for everyone."));
           });
         })
@@ -870,6 +981,62 @@
       reset(); // drop an unsaved preview
       say("");
       fail("");
+    });
+
+    setupThemeUpload(function (slug) {
+      return load(slug).then(function () {
+        if (current() === slug) say("Previewing the new theme. Save to make it everyone’s.");
+      });
+    });
+  }
+
+  function setupThemeUpload(installed) {
+    var form = dialogPart(adminDlg, "theme-upload");
+    if (!form) return;
+    var file = form.querySelector('[data-role="theme-file"]');
+    var submit = form.querySelector('[data-role="submit"]');
+    var status = form.querySelector('[data-role="status"]');
+    var error = form.querySelector('[data-role="error"]');
+    function say(msg) { status.textContent = msg; }
+    function fail(msg) { error.textContent = msg; error.hidden = !msg; }
+    function clear() { form.reset(); say(""); fail(""); }
+    adminDlg.addEventListener("close", clear);
+    file.addEventListener("change", function () { say(""); fail(""); });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var f = file.files && file.files[0];
+      if (!f) { fail("Choose a .css or .zip file first."); return; }
+      if (!/\.(css|zip)$/i.test(f.name)) { fail("Choose a .css file, or a .zip of a theme folder."); return; }
+      var slug = form.elements.slug.value.trim();
+      if (slug && !/^[a-z0-9_-]{1,40}$/.test(slug)) {
+        fail("Folder names use lowercase letters, numbers, - and _ (up to 40).");
+        return;
+      }
+      var fd = new FormData();
+      fd.append("file", f, f.name);
+      if (slug) fd.append("slug", slug);
+      var name = form.elements.name.value.trim();
+      if (name) fd.append("name", name);
+      submit.disabled = true;
+      fail("");
+      say("Uploading…");
+      fetch("/api/themes", { method: "POST", headers: { Accept: "application/json" }, body: fd })
+        .then(function (r) {
+          if (r.status === 401) { say(""); reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t upload the theme (" + r.status + ").");
+            var t = d.theme || {};
+            form.reset();
+            say((d.replaced ? "Replaced “" : "Added “") + (t.name || t.slug) + "”.");
+            return installed(t.slug);
+          });
+        })
+        .catch(function (err) {
+          say("");
+          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so the theme wasn’t uploaded." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
     });
   }
 
@@ -980,6 +1147,7 @@
     modalError(adminDlg, "");
     adminDlg.showModal();
     if (caddy) caddy.check();
+    if (themeTab) themeTab.load();
     var tab = adminDlg.querySelector('[role="tab"][aria-selected="true"]');
     if (tab && tab.id === "admin-tab-general") {
       input.focus();

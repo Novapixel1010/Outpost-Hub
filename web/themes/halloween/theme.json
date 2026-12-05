@@ -1,0 +1,6 @@
+{
+  "name": "Halloween",
+  "description": "Pumpkin orange and purple, with a seasonal stripe.",
+  "snow": false,
+  "swatch": ["#fbf3ea", "#e8741c", "#8e5bd0"]
+}

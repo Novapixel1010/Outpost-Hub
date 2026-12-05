@@ -63,8 +63,14 @@ over the config file.
 - `GET /api/layout`, `PUT /api/layout`: used by Edit mode (see below)
 - `POST /api/icons`: icon upload (see below); `GET /icons/<file>` serves icons
 - `PUT /api/settings`: the Admin panel's General and Theme tabs (`title`,
-  `caddy_admin_url`, `base_theme`, `enable_rive`, `rive_theme`); unknown
-  theme names get a `400` listing the valid ones
+  `caddy_admin_url`, `theme`, `snow_enabled`, `enable_rive`, `rive_theme`);
+  a theme that isn't installed gets a `400` listing the installed ones, and
+  `snow_enabled` takes `true`, `false` or `null` (follow the theme)
+- `GET /api/themes`: lists the installed themes and the saved choice;
+  `POST /api/themes`: uploads one (multipart field `file`, a `.css` or
+  `.zip`, with optional `slug` and `name`; see [Themes](#themes))
+- `GET /themes/<slug>/<file>`: a theme's `theme.css`, `theme.json`, images
+  and fonts (public, since every visitor's page loads the active theme)
 - `GET /api/admin/caddy/status`: checks the saved Caddy endpoint now;
   `POST /api/admin/caddy/test`: checks an address without saving it
 - `GET /api/backup`, `POST /api/restore`: the Admin panel's Backup & Restore
@@ -82,7 +88,7 @@ over the config file.
 - `GET /healthz`: liveness check (`{"status":"ok"}`)
 
 Everything that changes the dashboard, the editor's data (`/api/layout`),
-the Caddy connection endpoints, backups and animation uploads need a signed-in session; without one these return `401`. The
+the Caddy connection endpoints, the theme list, backups and theme and animation uploads need a signed-in session; without one these return `401`. The
 dashboard, `/api/services` and `/healthz` stay public.
 
 ## Where settings live
@@ -95,12 +101,16 @@ Two files in the same folder (`/data` in Docker):
   Edit mode and the Admin panel write here. Tables:
   - `settings`: one row with `title`, `group_order` (a JSON list),
     `default_group`, `show_unconfigured`, `caddy_admin_url`, `enable_rive`,
-    `base_theme` (default `classic`), `rive_theme` (default `default`).
+    `theme` (the active theme's folder name, default `default`),
+    `snow_enabled` (`1`, `0`, or `NULL` to follow the theme), `rive_theme`
+    (default `default`).
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`,
     `rive_asset` (default empty), `rive_trigger` (default `hover`).
 
-  Older databases get the new columns, with their defaults, at startup.
+  Older databases get the new columns, with their defaults, at startup
+  (schema version 5; a version 4 `base_theme` of `classic` becomes the
+  `default` theme, `halloween` stays `halloween`).
   Restoring a backup made before a setting existed keeps that setting's
   current value.
 - **`config.toml`** holds how the server runs: `icon_base_url`, `refresh_seconds` and the optional `[auth]` password
@@ -219,10 +229,14 @@ that session. It also has the Caddy connection, below.
 
 **Theme** keeps the look and the animations apart:
 
-- **Main theme** (marked *No Rive needed*): **Classic** or **Halloween**
-  (pumpkin orange and purple, in light and dark, with a seasonal stripe and
-  a recoloured logo). Plain CSS: picking one previews it at once, **Save
-  theme** makes it everyone's, and it works the same with animations off.
+- **Main theme** (marked *No Rive needed*): **Default** (blue and white),
+  **Christmas** (deep evergreen and charcoal with crimson and gold, in light
+  and dark), **Halloween** (pumpkin orange and purple) or any
+  [custom theme](#themes) you've added. Plain CSS: picking one previews it
+  at once in your browser only, **Save theme** makes it everyone's, and it
+  works the same with animations off.
+- **Snow**: **Theme default** (on for Christmas, off for the others), **On**
+  or **Off**. See [Snow](#snow).
 - **Enable interactive Rive animations**: the global switch for every
   [animation](#animations), the header badge and card characters.
 - **Rive theme** (marked *Requires Rive*, dimmed and disabled while the
@@ -230,9 +244,83 @@ that session. It also has the Caddy connection, below.
   **Halloween** (pumpkin and purple) or **None** (no header animation; card
   animations still play).
 
-Saving shows *Saved* or the reason it failed. Turning animations on or off,
-or changing the Rive theme, refreshes the dashboard when you close the
-panel. All three are in `dashboard.db`, and backups include them.
+Below them, **Add a custom theme** uploads a theme (see [Themes](#themes)).
+
+Saving shows *Saved* or the reason it failed. Turning animations or snow on
+or off, or changing the Rive theme, refreshes the dashboard when you close
+the panel. These settings are in `dashboard.db`, and backups include them
+(the theme files themselves are in the `themes` folder).
+
+### Themes
+
+A theme is a folder in `themes/`, next to `dashboard.db` (`/data/themes` in
+Docker), named with its slug (lower-case letters, digits, `-` and `_`):
+
+```
+themes/
+  default/    theme.css  theme.json
+  christmas/  theme.css  theme.json
+  halloween/  theme.css  theme.json
+  my-theme/   theme.css  theme.json  background.webp
+```
+
+- **`theme.css`** (required) sets the page's CSS variables, the colours
+  every part of the dashboard uses. `themes/default/theme.css` lists them
+  all with comments; copy it to start a theme:
+
+  | Variable | Used for |
+  | --- | --- |
+  | `--bg`, `--surface`, `--surface-hover` | page, cards and panels, hovered cards |
+  | `--text`, `--muted` | main and secondary text |
+  | `--accent`, `--badge-text` | links, buttons, focus rings; text on accent |
+  | `--border`, `--shadow`, `--modal-shadow`, `--backdrop` | outlines and depth |
+  | `--warn-bg`, `--warn-border`, `--danger-bg`, `--danger-border` | notices |
+  | `--logo-tile`, `--logo-house` | the header logo |
+  | `--radius` | card corners |
+  | `--snow` | snowflake colour |
+
+  Put light values on `:root`, and dark ones in both
+  `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { … } }`
+  and `:root[data-theme="dark"] { … }`, as the default theme does, so the
+  visitor's light/dark choice keeps working. Anything a variable doesn't
+  cover can be styled with ordinary CSS (the Christmas theme adds a stripe
+  and gold headings this way). A variable a theme leaves out keeps the
+  built-in default value.
+- **`theme.json`** (optional): `name`, `description`, `snow` (`true` to
+  snow by default) and `swatch` (up to four `#hex` colours for the picker).
+- **Images and fonts** (`.png`, `.jpg`, `.webp`, `.gif`, `.woff`,
+  `.woff2`) next to `theme.css`, referenced as `url(background.webp)`. The
+  page only loads files from Outpost Hub itself, so URLs on other sites
+  don't load.
+
+**Uploading:** in the Theme tab, choose a `.css` file, or a `.zip` holding
+`theme.css` (at the top or in one folder) and the other files, and
+optionally a name and folder name (the file name is used otherwise).
+Uploads are at most 2 MB (unzipped too), and anything that isn't a plain
+file with an allowed name is refused, including paths with `..`, `/` or
+`\`. Uploading to an existing custom theme's folder name replaces it. The
+new theme is previewed straight away; **Save theme** to use it. Built-in
+themes can't be replaced by an upload, but you can edit their files.
+
+The built-ins are copied into `themes/` at startup when missing; files you
+edited are left as they are (delete one to get the original back). If the
+saved theme's folder is removed, the page falls back to **Default** and the
+log says so. Theme files are served with a version in the URL, so a change
+shows up on the next page load.
+
+### Snow
+
+A light snowfall drawn over the page on one canvas: at most 80 flakes,
+about 30 frames a second, paused while the tab is hidden. It's
+decoration only: it never takes clicks, and search (`/`), cards and Edit
+mode work the same. It doesn't run on devices set to reduce motion, and
+visitors can switch it off with **Animations** at the bottom of the page
+(shared with the Rive animations). It's plain JavaScript (`snow.js`), with
+no Rive involved, and only downloaded while snow is on.
+
+The snow is drawn in `<div id="fx-layer">`, a fixed, click-through layer,
+so a different effect (your own canvas, or a Rive animation) could draw
+there instead.
 
 ### Animations
 

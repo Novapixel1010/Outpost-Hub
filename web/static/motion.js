@@ -390,10 +390,16 @@
     if (!instances.length) return;
     if (control) control.classList.add("ready");
 
-    if (toggle) toggle.addEventListener("click", function () {
-      remember(allowed()); // on → off, off → on
-      update();
-    });
+    // The footer switch is shared with snow.js: whichever script binds it
+    // flips the choice and fires "outpost-motion"; both listen for that.
+    if (toggle && !toggle.dataset.bound) {
+      toggle.dataset.bound = "rive";
+      toggle.addEventListener("click", function () {
+        remember(!optedOut()); // on → off, off → on
+        document.dispatchEvent(new CustomEvent("outpost-motion"));
+      });
+    }
+    document.addEventListener("outpost-motion", update);
     onChange(reduce, update);
     // Another tab turned animations on or off.
     window.addEventListener("storage", function (e) { if (e.key === KEY || e.key === null) update(); });
