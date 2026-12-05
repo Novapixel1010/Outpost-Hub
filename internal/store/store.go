@@ -45,8 +45,9 @@ const (
 	// left unused in upgraded databases), version 6 the Add-ons settings,
 	// version 7 the Donetick add-on, version 8 the custom_cards table,
 	// version 9 animation playback modes (settings.rive_loop and per-card
-	// rive_loop, rive_enabled, rive_state, also on custom cards).
-	schemaVersion = 9
+	// rive_loop, rive_enabled, rive_state, also on custom cards), version 10
+	// the Time & Date add-on's calendar sync (addon_calendar_*).
+	schemaVersion = 10
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -73,7 +74,10 @@ var schema = []string{
 		addon_donetick_enabled INTEGER NOT NULL DEFAULT 0,
 		addon_donetick_url     TEXT    NOT NULL DEFAULT '',
 		addon_donetick_token   TEXT    NOT NULL DEFAULT '',
-		rive_loop         TEXT    NOT NULL DEFAULT ''
+		rive_loop         TEXT    NOT NULL DEFAULT '',
+		addon_calendar_sync_enabled INTEGER NOT NULL DEFAULT 0,
+		addon_calendar_url          TEXT    NOT NULL DEFAULT '',
+		addon_calendar_api_key      TEXT    NOT NULL DEFAULT ''
 	) STRICT`,
 	`CREATE TABLE IF NOT EXISTS services (
 		host        TEXT    PRIMARY KEY,
@@ -138,7 +142,7 @@ type State struct {
 	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
 	// state read from a database made before those columns existed (an
 	// old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop bool
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar bool
 }
 
 func stateOf(c config.Config) State {
@@ -165,6 +169,7 @@ func stateOf(c config.Config) State {
 		hasDonetick:      true,
 		hasCustomCards:   true,
 		hasRiveLoop:      true,
+		hasCalendar:      true,
 	}
 }
 
@@ -337,27 +342,30 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 	// Older databases lack columns added since. Names and definitions are
 	// constants.
 	for _, col := range []struct{ table, name, def string }{
-		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},          // version 2
-		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"},     // version 2
-		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},            // version 3
-		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},        // version 4
-		{"settings", "theme", "TEXT NOT NULL DEFAULT 'default'"},             // version 5
-		{"settings", "snow_enabled", "INTEGER"},                              // version 5
-		{"settings", "addon_clock_enabled", "INTEGER NOT NULL DEFAULT 0"},    // version 6
-		{"settings", "addon_clock_format", "TEXT NOT NULL DEFAULT 'auto'"},   // version 6
-		{"settings", "addon_donetick_enabled", "INTEGER NOT NULL DEFAULT 0"}, // version 7
-		{"settings", "addon_donetick_url", "TEXT NOT NULL DEFAULT ''"},       // version 7
-		{"settings", "addon_donetick_token", "TEXT NOT NULL DEFAULT ''"},     // version 7
-		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},               // version 4
-		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},        // version 4
-		{"settings", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                // version 9
-		{"services", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                // version 9
-		{"services", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},           // version 9
-		{"services", "rive_state", "TEXT NOT NULL DEFAULT ''"},               // version 9
-		{"custom_cards", "rive_asset", "TEXT NOT NULL DEFAULT ''"},           // version 9
-		{"custom_cards", "rive_loop", "TEXT NOT NULL DEFAULT ''"},            // version 9
-		{"custom_cards", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},       // version 9
-		{"custom_cards", "rive_state", "TEXT NOT NULL DEFAULT ''"},           // version 9
+		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},               // version 2
+		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"},          // version 2
+		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},                 // version 3
+		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},             // version 4
+		{"settings", "theme", "TEXT NOT NULL DEFAULT 'default'"},                  // version 5
+		{"settings", "snow_enabled", "INTEGER"},                                   // version 5
+		{"settings", "addon_clock_enabled", "INTEGER NOT NULL DEFAULT 0"},         // version 6
+		{"settings", "addon_clock_format", "TEXT NOT NULL DEFAULT 'auto'"},        // version 6
+		{"settings", "addon_donetick_enabled", "INTEGER NOT NULL DEFAULT 0"},      // version 7
+		{"settings", "addon_donetick_url", "TEXT NOT NULL DEFAULT ''"},            // version 7
+		{"settings", "addon_donetick_token", "TEXT NOT NULL DEFAULT ''"},          // version 7
+		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                    // version 4
+		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},             // version 4
+		{"settings", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                     // version 9
+		{"services", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                     // version 9
+		{"services", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},                // version 9
+		{"services", "rive_state", "TEXT NOT NULL DEFAULT ''"},                    // version 9
+		{"custom_cards", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                // version 9
+		{"custom_cards", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                 // version 9
+		{"custom_cards", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},            // version 9
+		{"custom_cards", "rive_state", "TEXT NOT NULL DEFAULT ''"},                // version 9
+		{"settings", "addon_calendar_sync_enabled", "INTEGER NOT NULL DEFAULT 0"}, // version 10
+		{"settings", "addon_calendar_url", "TEXT NOT NULL DEFAULT ''"},            // version 10
+		{"settings", "addon_calendar_api_key", "TEXT NOT NULL DEFAULT ''"},        // version 10
 	} {
 		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
@@ -491,6 +499,13 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 		err = q.QueryRowContext(ctx, `SELECT addon_donetick_enabled, addon_donetick_url, addon_donetick_token FROM settings WHERE id = 1`).
 			Scan(&st.Addons.DonetickEnabled, &st.Addons.DonetickURL, &st.Addons.DonetickToken)
 	}
+	if err == nil {
+		st.hasCalendar, err = hasColumn(ctx, q, "settings", "addon_calendar_sync_enabled")
+	}
+	if err == nil && st.hasCalendar {
+		err = q.QueryRowContext(ctx, `SELECT addon_calendar_sync_enabled, addon_calendar_url, addon_calendar_api_key FROM settings WHERE id = 1`).
+			Scan(&st.Addons.CalendarSyncEnabled, &st.Addons.CalendarURL, &st.Addons.CalendarAPIKey)
+	}
 	if !config.ValidClockFormat(st.Addons.ClockFormat) {
 		st.Addons.ClockFormat = config.ClockAuto
 	}
@@ -596,8 +611,9 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive, theme, rive_theme, snow_enabled,
-			addon_clock_enabled, addon_clock_format, addon_donetick_enabled, addon_donetick_url, addon_donetick_token, rive_loop)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			addon_clock_enabled, addon_clock_format, addon_donetick_enabled, addon_donetick_url, addon_donetick_token, rive_loop,
+			addon_calendar_sync_enabled, addon_calendar_url, addon_calendar_api_key)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			title = excluded.title, group_order = excluded.group_order,
 			default_group = excluded.default_group,
@@ -607,11 +623,14 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 			snow_enabled = excluded.snow_enabled,
 			addon_clock_enabled = excluded.addon_clock_enabled, addon_clock_format = excluded.addon_clock_format,
 			addon_donetick_enabled = excluded.addon_donetick_enabled, addon_donetick_url = excluded.addon_donetick_url,
-			addon_donetick_token = excluded.addon_donetick_token, rive_loop = excluded.rive_loop`,
+			addon_donetick_token = excluded.addon_donetick_token, rive_loop = excluded.rive_loop,
+			addon_calendar_sync_enabled = excluded.addon_calendar_sync_enabled,
+			addon_calendar_url = excluded.addon_calendar_url, addon_calendar_api_key = excluded.addon_calendar_api_key`,
 		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL, next.EnableRive,
 		orDefault(next.Theme, config.DefaultTheme), orDefault(next.RiveTheme, config.DefaultRiveTheme), next.SnowEnabled,
 		next.Addons.ClockEnabled, orDefault(next.Addons.ClockFormat, config.ClockAuto),
 		next.Addons.DonetickEnabled, next.Addons.DonetickURL, next.Addons.DonetickToken, next.RiveLoop,
+		next.Addons.CalendarSyncEnabled, next.Addons.CalendarURL, next.Addons.CalendarAPIKey,
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
 	}

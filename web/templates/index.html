@@ -46,7 +46,16 @@
     <div class="header-addons" id="header-addons">
     {{- if .Addons.Clock}}
       {{- /* addons.js fills this in with the viewer's local time and keeps it current. */}}
+    {{- if .Addons.Calendar}}
+      {{- /* Calendar sync: the pill opens a month calendar (addons.js asks /api/addons/calendar; the BeaconCal key never reaches the page). */}}
+      <span class="addon-calendar-anchor">
+      <button type="button" class="addon addon-clock is-interactive" id="addon-clock" data-format="{{.Addons.ClockFormat}}" data-calendar="on"
+        aria-haspopup="dialog" aria-expanded="false" aria-controls="addon-calendar"><span class="addon-clock-time"></span><span class="addon-clock-date"></span><span class="visually-hidden"> (show calendar)</span><svg class="addon-clock-caret" viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"><path d="M1 1l4 4 4-4"/></svg></button>
+      <div class="addon-calendar" id="addon-calendar" role="dialog" aria-label="Calendar" hidden></div>
+      </span>
+    {{- else}}
       <time class="addon addon-clock" id="addon-clock" data-format="{{.Addons.ClockFormat}}"><span class="addon-clock-time"></span><span class="addon-clock-date"></span></time>
+    {{- end}}
     {{- end}}
     {{- /* WEATHER SLOT: filled when a WeatherProvider is configured (internal/addons). */}}
     {{- with .Addons.Weather}}
@@ -337,6 +346,30 @@
             <option value="24h" {{if eq .Addons.ClockFormat "24h"}}selected{{end}}>24-hour (15:45)</option>
           </select>
         </label>
+        <div class="addon-sub" data-role="calendar-section">
+          <label class="check">
+            <input type="checkbox" name="calendar_sync_enabled" aria-describedby="addon-calendar-hint">
+            <span>Calendar sync</span>
+          </label>
+          <p id="addon-calendar-hint" class="field-hint">Clicking the time opens a month calendar with dots on the days that have events, read from
+            <a href="https://github.com/Novapixel1010/BeaconCal" target="_blank" rel="noopener noreferrer">BeaconCal</a>.
+            Create a read-only API key in BeaconCal under Admin → API Keys. The key stays on this server: it’s never sent to anyone’s browser.</p>
+          <div class="addon-option" data-role="calendar-options">
+            <label class="field">
+              <span>API URL</span>
+              <input type="url" name="calendar_url" placeholder="https://cal.example.com" autocomplete="off"
+                spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300">
+            </label>
+            <label class="field">
+              <span>API Key</span>
+              <input type="password" name="calendar_api_key" autocomplete="new-password" spellcheck="false" maxlength="512"
+                aria-describedby="calendar-key-hint">
+            </label>
+            <p id="calendar-key-hint" class="field-hint">Sent to BeaconCal as <code>Authorization: Bearer …</code>.</p>
+            <button type="button" class="btn btn-small" data-role="calendar-clear" hidden>Remove saved key</button>
+          </div>
+          <p class="addon-check" data-role="calendar-check" role="status" hidden></p>
+        </div>
       </section>
       <section class="addon-card" aria-labelledby="addon-donetick-name">
         <label class="check">

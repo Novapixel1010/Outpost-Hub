@@ -247,18 +247,32 @@ type Addons struct {
 	DonetickEnabled bool
 	DonetickURL     string
 	DonetickToken   string
+	// CalendarSyncEnabled makes the Time & Date pill open a month calendar
+	// with the events from a BeaconCal server. CalendarURL is its base
+	// address (as beaconcal.NormalizeURL leaves it) and CalendarAPIKey a
+	// read-only BeaconCal API key, sent as a Bearer token. The key is a
+	// secret: it's never sent to browsers.
+	CalendarSyncEnabled bool
+	CalendarURL         string
+	CalendarAPIKey      string
 }
 
-// String describes the add-ons without the Donetick token.
+// String describes the add-ons without the Donetick token or the
+// BeaconCal API key.
 func (a Addons) String() string {
 	tok := "unset"
 	if a.DonetickToken != "" {
 		tok = "set"
 	}
-	return fmt.Sprintf("{clock:%v format:%s donetick:%v url:%q token:%s}", a.ClockEnabled, a.ClockFormat, a.DonetickEnabled, a.DonetickURL, tok)
+	key := "unset"
+	if a.CalendarAPIKey != "" {
+		key = "set"
+	}
+	return fmt.Sprintf("{clock:%v format:%s donetick:%v url:%q token:%s calendar:%v calendar_url:%q calendar_key:%s}",
+		a.ClockEnabled, a.ClockFormat, a.DonetickEnabled, a.DonetickURL, tok, a.CalendarSyncEnabled, a.CalendarURL, key)
 }
 
-// GoString is String, so %#v doesn't print the token either.
+// GoString is String, so %#v doesn't print the secrets either.
 func (a Addons) GoString() string { return a.String() }
 
 // Clock formats.

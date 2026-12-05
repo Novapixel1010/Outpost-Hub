@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/novapixel1010/outpost-hub/internal/addons"
+	"github.com/novapixel1010/outpost-hub/internal/beaconcal"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/donetick"
 	"github.com/novapixel1010/outpost-hub/internal/store"
@@ -24,6 +25,9 @@ const weatherDeadline = 250 * time.Millisecond
 type headerAddons struct {
 	Clock       bool
 	ClockFormat string
+	// Calendar makes the clock a button that opens the month calendar
+	// (calendar sync is on and set up).
+	Calendar bool
 	// Weather is set only when a WeatherProvider is configured and
 	// answered in time.
 	Weather *addons.WeatherStatus
@@ -36,7 +40,7 @@ func (h headerAddons) Any() bool { return h.Clock || h.Weather != nil }
 func (s *Server) SetWeather(p addons.WeatherProvider) { s.weather = p }
 
 func (s *Server) headerAddons(ctx context.Context, cfg config.Config) headerAddons {
-	h := headerAddons{Clock: cfg.Addons.ClockEnabled, ClockFormat: firstNonEmpty(cfg.Addons.ClockFormat, config.ClockAuto)}
+	h := headerAddons{Clock: cfg.Addons.ClockEnabled, ClockFormat: firstNonEmpty(cfg.Addons.ClockFormat, config.ClockAuto), Calendar: calendarOn(cfg.Addons)}
 	if s.weather != nil {
 		ctx, cancel := context.WithTimeout(ctx, weatherDeadline)
 		defer cancel()
@@ -138,6 +142,10 @@ func (s *Server) addonsResponse(cfg config.Config) map[string]any {
 		"donetick_enabled":   cfg.Addons.DonetickEnabled,
 		"donetick_url":       cfg.Addons.DonetickURL,
 		"donetick_token_set": cfg.Addons.DonetickToken != "",
+		// Likewise the BeaconCal key.
+		"calendar_sync_enabled": cfg.Addons.CalendarSyncEnabled,
+		"calendar_url":          cfg.Addons.CalendarURL,
+		"calendar_api_key_set":  cfg.Addons.CalendarAPIKey != "",
 	}
 }
 
@@ -150,7 +158,9 @@ func (s *Server) handleGetAddons(w http.ResponseWriter, r *http.Request) {
 // handleSaveAddons saves add-on settings (PUT or POST, JSON): any of
 // clock_enabled (bool), clock_format ("auto", "12h" or "24h"),
 // donetick_enabled (bool), donetick_url (http or https) and
-// donetick_token (a new token; "" removes it, leaving it out keeps it).
+// donetick_token (a new token; "" removes it, leaving it out keeps it),
+// calendar_sync_enabled (bool), calendar_url (BeaconCal's http or https
+// address) and calendar_api_key (as donetick_token).
 func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 	if err := checkSameOrigin(r); err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
@@ -166,6 +176,9 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 		DonetickEnabled *bool   `json:"donetick_enabled"`
 		DonetickURL     *string `json:"donetick_url"`
 		DonetickToken   *string `json:"donetick_token"`
+		CalendarSync    *bool   `json:"calendar_sync_enabled"`
+		CalendarURL     *string `json:"calendar_url"`
+		CalendarAPIKey  *string `json:"calendar_api_key"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
 	dec.DisallowUnknownFields()
@@ -173,7 +186,8 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
-	if body.ClockEnabled == nil && body.ClockFormat == nil && body.DonetickEnabled == nil && body.DonetickURL == nil && body.DonetickToken == nil {
+	if body.ClockEnabled == nil && body.ClockFormat == nil && body.DonetickEnabled == nil && body.DonetickURL == nil && body.DonetickToken == nil &&
+		body.CalendarSync == nil && body.CalendarURL == nil && body.CalendarAPIKey == nil {
 		writeError(w, http.StatusBadRequest, "Nothing to save.")
 		return
 	}
@@ -198,6 +212,23 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var calURL, calKey string
+	if body.CalendarURL != nil && strings.TrimSpace(*body.CalendarURL) != "" {
+		u, err := beaconcal.NormalizeURL(*body.CalendarURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "BeaconCal address: "+err.Error()+".")
+			return
+		}
+		calURL = u
+	}
+	if body.CalendarAPIKey != nil {
+		k, err := beaconcal.CleanKey(*body.CalendarAPIKey)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "That doesn’t look like a BeaconCal API key.")
+			return
+		}
+		calKey = k
+	}
 
 	// As with the other settings: only these fields, retried once if a
 	// save lands in between.
@@ -221,8 +252,20 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 			if body.DonetickToken != nil {
 				c.Addons.DonetickToken = dtToken
 			}
+			if body.CalendarSync != nil {
+				c.Addons.CalendarSyncEnabled = *body.CalendarSync
+			}
+			if body.CalendarURL != nil {
+				c.Addons.CalendarURL = calURL
+			}
+			if body.CalendarAPIKey != nil {
+				c.Addons.CalendarAPIKey = calKey
+			}
 			if c.Addons.DonetickEnabled && (c.Addons.DonetickURL == "" || c.Addons.DonetickToken == "") {
 				return errDonetickIncomplete
+			}
+			if c.Addons.CalendarSyncEnabled && (c.Addons.CalendarURL == "" || c.Addons.CalendarAPIKey == "") {
+				return errCalendarIncomplete
 			}
 			return nil
 		})
@@ -230,7 +273,7 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if errors.Is(err, errDonetickIncomplete) {
+	if errors.Is(err, errDonetickIncomplete) || errors.Is(err, errCalendarIncomplete) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -241,7 +284,8 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.db.Get()
 	s.log.Info("add-ons changed", "clock", cfg.Addons.ClockEnabled, "clock_format", cfg.Addons.ClockFormat,
-		"donetick", cfg.Addons.DonetickEnabled, "donetick_url", cfg.Addons.DonetickURL, "donetick_token_set", cfg.Addons.DonetickToken != "")
+		"donetick", cfg.Addons.DonetickEnabled, "donetick_url", cfg.Addons.DonetickURL, "donetick_token_set", cfg.Addons.DonetickToken != "",
+		"calendar", cfg.Addons.CalendarSyncEnabled, "calendar_url", cfg.Addons.CalendarURL, "calendar_key_set", cfg.Addons.CalendarAPIKey != "")
 	res := s.addonsResponse(cfg)
 	// Check Donetick now, so the Admin panel can say whether it works.
 	if a := cfg.Addons; a.DonetickEnabled {
@@ -256,6 +300,21 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 		res["donetick_check"] = check
 	} else {
 		s.donetick.Forget()
+	}
+	// Likewise BeaconCal, for this month in the server's time zone.
+	s.calendar.Forget()
+	if a := cfg.Addons; a.CalendarSyncEnabled {
+		now := time.Now()
+		start, _ := beaconcal.Month(now.Year(), now.Month(), now.Location())
+		days, err := s.calendar.Check(r.Context(), a.CalendarURL, a.CalendarAPIKey, start)
+		check := map[string]any{"ok": err == nil}
+		if err != nil {
+			s.log.Warn("beaconcal check failed", "url", a.CalendarURL, "err", err)
+			check["error"] = err.Error()
+		} else {
+			check["days"] = days
+		}
+		res["calendar_check"] = check
 	}
 	// Lets an open Edit session keep saving: only these settings changed.
 	res["previous_version"] = prev
