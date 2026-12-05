@@ -275,9 +275,12 @@ made by `go run ./tools/rivgen web/rive` from code you can read.
 ### Card animations
 
 A card can have its own Rive character, such as the built-in **Movie
-watcher** (a popcorn-eating film fan) on a Movies or Jellyfin card, or the
-**Ghost**. It peeks over the card's top-right edge while you point at the
-card or focus it with the keyboard. Clicking the card opens the service as
+watcher** (a popcorn-eating film fan) on a Movies or Jellyfin card, the
+**Ghost**, or **Robot2**, a card-sized cousin of HyperNova's
+[robot1](https://github.com/Novapixel1010/hypernova-rive) (white shell, black
+visor, mint eyes, orange belt and antenna beacon) that rises from behind the
+card and waves. It peeks over the card's top-right edge while you point at
+the card or focus it with the keyboard. Clicking the card opens the service as
 usual: the animation never takes the click.
 
 In [Edit mode](#edit-mode), click a card's **✨** button:
@@ -306,6 +309,13 @@ Outpost Hub sets it to true while the card is hovered or focused and false
 afterwards, then pauses the animation. A file without them still works: its
 first animation shows while the card is active. Cards without an animation
 get no canvas at all.
+
+Files driven by **data binding** (view models) instead of state machine
+inputs work too: Outpost Hub binds the file's default view model instance
+and sets a property where there's no input of that name. On a card, the
+boolean properties `active` and `happy` follow the hover or focus, and a
+trigger called `wave` fires each time the card becomes active. The header
+badge sets `hover` and `warning` the same way.
 
 ### Caddy connection
 

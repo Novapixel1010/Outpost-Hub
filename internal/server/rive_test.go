@@ -374,7 +374,7 @@ func TestRiveUploadAndList(t *testing.T) {
 	for _, a := range l.Assets {
 		got = append(got, a.Asset)
 	}
-	if strings.Join(got, ",") != "ghost.riv,movie-watcher.riv,custom:my-movie-watcher-v2.riv" ||
+	if strings.Join(got, ",") != "ghost.riv,movie-watcher.riv,robot2.riv,custom:my-movie-watcher-v2.riv" ||
 		l.Folder != filepath.Join(db.Dir(), "rive") || l.MaxSize != MaxRiveUpload || len(l.Triggers) != 3 {
 		t.Fatalf("list %s", list.Body)
 	}
