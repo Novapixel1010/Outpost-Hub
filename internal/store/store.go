@@ -42,8 +42,8 @@ const (
 	// Caddy admin address to settings, version 3 enable_rive, version 4 the
 	// themes (settings) and per-card Rive animations (services), version 5
 	// the theme slug and the snow setting (base_theme, from version 4, is
-	// left unused in upgraded databases).
-	schemaVersion = 5
+	// left unused in upgraded databases), version 6 the Add-ons settings.
+	schemaVersion = 6
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -64,7 +64,9 @@ var schema = []string{
 		enable_rive       INTEGER NOT NULL DEFAULT 0,
 		rive_theme        TEXT    NOT NULL DEFAULT 'default',
 		theme             TEXT    NOT NULL DEFAULT 'default',
-		snow_enabled      INTEGER
+		snow_enabled      INTEGER,
+		addon_clock_enabled INTEGER NOT NULL DEFAULT 0,
+		addon_clock_format  TEXT    NOT NULL DEFAULT 'auto'
 	) STRICT`,
 	`CREATE TABLE IF NOT EXISTS services (
 		host        TEXT    PRIMARY KEY,
@@ -100,9 +102,12 @@ type State struct {
 	// SnowEnabled turns the snow overlay on or off; nil (NULL) follows
 	// the theme's default.
 	SnowEnabled *bool
-	// hasRive, hasTheme, hasCardRive and hasSnow are false for state read
-	// from a database made before those columns existed (an old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow bool
+	// Addons are the Add-ons tab's settings.
+	Addons config.Addons
+	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
+	// state read from a database made before those columns existed (an
+	// old backup).
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons bool
 }
 
 func stateOf(c config.Config) State {
@@ -118,10 +123,12 @@ func stateOf(c config.Config) State {
 		Theme:            c.Theme,
 		RiveTheme:        c.RiveTheme,
 		SnowEnabled:      c.SnowEnabled,
+		Addons:           c.Addons,
 		hasRive:          true,
 		hasTheme:         true,
 		hasCardRive:      true,
 		hasSnow:          true,
+		hasAddons:        true,
 	}
 }
 
@@ -143,6 +150,10 @@ func (st State) apply(c config.Config) config.Config {
 	}
 	if st.RiveTheme != "" {
 		c.RiveTheme = st.RiveTheme
+	}
+	c.Addons = st.Addons
+	if c.Addons.ClockFormat == "" {
+		c.Addons.ClockFormat = config.ClockAuto
 	}
 	c.Defaults.DefaultGroup = st.DefaultGroup
 	c.Defaults.ShowUnconfigured = st.ShowUnconfigured
@@ -285,14 +296,16 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 	// Older databases lack columns added since. Names and definitions are
 	// constants.
 	for _, col := range []struct{ table, name, def string }{
-		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},      // version 2
-		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"}, // version 2
-		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},        // version 3
-		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},    // version 4
-		{"settings", "theme", "TEXT NOT NULL DEFAULT 'default'"},         // version 5
-		{"settings", "snow_enabled", "INTEGER"},                          // version 5
-		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},           // version 4
-		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},    // version 4
+		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},        // version 2
+		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"},   // version 2
+		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},          // version 3
+		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},      // version 4
+		{"settings", "theme", "TEXT NOT NULL DEFAULT 'default'"},           // version 5
+		{"settings", "snow_enabled", "INTEGER"},                            // version 5
+		{"settings", "addon_clock_enabled", "INTEGER NOT NULL DEFAULT 0"},  // version 6
+		{"settings", "addon_clock_format", "TEXT NOT NULL DEFAULT 'auto'"}, // version 6
+		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},             // version 4
+		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},      // version 4
 	} {
 		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
@@ -370,6 +383,9 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	if st.hasCardRive, err = hasColumn(ctx, q, "services", "rive_asset"); err != nil {
 		return State{}, 0, err
 	}
+	if st.hasAddons, err = hasColumn(ctx, q, "settings", "addon_clock_enabled"); err != nil {
+		return State{}, 0, err
+	}
 	// Column names are constants.
 	caddyCol, riveCol, themeCols, snowCol := "''", "0", "'', ''", "NULL"
 	if hasCaddy {
@@ -397,6 +413,13 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, 0, errors.New("settings are missing")
+	}
+	if err == nil && st.hasAddons {
+		err = q.QueryRowContext(ctx, `SELECT addon_clock_enabled, addon_clock_format FROM settings WHERE id = 1`).
+			Scan(&st.Addons.ClockEnabled, &st.Addons.ClockFormat)
+	}
+	if !config.ValidClockFormat(st.Addons.ClockFormat) {
+		st.Addons.ClockFormat = config.ClockAuto
 	}
 	if err != nil {
 		return State{}, 0, fmt.Errorf("read settings: %w", err)
@@ -442,17 +465,20 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive, theme, rive_theme, snow_enabled)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive, theme, rive_theme, snow_enabled,
+			addon_clock_enabled, addon_clock_format)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			title = excluded.title, group_order = excluded.group_order,
 			default_group = excluded.default_group,
 			show_unconfigured = excluded.show_unconfigured, revision = excluded.revision,
 			caddy_admin_url = excluded.caddy_admin_url, enable_rive = excluded.enable_rive,
 			theme = excluded.theme, rive_theme = excluded.rive_theme,
-			snow_enabled = excluded.snow_enabled`,
+			snow_enabled = excluded.snow_enabled,
+			addon_clock_enabled = excluded.addon_clock_enabled, addon_clock_format = excluded.addon_clock_format`,
 		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL, next.EnableRive,
 		orDefault(next.Theme, config.DefaultTheme), orDefault(next.RiveTheme, config.DefaultRiveTheme), next.SnowEnabled,
+		next.Addons.ClockEnabled, orDefault(next.Addons.ClockFormat, config.ClockAuto),
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
 	}
