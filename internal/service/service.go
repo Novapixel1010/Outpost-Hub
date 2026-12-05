@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -35,7 +36,13 @@ type Item struct {
 	// (see config.Service).
 	RiveAsset   string `json:"rive_asset,omitempty"`
 	RiveTrigger string `json:"rive_trigger,omitempty"`
-	order       int
+	// Custom marks a link card added in Edit mode; its Host is
+	// "custom/<id>" (see config.CustomCardKey) and Domain is the host
+	// name of its URL, shown on the card instead.
+	Custom bool   `json:"custom,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Domain string `json:"domain,omitempty"`
+	order  int
 }
 
 // Group is a titled set of cards.
@@ -72,6 +79,13 @@ func Build(cfg config.Config, hosts []caddy.Host, discoveryErr error) Dashboard 
 			continue
 		}
 		items[host] = apply(Item{Host: host}, ov, defaultGroup)
+	}
+	// Custom cards sit alongside; their keys can't clash with host names.
+	for id, c := range cfg.CustomCards {
+		if c.Hidden {
+			continue
+		}
+		items[config.CustomCardKey(id)] = customItem(id, c, defaultGroup)
 	}
 
 	byGroup := map[string][]Item{}
@@ -113,6 +127,25 @@ func apply(it Item, ov config.Service, defaultGroup string) Item {
 	it.order = ov.Order
 	if ov.URL != "" {
 		it.URL = ov.URL
+	}
+	return it
+}
+
+func customItem(id string, c config.CustomCard, defaultGroup string) Item {
+	it := Item{
+		Host:        config.CustomCardKey(id),
+		Name:        c.Title,
+		URL:         c.URL,
+		Group:       firstNonEmpty(strings.TrimSpace(c.Group), defaultGroup),
+		Icon:        c.Icon,
+		IconRef:     c.Icon,
+		Description: c.Description,
+		Custom:      true,
+		ID:          id,
+		order:       c.Order,
+	}
+	if u, err := url.Parse(c.URL); err == nil {
+		it.Domain = u.Hostname()
 	}
 	return it
 }

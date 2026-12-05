@@ -27,6 +27,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/auth"
 	"github.com/novapixel1010/outpost-hub/internal/caddy"
 	"github.com/novapixel1010/outpost-hub/internal/config"
+	"github.com/novapixel1010/outpost-hub/internal/donetick"
 	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/service"
 	"github.com/novapixel1010/outpost-hub/internal/store"
@@ -38,6 +39,12 @@ type Dashboarder interface {
 	Dashboard(ctx context.Context) service.Dashboard
 	Editor(ctx context.Context) service.Editor
 	SaveLayout(ctx context.Context, l service.Layout) error
+	// Custom cards (see cards.go).
+	Cards() []service.Item
+	CardByID(id string) (service.Item, bool)
+	CreateCard(ctx context.Context, in service.CardInput) (string, error)
+	UpdateCard(ctx context.Context, id string, in service.CardInput) error
+	DeleteCard(ctx context.Context, id, version string) error
 }
 
 // Server is the HTTP front end.
@@ -62,6 +69,8 @@ type Server struct {
 	// weather feeds the header's weather slot; nil (the default) leaves
 	// it out. See SetWeather and internal/addons.
 	weather addons.WeatherProvider
+	// donetick caches the Donetick add-on's top tasks.
+	donetick *donetick.Cache
 }
 
 // New wires routes and parses the embedded templates. db holds the
@@ -70,6 +79,10 @@ type Server struct {
 // data and backups require signing in through authn.
 func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Store, authn *auth.Authenticator, version string, log *slog.Logger) (*Server, error) {
 	s := &Server{dash: dash, db: db, cfg: cfg, icons: iconStore, auth: authn, version: version, log: log, mux: http.NewServeMux()}
+	s.donetick = donetick.NewCache(&http.Client{Timeout: donetick.Timeout})
+	s.donetick.OnError = func(base string, err error) {
+		s.log.Warn("donetick: couldn't load tasks", "url", base, "err", err)
+	}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"iconURL":        s.iconURL,
 		"initial":        initial,
@@ -101,6 +114,10 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	protected := func(h http.HandlerFunc) http.Handler { return authn.Require(h) }
 	s.mux.Handle("GET /api/layout", protected(s.handleGetLayout))
 	s.mux.Handle("PUT /api/layout", protected(s.handlePutLayout))
+	s.mux.Handle("GET /api/cards", protected(s.handleListCards))
+	s.mux.Handle("POST /api/cards", protected(s.handleCreateCard))
+	s.mux.Handle("PUT /api/cards/{id}", protected(s.handleUpdateCard))
+	s.mux.Handle("DELETE /api/cards/{id}", protected(s.handleDeleteCard))
 	s.mux.Handle("POST /api/icons", protected(s.handleUploadIcon))
 	s.mux.Handle("PUT /api/settings", protected(s.handlePutSettings))
 	s.mux.Handle("PUT /api/auth/password", protected(s.handleChangePassword))
@@ -177,9 +194,12 @@ type pageData struct {
 	// Addons is the header's add-on area (clock, future weather).
 	Addons       headerAddons
 	AddonCatalog []addons.Info
-	EnableRive   bool
-	RiveTheme    string
-	RiveThemes   []string
+	// Tasks is the Donetick add-on's list above the first group; nil
+	// leaves it out.
+	Tasks      *taskSection
+	EnableRive bool
+	RiveTheme  string
+	RiveThemes []string
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +221,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		SnowSetting:    snowSetting(cfg),
 		Addons:         s.headerAddons(r.Context(), cfg),
 		AddonCatalog:   addons.Catalog,
+		Tasks:          s.taskSection(r.Context(), cfg),
 		Rive:           rive,
 		RiveCards:      riveCards,
 		EnableRive:     cfg.EnableRive,
@@ -513,14 +534,19 @@ func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
-// cleanupIcons removes uploaded icons no service uses any more.
+// cleanupIcons removes uploaded icons no service or custom card uses any
+// more.
 func (s *Server) cleanupIcons() {
 	if s.icons == nil {
 		return
 	}
 	keep := map[string]bool{}
-	for _, svc := range s.db.Get().Services {
+	cfg := s.db.Get()
+	for _, svc := range cfg.Services {
 		keep[svc.Icon] = true
+	}
+	for _, c := range cfg.CustomCards {
+		keep[c.Icon] = true
 	}
 	n, err := s.icons.Cleanup(keep, iconGrace)
 	if err != nil {

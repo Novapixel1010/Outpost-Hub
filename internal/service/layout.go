@@ -39,6 +39,10 @@ func BuildEditor(cfg config.Config, version string, hosts []caddy.Host, discover
 		ov.Hidden = false
 		all.Services[host] = ov
 	}
+	for id, c := range all.CustomCards {
+		c.Hidden = false
+		all.CustomCards[id] = c
+	}
 	var hidden []Item
 	for _, g := range Build(all, hosts, nil).Groups {
 		for _, it := range g.Services {
@@ -121,7 +125,21 @@ const OrderStep = 10
 // placed: it must be discovered or already have a config entry. iconOK
 // reports whether an icon reference may be stored, riveOK whether a card
 // animation may; "" (none) is always allowed.
-func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, iconOK, riveOK func(ref string) bool) error {
+//
+// Keys starting with config.CustomCardPrefix name custom cards; they are
+// known when the card exists, and their changes go to cfg.CustomCards,
+// never to cfg.Services.
+func ApplyLayout(cfg *config.Config, l Layout, knownHost func(host string) bool, iconOK, riveOK func(ref string) bool) error {
+	customID := func(key string) (string, bool) {
+		return strings.CutPrefix(key, config.CustomCardPrefix)
+	}
+	known := func(key string) bool {
+		if id, ok := customID(key); ok {
+			_, exists := cfg.CustomCards[id]
+			return exists
+		}
+		return knownHost(key)
+	}
 	// Validate everything before changing anything.
 	renames := map[string]string{}
 	for _, r := range l.Renames {
@@ -210,6 +228,9 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		if err != nil {
 			return invalid("%v", err)
 		}
+		if _, custom := customID(h); custom && clean == "" {
+			return invalid("the title of %q is required", h)
+		}
 		setNames[h] = clean
 	}
 
@@ -225,6 +246,12 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		asset, err := config.CleanRiveAsset(cr.Asset)
 		if err != nil {
 			return invalid("%v", err)
+		}
+		if _, custom := customID(h); custom {
+			if asset != "" {
+				return invalid("custom card %q can't have a Rive animation", h)
+			}
+			continue
 		}
 		if asset != "" && (riveOK == nil || !riveOK(asset)) {
 			return invalid("there's no Rive animation %q", asset)
@@ -248,6 +275,14 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 
 	for i, name := range names {
 		for j, h := range hosts[i] {
+			if id, ok := customID(h); ok {
+				c := cfg.CustomCards[id]
+				c.Group = name
+				c.Order = (j + 1) * OrderStep
+				c.Hidden = false
+				cfg.CustomCards[id] = c
+				continue
+			}
 			s := cfg.Services[h]
 			s.Group = name
 			s.Order = (j + 1) * OrderStep
@@ -256,6 +291,12 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		}
 	}
 	for _, h := range hide {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.Hidden = true
+			cfg.CustomCards[id] = c
+			continue
+		}
 		s, ok := cfg.Services[h]
 		if !ok && !cfg.Defaults.ShowUnconfigured {
 			// Already off the dashboard; don't add an entry just to say so.
@@ -266,6 +307,12 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 	}
 
 	for h, name := range setNames {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.Title = name
+			cfg.CustomCards[id] = c
+			continue
+		}
 		s, ok := cfg.Services[h]
 		if !ok && name == "" {
 			continue
@@ -282,6 +329,12 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		cfg.Services[h] = s
 	}
 	for h, ref := range setIcons {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.Icon = ref
+			cfg.CustomCards[id] = c
+			continue
+		}
 		s, ok := cfg.Services[h]
 		if !ok && ref == "" {
 			continue // nothing to remove
@@ -295,6 +348,9 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 	used := map[string]bool{}
 	for _, s := range cfg.Services {
 		used[effectiveGroup(s, cfg)] = true
+	}
+	for _, c := range cfg.CustomCards {
+		used[effectiveGroup(config.Service{Group: c.Group}, cfg)] = true
 	}
 	var order []string
 	listed := map[string]bool{}

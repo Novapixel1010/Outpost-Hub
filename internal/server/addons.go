@@ -12,6 +12,7 @@ import (
 
 	"github.com/novapixel1010/outpost-hub/internal/addons"
 	"github.com/novapixel1010/outpost-hub/internal/config"
+	"github.com/novapixel1010/outpost-hub/internal/donetick"
 	"github.com/novapixel1010/outpost-hub/internal/store"
 )
 
@@ -48,6 +49,84 @@ func (s *Server) headerAddons(ctx context.Context, cfg config.Config) headerAddo
 	return h
 }
 
+// maxDonetickToken bounds the API token's length.
+const maxDonetickToken = 512
+
+// donetickWait is how long a page load waits for Donetick's first answer
+// (later loads use the cached one, refreshed in the background).
+const donetickWait = 800 * time.Millisecond
+
+var errDonetickIncomplete = errors.New("To turn Donetick on, enter its address and an API token.")
+
+// taskSection is the "Important tasks" list above the first group.
+type taskSection struct {
+	Link  string // Donetick's address, for "Open Donetick"
+	Items []taskItem
+}
+
+type taskItem struct {
+	Name     string
+	Priority int
+	DueISO   string // for <time datetime>; "" without a due date
+	DueLabel string // "Overdue", "Due today", "Due Mon, Dec 7"…
+	Overdue  bool
+}
+
+// taskSection returns the top Donetick tasks, or nil when the add-on is
+// off, not set up, failing or has nothing to do. It never waits long.
+func (s *Server) taskSection(ctx context.Context, cfg config.Config) *taskSection {
+	a := cfg.Addons
+	if !a.DonetickEnabled || a.DonetickURL == "" || a.DonetickToken == "" {
+		return nil
+	}
+	tasks, _, ok := s.donetick.Top(ctx, a.DonetickURL, a.DonetickToken, donetickWait)
+	if !ok || len(tasks) == 0 {
+		return nil
+	}
+	now := time.Now()
+	sec := &taskSection{Link: a.DonetickURL}
+	for _, t := range tasks {
+		it := taskItem{Name: t.Name, Priority: t.Priority}
+		if !t.Due.IsZero() {
+			due := t.Due.In(now.Location())
+			it.DueISO = due.Format(time.RFC3339)
+			it.Overdue = due.Before(now)
+			it.DueLabel = dueLabel(due, now)
+		}
+		sec.Items = append(sec.Items, it)
+	}
+	return sec
+}
+
+// dueLabel describes a due date relative to now, by calendar day.
+func dueLabel(due, now time.Time) string {
+	y, m, d := now.Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
+	dy, dm, dd := due.Date()
+	days := int(time.Date(dy, dm, dd, 0, 0, 0, 0, now.Location()).Sub(today).Hours() / 24)
+	switch {
+	case due.Before(now) && days < 0:
+		if days == -1 {
+			return "Overdue since yesterday"
+		}
+		if dy != y {
+			return "Overdue since " + due.Format("Jan 2, 2006")
+		}
+		return "Overdue since " + due.Format("Jan 2")
+	case due.Before(now):
+		return "Overdue"
+	case days == 0:
+		return "Due today"
+	case days == 1:
+		return "Due tomorrow"
+	case days < 7:
+		return "Due " + due.Format("Monday")
+	case dy == y:
+		return "Due " + due.Format("Mon, Jan 2")
+	}
+	return "Due " + due.Format("Jan 2, 2006")
+}
+
 // addonsResponse is the Add-ons tab's data.
 func (s *Server) addonsResponse(cfg config.Config) map[string]any {
 	return map[string]any{
@@ -55,6 +134,10 @@ func (s *Server) addonsResponse(cfg config.Config) map[string]any {
 		"clock_enabled": cfg.Addons.ClockEnabled,
 		"clock_format":  firstNonEmpty(cfg.Addons.ClockFormat, config.ClockAuto),
 		"clock_formats": config.ClockFormats,
+		// The token itself never leaves the server: only whether it's set.
+		"donetick_enabled":   cfg.Addons.DonetickEnabled,
+		"donetick_url":       cfg.Addons.DonetickURL,
+		"donetick_token_set": cfg.Addons.DonetickToken != "",
 	}
 }
 
@@ -65,7 +148,9 @@ func (s *Server) handleGetAddons(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSaveAddons saves add-on settings (PUT or POST, JSON): any of
-// clock_enabled (bool) and clock_format ("auto", "12h" or "24h").
+// clock_enabled (bool), clock_format ("auto", "12h" or "24h"),
+// donetick_enabled (bool), donetick_url (http or https) and
+// donetick_token (a new token; "" removes it, leaving it out keeps it).
 func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 	if err := checkSameOrigin(r); err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
@@ -76,8 +161,11 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ClockEnabled *bool   `json:"clock_enabled"`
-		ClockFormat  *string `json:"clock_format"`
+		ClockEnabled    *bool   `json:"clock_enabled"`
+		ClockFormat     *string `json:"clock_format"`
+		DonetickEnabled *bool   `json:"donetick_enabled"`
+		DonetickURL     *string `json:"donetick_url"`
+		DonetickToken   *string `json:"donetick_token"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
 	dec.DisallowUnknownFields()
@@ -85,13 +173,30 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
-	if body.ClockEnabled == nil && body.ClockFormat == nil {
+	if body.ClockEnabled == nil && body.ClockFormat == nil && body.DonetickEnabled == nil && body.DonetickURL == nil && body.DonetickToken == nil {
 		writeError(w, http.StatusBadRequest, "Nothing to save.")
 		return
 	}
 	if body.ClockFormat != nil && !config.ValidClockFormat(*body.ClockFormat) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Unknown clock format %q: choose one of %s.", *body.ClockFormat, strings.Join(config.ClockFormats, ", ")))
 		return
+	}
+
+	var dtURL, dtToken string
+	if body.DonetickURL != nil && strings.TrimSpace(*body.DonetickURL) != "" {
+		u, err := donetick.NormalizeURL(*body.DonetickURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Donetick address: "+err.Error()+".")
+			return
+		}
+		dtURL = u
+	}
+	if body.DonetickToken != nil {
+		dtToken = strings.TrimSpace(*body.DonetickToken)
+		if len(dtToken) > maxDonetickToken || strings.ContainsAny(dtToken, "\r\n\x00") {
+			writeError(w, http.StatusBadRequest, "That doesn't look like a Donetick API token.")
+			return
+		}
 	}
 
 	// As with the other settings: only these fields, retried once if a
@@ -107,11 +212,27 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 			if body.ClockFormat != nil {
 				c.Addons.ClockFormat = *body.ClockFormat
 			}
+			if body.DonetickEnabled != nil {
+				c.Addons.DonetickEnabled = *body.DonetickEnabled
+			}
+			if body.DonetickURL != nil {
+				c.Addons.DonetickURL = dtURL
+			}
+			if body.DonetickToken != nil {
+				c.Addons.DonetickToken = dtToken
+			}
+			if c.Addons.DonetickEnabled && (c.Addons.DonetickURL == "" || c.Addons.DonetickToken == "") {
+				return errDonetickIncomplete
+			}
 			return nil
 		})
 		if !errors.Is(err, store.ErrConflict) || attempt == 1 {
 			break
 		}
+	}
+	if errors.Is(err, errDonetickIncomplete) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if err != nil {
 		s.log.Error("save add-ons", "err", err)
@@ -119,8 +240,23 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.db.Get()
-	s.log.Info("add-ons changed", "clock", cfg.Addons.ClockEnabled, "clock_format", cfg.Addons.ClockFormat)
+	s.log.Info("add-ons changed", "clock", cfg.Addons.ClockEnabled, "clock_format", cfg.Addons.ClockFormat,
+		"donetick", cfg.Addons.DonetickEnabled, "donetick_url", cfg.Addons.DonetickURL, "donetick_token_set", cfg.Addons.DonetickToken != "")
 	res := s.addonsResponse(cfg)
+	// Check Donetick now, so the Admin panel can say whether it works.
+	if a := cfg.Addons; a.DonetickEnabled {
+		top, total, err := s.donetick.Check(r.Context(), a.DonetickURL, a.DonetickToken)
+		check := map[string]any{"ok": err == nil}
+		if err != nil {
+			s.log.Warn("donetick check failed", "url", a.DonetickURL, "err", err)
+			check["error"] = err.Error()
+		} else {
+			check["tasks"], check["shown"] = total, len(top)
+		}
+		res["donetick_check"] = check
+	} else {
+		s.donetick.Forget()
+	}
 	// Lets an open Edit session keep saving: only these settings changed.
 	res["previous_version"] = prev
 	res["version"] = s.db.Version()

@@ -29,6 +29,7 @@ type Info struct {
 // Catalog lists the add-ons in the order the Admin panel shows them.
 var Catalog = []Info{
 	{ID: "clock", Name: "Time & Date", Description: "Display live local time and date next to the dashboard title.", Available: true},
+	{ID: "donetick", Name: "Donetick", Description: "Show the top 3 tasks from Donetick above the first group.", Available: true},
 	{ID: "weather", Name: "Weather", Description: "Current conditions and temperature next to the clock.", Available: false},
 }
 

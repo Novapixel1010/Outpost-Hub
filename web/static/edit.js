@@ -11,6 +11,7 @@
   var saving = false;
   var dragHost = null;
   var nextGroupId = 1;
+  var cardsSaved = false; // a custom card was added, changed or deleted while editing
 
   document.addEventListener("DOMContentLoaded", function () {
     startBtn = document.getElementById("edit-start");
@@ -44,6 +45,7 @@
     });
     setupIconDialog();
     setupRiveDialog();
+    setupCardDialog();
     // A fresh install: ask for the admin password straight away.
     if (setupRequired()) openSetup(null);
     document.addEventListener("keydown", function (e) {
@@ -88,6 +90,11 @@
     if (dirty && !window.confirm("Discard your unsaved layout changes?")) return;
     state = null;
     dirty = false;
+    if (cardsSaved) {
+      // Custom cards are saved as soon as they're added or changed; show them.
+      location.reload();
+      return;
+    }
     setMode(false);
     startBtn.focus();
   }
@@ -106,6 +113,7 @@
   }
 
   function showError(msg, withReload) {
+    errBox.classList.remove("is-notice");
     errBox.textContent = "";
     errBox.hidden = !msg;
     if (!msg) return;
@@ -136,7 +144,8 @@
     return {
       host: s.host, name: s.name, origName: s.name, icon: s.icon || "", iconRef: s.icon_ref || "", iconChanged: false,
       riveAsset: s.rive_asset || "", riveTrigger: s.rive_trigger || "hover", riveChanged: false,
-      description: s.description || "", group: s.group
+      description: s.description || "", group: s.group,
+      custom: !!s.custom, id: s.id || "", url: s.url || "", domain: s.domain || ""
     };
   }
 
@@ -387,6 +396,11 @@
     }
     frag.appendChild(hiddenSection);
 
+    // Add card: always last, below everything else in Edit mode.
+    var addCard = el("button", { type: "button", id: "add-card", class: "btn btn-primary add-card", "data-focus": "addcard" }, "+ Add card");
+    addCard.addEventListener("click", function () { openCardDialog(null); });
+    frag.appendChild(el("div", { class: "add-card-row" }, [addCard]));
+
     editor.textContent = "";
     editor.appendChild(frag);
     attachIconFallbacks(editor);
@@ -420,7 +434,7 @@
       el("div", { class: "card-controls" }, [
         iconButton("↑", "Move “" + it.name + "” up", "up:" + it.host, i === 0, function () { shift(it.host, -1); }),
         iconButton("↓", "Move “" + it.name + "” down", "down:" + it.host, i === g.items.length - 1, function () { shift(it.host, 1); }),
-        riveButton(it),
+        it.custom ? cardEditButton(it) : riveButton(it),
         select,
         hide
       ])
@@ -439,7 +453,8 @@
     });
     var li = el("li", { class: "card edit-card is-hidden", draggable: "true", "data-host": it.host }, [
       cardBody(it),
-      el("div", { class: "card-controls" }, state.groups.length ? [select, btn] : [btn])
+      el("div", { class: "card-controls" }, (state.groups.length ? [select, btn] : [btn])
+        .concat(it.custom ? [cardEditButton(it)] : []))
     ]);
     draggable(li, it.host);
     return li;
@@ -454,7 +469,7 @@
       icon = btn;
     }
     var nameEl;
-    if (editableIcon) {
+    if (editableIcon && !it.custom) {
       nameEl = el("input", {
         type: "text", class: "name name-input", value: it.name, maxlength: "100", spellcheck: "false",
         "aria-label": "Name of " + it.host, "data-focus": "name:" + it.host,
@@ -475,7 +490,12 @@
     }
     var text = el("span", { class: "text" }, [nameEl]);
     if (it.description) text.appendChild(el("span", { class: "desc" }, it.description));
-    text.appendChild(el("span", { class: "host" }, it.host));
+    if (it.custom) {
+      // A custom card's title is changed in its Edit dialog.
+      text.appendChild(el("span", { class: "host", title: it.url }, it.domain || it.url));
+    } else {
+      text.appendChild(el("span", { class: "host" }, it.host));
+    }
     return el("div", { class: "card-body" }, [icon, text]);
   }
 
@@ -500,6 +520,264 @@
     var icon = el("span", { class: "icon", "data-letter": initial(name) });
     if (src) icon.appendChild(el("img", { src: src, alt: "", width: "40", height: "40" }));
     return icon;
+  }
+
+  // ---- custom cards (Add card / Edit card) ----
+  //
+  // Custom cards are saved through /api/cards as soon as the dialog is
+  // submitted, against the version the editor started from, and the
+  // editor's working copy follows along, so unsaved layout changes are
+  // kept. Moving, hiding and icons then work like any other card.
+
+  var cardDlg = null, cardItem = null, cardBusy = false, cardIconSeq = 0;
+
+  function cpart(role) { return cardDlg.querySelector('[data-role="' + role + '"]'); }
+  function cfield(name) { return cardDlg.querySelector('[name="' + name + '"]'); }
+
+  function cardEditButton(it) {
+    return iconButton("✎", "Edit “" + it.name + "”", "cardedit:" + it.host, false, function () { openCardDialog(it); });
+  }
+
+  function cardError(msg) {
+    var box = cpart("error");
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+
+  function cardStatus(msg) { cpart("status").textContent = msg; }
+
+  function setupCardDialog() {
+    cardDlg = document.getElementById("card-dialog");
+    if (!cardDlg) return;
+    cpart("form").addEventListener("submit", function (e) {
+      e.preventDefault();
+      submitCard();
+    });
+    cpart("cancel").addEventListener("click", function () { cardDlg.close("cancel"); });
+    cpart("delete").addEventListener("click", deleteCard);
+    cfield("icon").addEventListener("input", showCardIcon);
+    ["title", "url"].forEach(function (n) { cfield(n).addEventListener("input", function () { cardError(""); }); });
+    cfield("title").addEventListener("input", showCardIcon);
+    cpart("icon-file").addEventListener("change", function () {
+      var f = cpart("icon-file").files[0];
+      if (f) uploadCardIcon(f);
+    });
+    cardDlg.addEventListener("close", function () {
+      var it = cardItem;
+      cardItem = null;
+      cardIconSeq++;
+      if (!state) return;
+      var b = editor.querySelector('[data-focus="' + (it && findItem(it.host) ? "cardedit:" + it.host : "addcard") + '"]');
+      if (b && cardDlg.returnValue !== "saved") b.focus();
+    });
+  }
+
+  function openCardDialog(it) {
+    if (!cardDlg || typeof cardDlg.showModal !== "function" || !state) return;
+    cardItem = it;
+    cardDlg.returnValue = "";
+    cpart("title").textContent = it ? "Edit card" : "Add card";
+    cpart("submit").textContent = it ? "Save card" : "Add card";
+    cpart("delete").hidden = !it;
+    var at = it ? findItem(it.host) : null;
+    var hidden = !!at && at.group === null;
+    cfield("title").value = it ? it.name : "";
+    cfield("url").value = it ? it.url : "";
+    cfield("group").value = !at ? "" : hidden ? it.group : at.group.name.trim();
+    cfield("icon").value = it ? it.iconRef : "";
+    cfield("description").value = it ? it.description : "";
+    cfield("hidden").checked = !!hidden;
+    cfield("group").placeholder = state.defaultGroup || "Services";
+    var list = cpart("groups");
+    list.textContent = "";
+    state.groups.forEach(function (g) {
+      if (g.name.trim()) list.appendChild(el("option", { value: g.name.trim() }));
+    });
+    cpart("icon-file").value = "";
+    cardStatus("");
+    cardError("");
+    setCardBusy(false);
+    showCardIcon();
+    cardDlg.showModal();
+    cfield("title").focus();
+  }
+
+  function setCardBusy(on) {
+    cardBusy = on;
+    ["submit", "delete", "cancel"].forEach(function (r) { cpart(r).disabled = on; });
+  }
+
+  // The preview in the dialog: an uploaded or bundled icon, else the letter.
+  function showCardIcon() {
+    var v = cfield("icon").value.trim();
+    var src = "";
+    if (/^\/icons\/[A-Za-z0-9._-]+$/.test(v) || /^https?:\/\//i.test(v)) src = v;
+    else if (/^[a-z0-9][a-z0-9._-]*$/i.test(v)) src = "/static/icons/" + v.toLowerCase() + (/\.[a-z]+$/i.test(v) ? "" : ".svg");
+    var slot = cpart("icon-preview");
+    slot.textContent = "";
+    slot.dataset.letter = initial(cfield("title").value);
+    if (src) {
+      var img = el("img", { src: src, alt: "", width: "36", height: "36" });
+      img.addEventListener("error", function () { img.remove(); });
+      slot.appendChild(img);
+    }
+  }
+
+  function uploadCardIcon(file) {
+    cardError("");
+    if (file.size > MAX_UPLOAD) {
+      cardError("That file is " + kb(file.size) + ". Images can be at most 5 MB.");
+      return;
+    }
+    var seq = ++cardIconSeq;
+    var fd = new FormData();
+    fd.append("name", cfield("title").value.trim() || "card");
+    fd.append("file", file);
+    cardStatus("Uploading icon…");
+    fetch("/api/icons", { method: "POST", body: fd, headers: { Accept: "application/json" } })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (seq !== cardIconSeq) return;
+          if (r.status === 401) { setSignedIn(false); throw new Error("Your session ended. Sign in again, then try once more."); }
+          if (!r.ok) throw new Error(d.error || "Upload failed (" + r.status + ").");
+          cfield("icon").value = d.icon;
+          showCardIcon();
+          cardStatus("Icon uploaded" + (d.resized ? " and resized to " + d.width + "×" + d.height + " px." : "."));
+        });
+      })
+      .catch(function (err) {
+        if (seq !== cardIconSeq) return;
+        cardStatus("");
+        cardError(err instanceof TypeError ? "Couldn’t reach Outpost Hub. Check the connection and try again." : err.message);
+      });
+  }
+
+  function cardRequest(method, url, body) {
+    return fetch(url, {
+      method: method,
+      headers: body ? { "Content-Type": "application/json", Accept: "application/json" } : { Accept: "application/json" },
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (r.ok) return d;
+        if (r.status === 401) {
+          setSignedIn(false);
+          throw new Error("Your session ended. Close this, sign in again, and try once more.");
+        }
+        throw new Error(d.error || "Saving failed (" + r.status + ").");
+      });
+    }, function () {
+      throw new Error("Couldn’t reach Outpost Hub, so nothing was saved. Check the connection and try again.");
+    });
+  }
+
+  function submitCard() {
+    if (cardBusy || !state) return;
+    cardError("");
+    var title = cfield("title").value.trim();
+    var url = cfield("url").value.trim();
+    if (!title) {
+      cardError("Give the card a title.");
+      cfield("title").focus();
+      return;
+    }
+    if (!/^https?:\/\/[^\s/?#]+/i.test(url)) {
+      cardError("The URL must start with http:// or https:// and include a host, like https://example.com.");
+      cfield("url").focus();
+      return;
+    }
+    var body = {
+      title: title,
+      url: url,
+      group: cfield("group").value.trim(),
+      icon: cfield("icon").value.trim(),
+      description: cfield("description").value.trim(),
+      hidden: cfield("hidden").checked,
+      version: state.version
+    };
+    var editing = cardItem;
+    setCardBusy(true);
+    cardStatus("Saving…");
+    cardRequest(editing ? "PUT" : "POST", editing ? "/api/cards/" + encodeURIComponent(editing.id) : "/api/cards", body)
+      .then(function (d) {
+        if (!state) return;
+        state.version = d.version;
+        cardsSaved = true;
+        placeCard(d.card, editing);
+        cardDlg.close("saved");
+        render("cardedit:" + d.card.host);
+        showNotice(editing ? "“" + d.card.name + "” saved." : "“" + d.card.name + "” added" + (d.card.hidden ? " as a hidden card." : "."));
+      })
+      .catch(function (err) {
+        cardStatus("");
+        cardError(err.message);
+      })
+      .then(function () { setCardBusy(false); });
+  }
+
+  function deleteCard() {
+    var it = cardItem;
+    if (!it || cardBusy || !state) return;
+    if (!window.confirm("Delete “" + it.name + "”? This can’t be undone.")) return;
+    setCardBusy(true);
+    cardStatus("Deleting…");
+    cardRequest("DELETE", "/api/cards/" + encodeURIComponent(it.id) + "?version=" + encodeURIComponent(state.version))
+      .then(function (d) {
+        state.version = d.version;
+        cardsSaved = true;
+        var at = findItem(it.host);
+        if (at) at.list.splice(at.index, 1);
+        cardDlg.close("saved");
+        render("addcard");
+        showNotice("“" + it.name + "” deleted.");
+      })
+      .catch(function (err) {
+        cardStatus("");
+        cardError(err.message);
+      })
+      .then(function () { setCardBusy(false); });
+  }
+
+  // Puts the saved card c into the working copy: in place when its group
+  // and visibility didn't change, else last in its group (or hidden).
+  function placeCard(c, old) {
+    var it = item(c);
+    it.icon = c.icon || "";
+    var at = old ? findItem(old.host) : null;
+    var target = null;
+    if (!c.hidden) {
+      for (var i = 0; i < state.groups.length; i++) {
+        if (state.groups[i].name.trim() === c.group) { target = state.groups[i]; break; }
+      }
+      if (!target) {
+        target = { id: nextGroupId++, orig: null, name: c.group, items: [] };
+        state.groups.push(target);
+      }
+    }
+    if (at && at.group === target) {
+      at.list[at.index] = it;
+      return;
+    }
+    if (at) at.list.splice(at.index, 1);
+    if (target) target.items.push(it);
+    else {
+      state.hidden.push(it);
+      state.showHidden = true;
+    }
+  }
+
+  // A short confirmation in the edit bar (role=alert box, not an error).
+  function showNotice(msg) {
+    showError("");
+    errBox.textContent = msg;
+    errBox.hidden = false;
+    errBox.classList.add("is-notice");
+    bar.hidden = false;
+    clearTimeout(showNotice.t);
+    showNotice.t = setTimeout(function () {
+      if (errBox.classList.contains("is-notice")) { errBox.hidden = true; errBox.textContent = ""; }
+      errBox.classList.remove("is-notice");
+    }, 4000);
   }
 
   // ---- icon upload dialog ----
@@ -1053,12 +1331,20 @@
     var clock = form.elements.clock_enabled;
     var format = form.elements.clock_format;
     var options = form.querySelector('[data-role="clock-options"]');
+    var dtOn = form.elements.donetick_enabled;
+    var dtURL = form.elements.donetick_url;
+    var dtToken = form.elements.donetick_token;
+    var dtOptions = form.querySelector('[data-role="donetick-options"]');
+    var dtClear = form.querySelector('[data-role="donetick-clear"]');
+    var dtCheck = form.querySelector('[data-role="donetick-check"]');
     var submit = form.querySelector('[data-role="submit"]');
     var status = form.querySelector('[data-role="status"]');
     var error = form.querySelector('[data-role="error"]');
     // What the page was rendered with, and what's saved now.
     var shown = { clock: clock.checked, format: format.value };
-    var saved = { clock: clock.checked, format: format.value };
+    // Donetick's settings come from GET /api/addons (they're not in the
+    // page markup, which everyone can see).
+    var saved = { clock: clock.checked, format: format.value, dtOn: false, dtURL: "", dtTokenSet: false };
 
     function say(msg) { status.textContent = msg; }
     function fail(msg) { error.textContent = msg; error.hidden = !msg; }
@@ -1066,14 +1352,70 @@
     function sync() {
       options.classList.toggle("is-off", !clock.checked);
       format.disabled = !clock.checked;
+      dtOptions.classList.toggle("is-off", !dtOn.checked);
+    }
+    function showCheck(msg, bad) {
+      dtCheck.textContent = msg || "";
+      dtCheck.hidden = !msg;
+      dtCheck.classList.toggle("is-bad", !!bad);
     }
     function reset() {
       clock.checked = saved.clock;
       format.value = saved.format;
+      dtOn.checked = saved.dtOn;
+      dtURL.value = saved.dtURL;
+      dtToken.value = ""; // never shown again once saved
+      dtToken.placeholder = saved.dtTokenSet ? "Saved — leave blank to keep it" : "Paste the API token";
+      dtClear.hidden = !saved.dtTokenSet;
       sync();
     }
     function take(d) {
-      saved = { clock: !!d.clock_enabled, format: d.clock_format || "auto" };
+      saved = {
+        clock: !!d.clock_enabled, format: d.clock_format || "auto",
+        dtOn: !!d.donetick_enabled, dtURL: d.donetick_url || "", dtTokenSet: !!d.donetick_token_set
+      };
+    }
+    function reportCheck(c) {
+      if (!c) { showCheck(""); return; }
+      if (c.ok) {
+        showCheck(c.tasks === 0 ? "Connected to Donetick. No open tasks right now."
+          : "Connected to Donetick: " + c.tasks + " open task" + (c.tasks === 1 ? "" : "s") + ", showing the top " + c.shown + ".");
+      } else {
+        showCheck("Saved, but Donetick didn’t work: " + c.error + ". The dashboard leaves the tasks out until it does.", true);
+      }
+    }
+    // put saves body and refreshes the form from the answer.
+    function put(body) {
+      submit.disabled = true;
+      fail("");
+      say("Saving…");
+      return fetch("/api/addons", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body)
+      })
+        .then(function (r) {
+          if (r.status === 401) { say(""); reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
+            var before = saved;
+            take(d);
+            reset();
+            reportCheck(d.donetick_check);
+            var clockChanged = saved.clock !== shown.clock || (saved.clock && saved.format !== shown.format);
+            var dtChanged = saved.dtOn !== before.dtOn || (saved.dtOn && (saved.dtURL !== before.dtURL || "donetick_token" in body));
+            if (clockChanged || dtChanged) reloadOnClose = true;
+            if (state && state.version === d.previous_version) state.version = d.version;
+            say("Saved." + (clockChanged || dtChanged
+              ? (state ? " The dashboard changes when the page reloads." : " The dashboard updates when you close this panel.")
+              : ""));
+          });
+        })
+        .catch(function (err) {
+          say("");
+          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
     }
 
     addonsTab = {
@@ -1091,44 +1433,34 @@
     };
 
     clock.addEventListener("change", function () { sync(); say(""); fail(""); });
+    dtOn.addEventListener("change", function () { sync(); say(""); fail(""); showCheck(""); });
+    [dtURL, dtToken].forEach(function (el) { el.addEventListener("input", function () { say(""); fail(""); }); });
+    dtClear.addEventListener("click", function () {
+      if (!window.confirm("Remove the saved Donetick token? The tasks stop showing until you add one again.")) return;
+      put({ donetick_enabled: false, donetick_token: "" });
+    });
     format.addEventListener("change", function () { say(""); fail(""); });
     sync();
 
     form.addEventListener("submit", function (e) {
       e.preventDefault();
-      submit.disabled = true;
-      fail("");
-      say("Saving…");
-      fetch("/api/addons", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ clock_enabled: clock.checked, clock_format: format.value })
-      })
-        .then(function (r) {
-          if (r.status === 401) { say(""); reauth(); return; }
-          return r.json().catch(function () { return {}; }).then(function (d) {
-            if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
-            take(d);
-            reset();
-            var changed = saved.clock !== shown.clock || (saved.clock && saved.format !== shown.format);
-            if (changed) reloadOnClose = true;
-            if (state && state.version === d.previous_version) state.version = d.version;
-            say("Saved." + (changed
-              ? (state ? " The header changes when the page reloads." : " The header updates when you close this panel.")
-              : ""));
-          });
-        })
-        .catch(function (err) {
-          say("");
-          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
-        })
-        .then(function () { submit.disabled = false; });
+      var body = { clock_enabled: clock.checked, clock_format: format.value, donetick_enabled: dtOn.checked, donetick_url: dtURL.value.trim() };
+      var token = dtToken.value.trim();
+      if (token) body.donetick_token = token;
+      if (dtOn.checked) {
+        if (!body.donetick_url) { fail("Enter Donetick’s address to turn it on."); dtURL.focus(); return; }
+        if (!/^https?:\/\//i.test(body.donetick_url)) { fail("Donetick’s address must start with http:// or https://."); dtURL.focus(); return; }
+        if (!token && !saved.dtTokenSet) { fail("Paste a Donetick API token to turn it on."); dtToken.focus(); return; }
+      }
+      if (dtOn.checked) showCheck("Checking Donetick…");
+      put(body);
     });
 
     adminDlg.addEventListener("close", function () {
       reset(); // drop unsaved changes
       say("");
       fail("");
+      showCheck("");
     });
   }
 

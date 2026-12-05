@@ -66,8 +66,11 @@ changed in the browser):
 
 - `config.toml`: written with comments on the first start. Edits are picked
   up without a restart.
-- `dashboard.db`: the dashboard's title, groups and cards (SQLite), created
-  on the first start from `config.toml`.
+- `dashboard.db`: the dashboard's title, groups and cards, including the
+  custom cards added in Edit mode (SQLite), created
+  on the first start from `config.toml`. With the Donetick add-on set up it also
+  holds its API token, as do backups made in the Admin panel: keep them
+  private.
 - `icons/`: icons uploaded in Edit mode.
 - `themes/`: one folder per theme (`theme.css`, optional `theme.json`,
   images and fonts). The built-in ones are added on start when missing and

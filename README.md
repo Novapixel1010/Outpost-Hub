@@ -61,14 +61,25 @@ over the config file.
 - `GET /`: the dashboard
 - `GET /api/services`: the same data as JSON
 - `GET /api/layout`, `PUT /api/layout`: used by Edit mode (see below)
+- `GET /api/cards`: lists the custom cards (hidden ones too);
+  `POST /api/cards`: adds one; `PUT /api/cards/<id>`: replaces one;
+  `DELETE /api/cards/<id>`: deletes one (see [Custom cards](#custom-cards)).
+  The JSON fields are `title` and `url` (required), `group`, `icon`,
+  `description`, `hidden`, and optionally `order` and `version` (the
+  dashboard version you started from; `DELETE` takes it as `?version=`).
+  A stale version gets `409`, bad input `400`, an unknown id `404`
 - `POST /api/icons`: icon upload (see below); `GET /icons/<file>` serves icons
 - `PUT /api/settings`: the Admin panel's General and Theme tabs (`title`,
   `caddy_admin_url`, `theme`, `snow_enabled`, `enable_rive`, `rive_theme`);
   a theme that isn't installed gets a `400` listing the installed ones, and
   `snow_enabled` takes `true`, `false` or `null` (follow the theme)
-- `GET /api/addons`: the Add-ons tab's settings and the list of add-ons;
-  `PUT /api/addons` (or `POST`): saves them (`clock_enabled`, and
-  `clock_format`: `auto`, `12h` or `24h`)
+- `GET /api/addons`: the Add-ons tab's settings and the list of add-ons
+  (for Donetick, only whether a token is saved, never the token);
+  `PUT /api/addons` (or `POST`): saves them (`clock_enabled`;
+  `clock_format`: `auto`, `12h` or `24h`; `donetick_enabled`;
+  `donetick_url`; `donetick_token`, where leaving it out keeps the saved
+  one and `""` removes it). With Donetick on, the answer includes
+  `donetick_check`, the result of asking Donetick right away
 - `GET /api/themes`: lists the installed themes and the saved choice;
   `POST /api/themes`: uploads one (multipart field `file`, a `.css` or
   `.zip`, with optional `slug` and `name`; see [Themes](#themes))
@@ -90,7 +101,8 @@ over the config file.
   runtime (see [Animations](#animations))
 - `GET /healthz`: liveness check (`{"status":"ok"}`)
 
-Everything that changes the dashboard, the editor's data (`/api/layout`),
+Everything that changes the dashboard, the editor's data (`/api/layout`,
+`/api/cards`),
 the Caddy connection endpoints, the theme list, backups and theme and animation uploads need a signed-in session; without one these return `401`. The
 dashboard, `/api/services` and `/healthz` stay public.
 
@@ -107,16 +119,26 @@ Two files in the same folder (`/data` in Docker):
     `theme` (the active theme's folder name, default `default`),
     `snow_enabled` (`1`, `0`, or `NULL` to follow the theme), `rive_theme`
     (default `default`), `addon_clock_enabled` (default `0`),
-    `addon_clock_format` (`auto`, `12h` or `24h`; default `auto`).
+    `addon_clock_format` (`auto`, `12h` or `24h`; default `auto`),
+    `addon_donetick_enabled` (default `0`), `addon_donetick_url`,
+    `addon_donetick_token` (the Donetick API token, so treat
+    `dashboard.db` and its backups as secrets when it's set).
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`,
     `rive_asset` (default empty), `rive_trigger` (default `hover`).
+  - `custom_cards`: one row per card added with **Add card**: `id` (a
+    slug made from the title, such as `my-blog`), `title`, `url`,
+    `group_name` (empty = the default group), `icon`, `description`,
+    `sort_order`, `hidden` (`0` or `1`; the table is `STRICT`, which has no
+    `BOOLEAN` type). Saving these rows never adds or removes a `services`
+    row.
 
-  Older databases get the new columns, with their defaults, at startup
-  (schema version 6; a version 4 `base_theme` of `classic` becomes the
+  Older databases get the new columns and tables, with their defaults, at
+  startup (schema version 8; a version 4 `base_theme` of `classic` becomes the
   `default` theme, `halloween` stays `halloween`).
   Restoring a backup made before a setting existed keeps that setting's
-  current value.
+  current value (a backup from before custom cards keeps the current
+  custom cards).
 - **`config.toml`** holds how the server runs: `icon_base_url`, `refresh_seconds` and the optional `[auth]` password
   hash. Edits apply live.
 
@@ -264,10 +286,35 @@ the panel. These settings are in `dashboard.db`, and backups include them
   to the server; the script is only downloaded while it's on. On narrow
   screens or with a long title it wraps under the title. Its colours come
   from the theme (`--surface`, `--text`, `--muted`, `--border`).
+- **Donetick**: the top 3 tasks from a [Donetick](https://donetick.com)
+  server, in a short list titled *Important tasks that need to get done*
+  right above the first group, with a link to open Donetick. Enter
+  Donetick's address (for example `https://donetick.example.com` or
+  `http://donetick:2021`) and an API token (in Donetick: Settings → Access
+  tokens). Saving asks Donetick straight away and says whether it worked
+  and how many open tasks it found. Details:
+  - Outpost Hub reads `GET <address>/eapi/v1/chore`, sending the token in
+    the `secretkey` header. It keeps active tasks only, puts prioritised
+    ones first (P1, then P2…), then the soonest due (overdue first, tasks
+    without a due date last), then by name, and shows 3. Overdue tasks
+    are marked, and due dates show as *Due today*, *Due tomorrow*,
+    *Due Wednesday* and so on (in the server's time zone).
+  - The list is kept for 60 seconds, so Donetick is asked at most about
+    once a minute however often the page loads; after that the page still
+    shows the last list at once while a fresh one loads in the background.
+    Only the first load after starting waits for Donetick, and for at most
+    0.8 seconds. Requests time out after 4 seconds and answers over 2 MB
+    are refused.
+  - If Donetick can't be reached, refuses the token or answers with
+    something unexpected, the section is left out (or the last good list
+    stays up), the dashboard works as usual, and the log says why. The
+    token never appears in the page, in any API answer or in the log; the
+    token field shows *Saved* once it is, and **Remove saved token**
+    deletes it.
 - **Weather** is listed as *coming soon*.
 
-Saving refreshes the header when you close the panel. When every add-on is
-off, nothing is added to the header. The settings are in `dashboard.db` and
+Saving refreshes the dashboard when you close the panel. When every add-on
+is off, nothing is added to the page. The settings are in `dashboard.db` and
 in backups; restoring a backup made before Add-ons existed keeps the
 current ones.
 
@@ -520,6 +567,8 @@ editing, cards don't open their links. In edit mode you can:
 - **Change a card's icon** by clicking the icon (see below).
 - **Give a card an animation** with its ✨ button (see
   [Card animations](#card-animations)).
+- **Add a card** of your own, such as a favourite blog, with **+ Add card**
+  at the very bottom (see [Custom cards](#custom-cards)).
 
 **Save changes** writes everything at once. **Cancel** (or Esc) discards
 your edits.
@@ -534,6 +583,35 @@ What can go wrong:
   or a backup was restored, after you clicked Edit, the save is refused and
   you're asked to reload. Nothing is overwritten.
 - **The write fails:** the error is shown and nothing changes.
+
+### Custom cards
+
+Not everything worth a card is behind Caddy. **+ Add card**, at the very
+bottom of the page in Edit mode, opens a form for a link card:
+
+- **Title** and **URL** (required). The URL must be an `http://` or
+  `https://` address with a host name; `javascript:`, `data:` and other
+  kinds of links are refused, by the form and by the server.
+- **Group** (optional): pick an existing group or type a new one; empty
+  means the default group. A new card goes last in its group.
+- **Icon** (optional): the same choices as other cards: an icon name such
+  as `plex` (bundled, or from `icon_base_url`), an image uploaded with
+  **Upload…** (stored like [Custom icons](#custom-icons)), or nothing for a
+  letter badge.
+- **Description** and **Hidden** (optional).
+
+The card is saved as soon as you click **Add card**, into the
+`custom_cards` table of `dashboard.db`, and appears in the editor; any
+layout changes you haven't saved yet are kept. From there it behaves like
+any other card: move it with the arrows, its group menu or by dragging,
+hide or unhide it, change its icon, and **Save changes**. Its ✎ button
+opens the same form to change its title, link, group, icon, description or
+visibility, or to **Delete card**. Custom cards can't have animations.
+
+On the dashboard, custom cards are sorted with the others (group order,
+then position, then name) and show the link's host name, such as
+`blog.example.com`. They're included in backups, and saving or deleting one
+never touches the services Caddy reports.
 
 ### Custom icons
 
@@ -553,7 +631,7 @@ work, up to 5 MB).
   `dashboard.db` (`/data/icons` in Docker).
 - **Caching:** each file name includes a hash of its content, so browsers
   can cache icons forever and a replaced icon shows up immediately.
-- **Cleanup:** uploads no service uses any more are deleted on a later save,
+- **Cleanup:** uploads no service or custom card uses any more are deleted on a later save,
   once they're an hour old.
 
 You can also put your own files in the `icons/` folder and reference them
@@ -577,6 +655,7 @@ cmd/server/        entry point: flags/env, wiring, graceful shutdown, config wat
 internal/config/   TOML schema, thread-safe store, default file, atomic writes
 internal/store/    SQLite dashboard database: schema, import, backup, restore
 internal/addons/   header add-ons: the list, and the weather provider interface
+internal/donetick/ Donetick API client: fetch, top-3 order, cache
 internal/caddy/    admin API client, cached host discovery
 internal/service/  merges discovered hosts with overrides, groups and sorts
 internal/server/   net/http routes, templates, JSON API, health check
