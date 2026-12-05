@@ -66,6 +66,9 @@ over the config file.
   `caddy_admin_url`, `theme`, `snow_enabled`, `enable_rive`, `rive_theme`);
   a theme that isn't installed gets a `400` listing the installed ones, and
   `snow_enabled` takes `true`, `false` or `null` (follow the theme)
+- `GET /api/addons`: the Add-ons tab's settings and the list of add-ons;
+  `PUT /api/addons` (or `POST`): saves them (`clock_enabled`, and
+  `clock_format`: `auto`, `12h` or `24h`)
 - `GET /api/themes`: lists the installed themes and the saved choice;
   `POST /api/themes`: uploads one (multipart field `file`, a `.css` or
   `.zip`, with optional `slug` and `name`; see [Themes](#themes))
@@ -103,13 +106,14 @@ Two files in the same folder (`/data` in Docker):
     `default_group`, `show_unconfigured`, `caddy_admin_url`, `enable_rive`,
     `theme` (the active theme's folder name, default `default`),
     `snow_enabled` (`1`, `0`, or `NULL` to follow the theme), `rive_theme`
-    (default `default`).
+    (default `default`), `addon_clock_enabled` (default `0`),
+    `addon_clock_format` (`auto`, `12h` or `24h`; default `auto`).
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`,
     `rive_asset` (default empty), `rive_trigger` (default `hover`).
 
   Older databases get the new columns, with their defaults, at startup
-  (schema version 5; a version 4 `base_theme` of `classic` becomes the
+  (schema version 6; a version 4 `base_theme` of `classic` becomes the
   `default` theme, `halloween` stays `halloween`).
   Restoring a backup made before a setting existed keeps that setting's
   current value.
@@ -221,7 +225,7 @@ How sessions work:
 
 ## Admin panel
 
-The Admin panel has three tabs.
+The Admin panel has four tabs.
 
 **General** sets the dashboard title. Saving updates the header right away.
 Changing the title in the middle of an Edit session doesn't block saving
@@ -250,6 +254,30 @@ Saving shows *Saved* or the reason it failed. Turning animations or snow on
 or off, or changing the Rive theme, refreshes the dashboard when you close
 the panel. These settings are in `dashboard.db`, and backups include them
 (the theme files themselves are in the `themes` folder).
+
+**Add-ons** turns on extras shown in the header, next to the title:
+
+- **Time & Date**: the visitor's local time and date (for example
+  *3:45 PM Sat, Dec 5*), in their own time zone. **Time format** is
+  **Automatic** (the visitor's usual format), **12-hour** or **24-hour**.
+  It's kept current in the browser, redrawn once a minute, with no requests
+  to the server; the script is only downloaded while it's on. On narrow
+  screens or with a long title it wraps under the title. Its colours come
+  from the theme (`--surface`, `--text`, `--muted`, `--border`).
+- **Weather** is listed as *coming soon*.
+
+Saving refreshes the header when you close the panel. When every add-on is
+off, nothing is added to the header. The settings are in `dashboard.db` and
+in backups; restoring a backup made before Add-ons existed keeps the
+current ones.
+
+For developers, `internal/addons` holds the add-on list and the extension
+point for weather: a `WeatherProvider` (`Weather(ctx) (WeatherStatus,
+error)`, with an icon name, condition, temperature and unit) set with
+`Server.SetWeather` fills the header's weather slot, next to the clock. None
+is wired up, so no weather service or API key is needed. A provider should
+cache its readings: each page load waits at most 250 ms for it, and leaves
+the slot out on an error.
 
 ### Themes
 
@@ -548,6 +576,7 @@ last known list is shown with a warning banner.
 cmd/server/        entry point: flags/env, wiring, graceful shutdown, config watcher
 internal/config/   TOML schema, thread-safe store, default file, atomic writes
 internal/store/    SQLite dashboard database: schema, import, backup, restore
+internal/addons/   header add-ons: the list, and the weather provider interface
 internal/caddy/    admin API client, cached host discovery
 internal/service/  merges discovered hosts with overrides, groups and sorts
 internal/server/   net/http routes, templates, JSON API, health check

@@ -23,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/novapixel1010/outpost-hub/internal/addons"
 	"github.com/novapixel1010/outpost-hub/internal/auth"
 	"github.com/novapixel1010/outpost-hub/internal/caddy"
 	"github.com/novapixel1010/outpost-hub/internal/config"
@@ -58,6 +59,9 @@ type Server struct {
 	// themeWarned remembers missing themes already logged.
 	themeWarned sync.Map
 	themeMu     sync.Mutex // one theme upload at a time
+	// weather feeds the header's weather slot; nil (the default) leaves
+	// it out. See SetWeather and internal/addons.
+	weather addons.WeatherProvider
 }
 
 // New wires routes and parses the embedded templates. db holds the
@@ -108,6 +112,9 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.Handle("POST /api/rive", protected(s.handleUploadRive))
 	s.mux.Handle("GET /api/themes", protected(s.handleListThemes))
 	s.mux.Handle("POST /api/themes", protected(s.handleUploadTheme))
+	s.mux.Handle("GET /api/addons", protected(s.handleGetAddons))
+	s.mux.Handle("PUT /api/addons", protected(s.handleSaveAddons))
+	s.mux.Handle("POST /api/addons", protected(s.handleSaveAddons))
 	s.mux.HandleFunc("GET "+themesPath+"{slug}/{file}", s.handleThemeFile)
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
@@ -167,9 +174,12 @@ type pageData struct {
 	RiveCards map[string]*cardRive
 	// For the Admin panel's Theme tab.
 	SnowSetting string // "on", "off" or "theme"
-	EnableRive  bool
-	RiveTheme   string
-	RiveThemes  []string
+	// Addons is the header's add-on area (clock, future weather).
+	Addons       headerAddons
+	AddonCatalog []addons.Info
+	EnableRive   bool
+	RiveTheme    string
+	RiveThemes   []string
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -189,6 +199,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		Theme:          theme,
 		Snow:           snowOn(cfg, theme),
 		SnowSetting:    snowSetting(cfg),
+		Addons:         s.headerAddons(r.Context(), cfg),
+		AddonCatalog:   addons.Catalog,
 		Rive:           rive,
 		RiveCards:      riveCards,
 		EnableRive:     cfg.EnableRive,

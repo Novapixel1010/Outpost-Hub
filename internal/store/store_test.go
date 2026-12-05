@@ -464,8 +464,22 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 // base_theme, with "classic" for the default, and no snow setting), v3
 // before themes and card animations, v2 before enable_rive, v1 before the
 // Caddy address.
+// v5 turns a current database into a schema version 5 one (no add-ons).
+func v5(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`ALTER TABLE settings DROP COLUMN addon_clock_enabled`,
+		`ALTER TABLE settings DROP COLUMN addon_clock_format`,
+		`PRAGMA user_version = 5`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 func v4(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = v5(t, data)
 	for _, stmt := range []string{
 		`ALTER TABLE settings ADD COLUMN base_theme TEXT NOT NULL DEFAULT 'classic'`,
 		`UPDATE settings SET base_theme = CASE theme WHEN 'default' THEN 'classic' ELSE theme END`,
@@ -866,5 +880,88 @@ func TestUpgradeFromSchema4(t *testing.T) {
 			t.Fatalf("%s: save after upgrade: %q %v", c.theme, got.Theme, got.SnowEnabled)
 		}
 		db.Close()
+	}
+}
+
+func setAddons(t *testing.T, db *DB, a config.Addons) {
+	t.Helper()
+	if err := db.Update(context.Background(), "", func(c *config.Config) error {
+		c.Addons = a
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAddons(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if a := db.Get().Addons; a.ClockEnabled || a.ClockFormat != config.ClockAuto {
+		t.Fatalf("defaults: %+v", a)
+	}
+
+	// Kept across restarts.
+	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock24h})
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	var on bool
+	var format string
+	db.db.QueryRow(`SELECT addon_clock_enabled, addon_clock_format FROM settings`).Scan(&on, &format)
+	if a := db.Get().Addons; !a.ClockEnabled || a.ClockFormat != "24h" || !on || format != "24h" {
+		t.Fatalf("after restart: %+v (%v %q)", a, on, format)
+	}
+
+	// Backups carry them.
+	snap := backupBytes(t, db)
+	setAddons(t, db, config.Addons{ClockFormat: config.Clock12h})
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if a := db.Get().Addons; !a.ClockEnabled || a.ClockFormat != "24h" {
+		t.Fatalf("after restore: %+v", a)
+	}
+
+	// A version 5 backup has none: the current ones stay.
+	old := v5(t, backupBytes(t, db))
+	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock12h})
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	if a := db.Get().Addons; !a.ClockEnabled || a.ClockFormat != "12h" {
+		t.Fatalf("after v5 restore: %+v", a)
+	}
+
+	// A bad stored format reads as auto.
+	db.db.Exec(`UPDATE settings SET addon_clock_format = 'sundial'`)
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if a := db.Get().Addons; a.ClockFormat != config.ClockAuto {
+		t.Fatalf("bad format: %+v", a)
+	}
+}
+
+func TestUpgradeFromSchema5(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	setThemeSnow(t, db, "christmas", boolPtr(false))
+	old := v5(t, backupBytes(t, db))
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	got := db.Get()
+	if ver != schemaVersion || got.Theme != "christmas" || got.SnowEnabled == nil || *got.SnowEnabled ||
+		got.Addons.ClockEnabled || got.Addons.ClockFormat != config.ClockAuto {
+		t.Fatalf("after upgrade: v%d %q %v %+v", ver, got.Theme, got.SnowEnabled, got.Addons)
+	}
+	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock12h})
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if a := db.Get().Addons; !a.ClockEnabled || a.ClockFormat != "12h" {
+		t.Fatalf("save after upgrade: %+v", a)
 	}
 }

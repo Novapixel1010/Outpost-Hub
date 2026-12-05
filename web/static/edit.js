@@ -1040,6 +1040,98 @@
     });
   }
 
+  // ---- Add-ons tab (Admin panel) ----
+  //
+  // Header extras next to the title. Saving turns them on or off for
+  // everyone; the dashboard shows the change when the panel closes.
+
+  var addonsTab = null; // { load: fn } once set up
+
+  function setupAddons() {
+    var form = dialogPart(adminDlg, "addons-form");
+    if (!form) return;
+    var clock = form.elements.clock_enabled;
+    var format = form.elements.clock_format;
+    var options = form.querySelector('[data-role="clock-options"]');
+    var submit = form.querySelector('[data-role="submit"]');
+    var status = form.querySelector('[data-role="status"]');
+    var error = form.querySelector('[data-role="error"]');
+    // What the page was rendered with, and what's saved now.
+    var shown = { clock: clock.checked, format: format.value };
+    var saved = { clock: clock.checked, format: format.value };
+
+    function say(msg) { status.textContent = msg; }
+    function fail(msg) { error.textContent = msg; error.hidden = !msg; }
+    // The format only matters while the clock is on: dim and disable it.
+    function sync() {
+      options.classList.toggle("is-off", !clock.checked);
+      format.disabled = !clock.checked;
+    }
+    function reset() {
+      clock.checked = saved.clock;
+      format.value = saved.format;
+      sync();
+    }
+    function take(d) {
+      saved = { clock: !!d.clock_enabled, format: d.clock_format || "auto" };
+    }
+
+    addonsTab = {
+      load: function () {
+        return fetch("/api/addons", { headers: { Accept: "application/json" } })
+          .then(function (r) {
+            if (r.status === 401) { reauth(); return; }
+            if (!r.ok) throw new Error("Couldn’t load the add-ons (" + r.status + ").");
+            return r.json().then(function (d) { take(d); reset(); });
+          })
+          .catch(function (err) {
+            fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub to load the add-ons." : err.message);
+          });
+      }
+    };
+
+    clock.addEventListener("change", function () { sync(); say(""); fail(""); });
+    format.addEventListener("change", function () { say(""); fail(""); });
+    sync();
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      submit.disabled = true;
+      fail("");
+      say("Saving…");
+      fetch("/api/addons", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ clock_enabled: clock.checked, clock_format: format.value })
+      })
+        .then(function (r) {
+          if (r.status === 401) { say(""); reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
+            take(d);
+            reset();
+            var changed = saved.clock !== shown.clock || (saved.clock && saved.format !== shown.format);
+            if (changed) reloadOnClose = true;
+            if (state && state.version === d.previous_version) state.version = d.version;
+            say("Saved." + (changed
+              ? (state ? " The header changes when the page reloads." : " The header updates when you close this panel.")
+              : ""));
+          });
+        })
+        .catch(function (err) {
+          say("");
+          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+
+    adminDlg.addEventListener("close", function () {
+      reset(); // drop unsaved changes
+      say("");
+      fail("");
+    });
+  }
+
   // ---- change password (Admin panel, General) ----
 
   function setupPasswordChange() {
@@ -1092,6 +1184,7 @@
     setupPasswordChange();
     setupCaddy();
     setupTheme();
+    setupAddons();
     adminDlg.addEventListener("close", function () {
       // Show the change, unless an edit session is open.
       if (reloadOnClose && !state) window.location.reload();
@@ -1148,6 +1241,7 @@
     adminDlg.showModal();
     if (caddy) caddy.check();
     if (themeTab) themeTab.load();
+    if (addonsTab) addonsTab.load();
     var tab = adminDlg.querySelector('[role="tab"][aria-selected="true"]');
     if (tab && tab.id === "admin-tab-general") {
       input.focus();

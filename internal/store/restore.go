@@ -65,6 +65,9 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 	if !st.hasSnow {
 		st.SnowEnabled, st.hasSnow = s.state.SnowEnabled, true
 	}
+	if !st.hasAddons {
+		st.Addons, st.hasAddons = s.state.Addons, true
+	}
 	if !st.hasCardRive {
 		// Cards in both keep their current animation.
 		for h, sv := range st.Services {

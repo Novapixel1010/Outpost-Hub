@@ -41,6 +41,9 @@ type Config struct {
 	// RiveTheme picks the Rive pack for the header badge (see RiveThemes).
 	// It only matters while EnableRive is on.
 	RiveTheme string `toml:"-"`
+	// Addons are the optional header widgets set in the Admin panel's
+	// Add-ons tab; kept in dashboard.db, not config.toml.
+	Addons Addons `toml:"-"`
 }
 
 // Auth holds the admin password. The OUTPOST_ADMIN_PASSWORD_HASH and
@@ -120,6 +123,7 @@ func Default() Config {
 		},
 		Services:  map[string]Service{},
 		Theme:     DefaultTheme,
+		Addons:    Addons{ClockFormat: ClockAuto},
 		RiveTheme: DefaultRiveTheme,
 	}
 }
@@ -215,6 +219,35 @@ func CleanRiveAsset(ref string) (string, error) {
 }
 
 // Validate checks values that would otherwise fail confusingly at runtime.
+// Addons holds the Admin panel's Add-ons settings. New add-ons get their
+// own fields here (and columns in dashboard.db's settings table).
+type Addons struct {
+	// ClockEnabled shows the live time and date next to the title.
+	ClockEnabled bool
+	// ClockFormat is "auto" (the viewer's locale), "12h" or "24h".
+	ClockFormat string
+}
+
+// Clock formats.
+const (
+	ClockAuto = "auto"
+	Clock12h  = "12h"
+	Clock24h  = "24h"
+)
+
+// ClockFormats lists the valid clock formats, the default first.
+var ClockFormats = []string{ClockAuto, Clock12h, Clock24h}
+
+// ValidClockFormat reports whether f is one of ClockFormats.
+func ValidClockFormat(f string) bool {
+	for _, v := range ClockFormats {
+		if f == v {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Config) Validate() error {
 	if c.CaddyAdminURL != "" {
 		if _, err := caddy.ParseTarget(c.CaddyAdminURL); err != nil {
@@ -223,6 +256,9 @@ func (c *Config) Validate() error {
 	}
 	if h := c.Auth.PasswordHash; h != "" && !strings.HasPrefix(h, "$2a$") && !strings.HasPrefix(h, "$2b$") && !strings.HasPrefix(h, "$2y$") {
 		return fmt.Errorf("auth.password_hash must be a bcrypt hash (run `outpost-hub hash-password`)")
+	}
+	if c.Addons.ClockFormat != "" && !ValidClockFormat(c.Addons.ClockFormat) {
+		return fmt.Errorf("unknown clock format %q", c.Addons.ClockFormat)
 	}
 	if c.Defaults.RefreshSeconds < 0 {
 		return fmt.Errorf("defaults.refresh_seconds must not be negative")

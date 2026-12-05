@@ -19,6 +19,9 @@
 {{- if .Snow}}
 <script src="/static/snow.js?v={{.Version}}" defer></script>
 {{- end}}
+{{- if .Addons.Clock}}
+<script src="/static/addons.js?v={{.Version}}" defer></script>
+{{- end}}
 </head>
 <body{{with .Rive}} data-rive-runtime="{{.Runtime}}" data-rive-wasm="{{.Wasm}}" data-rive-wasm-fallback="{{.WasmFallback}}"{{end}} data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}"{{if .Snow}} data-snow="on"{{end}}>
 {{- if .Snow}}
@@ -36,7 +39,22 @@
   {{- else}}
     <svg class="logo" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect class="logo-tile" width="32" height="32" rx="8"/><path class="logo-house" d="M16 6 6 14v12h7v-7h6v7h7V14z"/></svg>
   {{- end}}
+    <div class="brand-text">
     <h1 id="site-title">{{.Title}}</h1>
+  {{- /* Header add-ons (Admin panel → Add-ons). Left out entirely while all are off. */}}
+  {{- if .Addons.Any}}
+    <div class="header-addons" id="header-addons">
+    {{- if .Addons.Clock}}
+      {{- /* addons.js fills this in with the viewer's local time and keeps it current. */}}
+      <time class="addon addon-clock" id="addon-clock" data-format="{{.Addons.ClockFormat}}"><span class="addon-clock-time"></span><span class="addon-clock-date"></span></time>
+    {{- end}}
+    {{- /* WEATHER SLOT: filled when a WeatherProvider is configured (internal/addons). */}}
+    {{- with .Addons.Weather}}
+      <span class="addon addon-weather" data-icon="{{.Icon}}" title="{{.Condition}}"><span class="addon-weather-icon" aria-hidden="true"></span><span class="addon-weather-temp">{{printf "%.0f" .Temperature}}°{{.Unit}}</span><span class="visually-hidden"> {{.Condition}}</span></span>
+    {{- end}}
+    </div>
+  {{- end}}
+    </div>
   </div>
   <div class="tools">
     <label class="search">
@@ -125,6 +143,7 @@
   <div class="tabs" role="tablist" aria-label="Admin panel sections">
     <button type="button" class="tab" role="tab" id="admin-tab-general" aria-controls="admin-general" aria-selected="true">General</button>
     <button type="button" class="tab" role="tab" id="admin-tab-theme" aria-controls="admin-theme" aria-selected="false" tabindex="-1">Theme</button>
+    <button type="button" class="tab" role="tab" id="admin-tab-addons" aria-controls="admin-addons" aria-selected="false" tabindex="-1">Add-ons</button>
     <button type="button" class="tab" role="tab" id="admin-tab-backup" aria-controls="admin-backup" aria-selected="false" tabindex="-1">Backup &amp; Restore</button>
   </div>
 
@@ -281,6 +300,43 @@
     <div class="dialog-actions">
       <span class="spacer"></span>
       <button type="submit" class="btn" data-role="submit">Upload theme</button>
+    </div>
+  </form>
+  </div>
+
+  <div id="admin-addons" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-addons" hidden>
+  <form class="admin-section addons-form" data-role="addons-form" novalidate>
+    <h3>Header add-ons</h3>
+    <p class="field-hint">Small extras shown next to the dashboard title, for everyone who opens the dashboard.</p>
+    <div class="addon-list">
+      <section class="addon-card" aria-labelledby="addon-clock-name">
+        <label class="check">
+          <input type="checkbox" name="clock_enabled" aria-describedby="addon-clock-hint" {{if .Addons.Clock}}checked{{end}}>
+          <span id="addon-clock-name">Time &amp; Date</span>
+        </label>
+        <p id="addon-clock-hint" class="field-hint">Display live local time and date next to the dashboard title. Each visitor sees
+          their own time zone, and it updates in the browser without asking the server.</p>
+        <label class="field addon-option" data-role="clock-options">
+          <span>Time format</span>
+          <select name="clock_format">
+            <option value="auto" {{if eq .Addons.ClockFormat "auto"}}selected{{end}}>Automatic (the visitor’s usual format)</option>
+            <option value="12h" {{if eq .Addons.ClockFormat "12h"}}selected{{end}}>12-hour (3:45 PM)</option>
+            <option value="24h" {{if eq .Addons.ClockFormat "24h"}}selected{{end}}>24-hour (15:45)</option>
+          </select>
+        </label>
+      </section>
+      {{- range .AddonCatalog}}{{if not .Available}}
+      <section class="addon-card is-soon" aria-label="{{.Name}} (coming soon)">
+        <p class="addon-name">{{.Name}} <span class="tag">Coming soon</span></p>
+        <p class="field-hint">{{.Description}}</p>
+      </section>
+      {{- end}}{{end}}
+    </div>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save add-ons</button>
     </div>
   </form>
   </div>
