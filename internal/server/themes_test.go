@@ -3,7 +3,10 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/novapixel1010/outpost-hub/web"
 )
 
 // uploadTheme posts a theme upload; fields holds optional slug and name.
@@ -409,6 +414,63 @@ func TestThemeSlugFromFileName(t *testing.T) {
 	} {
 		if got := themeSlug(in); got != want {
 			t.Errorf("themeSlug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestUnchangedBuiltinThemeFilesAreUpgraded(t *testing.T) {
+	s, _ := newTestServerStore(t)
+	dst := filepath.Join(s.themesRoot(), "christmas", "theme.css")
+	current, _ := os.ReadFile(dst)
+
+	// Pretend an earlier release shipped this exact file.
+	old := []byte(":root { --bg: #000; } /* an earlier release */\n")
+	sum := sha256.Sum256(old)
+	saved := shippedThemeFiles
+	shippedThemeFiles = map[string][]string{"christmas/theme.css": {hex.EncodeToString(sum[:])}}
+	t.Cleanup(func() { shippedThemeFiles = saved })
+
+	os.WriteFile(dst, old, 0o644)
+	if err := s.seedThemes(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); !bytes.Equal(b, current) {
+		t.Fatal("an unedited earlier version wasn't upgraded")
+	}
+
+	// An edited file is the admin's: left alone.
+	edited := append(old, []byte(".card { color: red; }\n")...)
+	os.WriteFile(dst, edited, 0o644)
+	if err := s.seedThemes(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); !bytes.Equal(b, edited) {
+		t.Fatal("an edited file was overwritten")
+	}
+	entries, _ := os.ReadDir(filepath.Dir(dst))
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			t.Errorf("leftover %s", e.Name())
+		}
+	}
+}
+
+// The current built-in files must never be listed as old versions, or
+// they'd be rewritten on every start.
+func TestShippedThemeHashesAreOld(t *testing.T) {
+	for p, sums := range shippedThemeFiles {
+		data, err := fs.ReadFile(web.Themes, p)
+		if err != nil {
+			t.Fatalf("%s isn't a built-in file: %v", p, err)
+		}
+		sum := sha256.Sum256(data)
+		for _, h := range sums {
+			if h == hex.EncodeToString(sum[:]) {
+				t.Errorf("%s: the current version is listed as an old one", p)
+			}
+			if len(h) != 64 {
+				t.Errorf("%s: bad hash %q", p, h)
+			}
 		}
 	}
 }

@@ -16,6 +16,8 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -120,7 +123,7 @@ func (s *Server) seedThemes() error {
 		}
 		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if errors.Is(err, fs.ErrExist) {
-			return nil // kept as the admin left it
+			return s.upgradeThemeFile(p, dst, data)
 		}
 		if err != nil {
 			return err
@@ -132,6 +135,59 @@ func (s *Server) seedThemes() error {
 		s.log.Debug("seeded theme file", "path", dst)
 		return f.Close()
 	})
+}
+
+// shippedThemeFiles holds the SHA-256 of every earlier version of a
+// built-in theme file. A file on disk that still matches one was never
+// edited, so seeding replaces it with the current version; any other
+// file is the admin's and is left alone. Add the old hash here whenever a
+// built-in file changes.
+var shippedThemeFiles = map[string][]string{
+	"christmas/theme.css": {
+		"5c2baae036ca8f91e8467397ae0957bbe15f5b3fbc9cfe7cee4f6ebadbad8ff2", // v1: no frosted cards
+	},
+}
+
+// upgradeThemeFile replaces dst with data when dst is an unedited earlier
+// version of the built-in file p.
+func (s *Server) upgradeThemeFile(p, dst string, data []byte) error {
+	old := shippedThemeFiles[p]
+	if len(old) == 0 {
+		return nil // kept as the admin left it
+	}
+	fi, err := os.Lstat(dst)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxThemeUpload {
+		return nil
+	}
+	cur, err := os.ReadFile(dst)
+	if err != nil {
+		return nil
+	}
+	sum := sha256.Sum256(cur)
+	if !slices.Contains(old, hex.EncodeToString(sum[:])) {
+		return nil // edited: the admin's version wins
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".upgrade-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op once renamed
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		return err
+	}
+	s.log.Info("updated built-in theme file", "path", dst)
+	return nil
 }
 
 // themeFile opens a file of a theme folder, refusing anything but a plain

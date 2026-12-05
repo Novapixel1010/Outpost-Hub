@@ -284,8 +284,10 @@ themes/
   and `:root[data-theme="dark"] { … }`, as the default theme does, so the
   visitor's light/dark choice keeps working. Anything a variable doesn't
   cover can be styled with ordinary CSS (the Christmas theme adds a stripe
-  and gold headings this way). A variable a theme leaves out keeps the
-  built-in default value.
+  and gold headings this way, plus frosted-glass cards with a cap of settled
+  snow on top, tuned with its own `--card-bg`, `--card-border`,
+  `--card-blur`, `--card-snow` and related variables). A variable a theme
+  leaves out keeps the built-in default value.
 - **`theme.json`** (optional): `name`, `description`, `snow` (`true` to
   snow by default) and `swatch` (up to four `#hex` colours for the picker).
 - **Images and fonts** (`.png`, `.jpg`, `.webp`, `.gif`, `.woff`,
@@ -302,8 +304,10 @@ file with an allowed name is refused, including paths with `..`, `/` or
 new theme is previewed straight away; **Save theme** to use it. Built-in
 themes can't be replaced by an upload, but you can edit their files.
 
-The built-ins are copied into `themes/` at startup when missing; files you
-edited are left as they are (delete one to get the original back). If the
+The built-ins are copied into `themes/` at startup when missing. A
+built-in file you haven't touched is updated when a new release changes it;
+files you edited are left as they are (delete one to get the current
+original back). If the
 saved theme's folder is removed, the page falls back to **Default** and the
 log says so. Theme files are served with a version in the URL, so a change
 shows up on the next page load.
