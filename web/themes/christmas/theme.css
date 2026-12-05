@@ -1,0 +1,82 @@
+/* Outpost Hub theme: Christmas. Evergreen and midnight with ruby and gold
+ * accents in dark mode; warm snow-white and pine in light mode. Snow is on
+ * by default (theme.json "snow": true; Admin panel → Theme can turn it
+ * off). See themes/default/theme.css for every variable.
+ *
+ * --xmas-gold and --xmas-heading are this theme's own extras. */
+:root {
+  --bg: #f6f1e7;
+  --surface: #fffdf8;
+  --surface-hover: #fbf3e2;
+  --border: #e4d9c3;
+  --text: #1b2a23;
+  --muted: #56665c;
+  --accent: #a61e33;
+  --badge-text: #ffffff;
+  --warn-bg: #fdf3dc;
+  --warn-border: #d9a441;
+  --shadow: 0 1px 2px rgb(40 30 10 / 7%), 0 2px 8px rgb(40 30 10 / 7%);
+  --logo-tile: #1f5a40;
+  --logo-house: #fbe7b0;
+  --snow: rgb(120 150 170 / 70%);
+  --xmas-gold: #b8862b;
+  --xmas-heading: #1f5a40;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0c1714;
+    --surface: #13221d;
+    --surface-hover: #1a2f27;
+    --border: #25403a;
+    --text: #f4efe2;
+    --muted: #b3c1b6;
+    --accent: #c23446;
+    --badge-text: #ffffff;
+    --warn-bg: #2b2412;
+    --warn-border: #8a6a24;
+    --danger-bg: #3a1a1f;
+    --danger-border: #9b3a48;
+    --shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 2px 10px rgb(0 0 0 / 30%);
+    --logo-tile: #c23446;
+    --logo-house: #f4efe2;
+    --snow: rgb(255 255 255 / 85%);
+    --xmas-gold: #e0b04f;
+    --xmas-heading: #e0b04f;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0c1714;
+  --surface: #13221d;
+  --surface-hover: #1a2f27;
+  --border: #25403a;
+  --text: #f4efe2;
+  --muted: #b3c1b6;
+  --accent: #c23446;
+  --badge-text: #ffffff;
+  --warn-bg: #2b2412;
+  --warn-border: #8a6a24;
+  --danger-bg: #3a1a1f;
+  --danger-border: #9b3a48;
+  --shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 2px 10px rgb(0 0 0 / 30%);
+  --logo-tile: #c23446;
+  --logo-house: #f4efe2;
+  --snow: rgb(255 255 255 / 85%);
+  --xmas-gold: #e0b04f;
+  --xmas-heading: #e0b04f;
+}
+
+/* A ribbon along the top: pine, gold, ruby. */
+body { border-top: 4px solid; border-image: linear-gradient(90deg, #1f5a40, #d9a441 50%, #b3263a) 1; }
+/* A soft glow of evergreen behind the header, like light from the tree. */
+body {
+  background-image: radial-gradient(900px 420px at 50% -160px, color-mix(in srgb, var(--xmas-heading) 14%, transparent), transparent 70%);
+  background-repeat: no-repeat;
+}
+.group h2 { color: var(--xmas-heading); }
+.group h2::before { content: "✦ "; color: var(--xmas-gold); }
+/* Cards light up in gold. */
+.card a:hover, .card a:focus-visible {
+  border-color: var(--xmas-gold);
+  box-shadow: 0 0 0 1px var(--xmas-gold), 0 6px 20px color-mix(in srgb, var(--xmas-gold) 22%, transparent);
+}
+.card .icon { box-shadow: inset 0 -3px 0 rgb(0 0 0 / 18%); }

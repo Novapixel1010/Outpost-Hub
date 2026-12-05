@@ -1,6 +1,6 @@
 <!doctype html>
-{{- /* The main (base) theme is plain CSS (data-base-theme), so it never depends on Rive. */}}
-<html lang="en" data-base-theme="{{.BaseTheme}}">
+{{- /* The main theme is a plain CSS file (themes/<slug>/theme.css), so it never depends on Rive. */}}
+<html lang="en" data-theme-slug="{{.Theme.Slug}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,13 +8,23 @@
 <title>{{.Title}}</title>
 <link rel="icon" href="/static/icons/outpost.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css?v={{.Version}}">
+{{- with .Theme.URL}}
+<link rel="stylesheet" id="theme-css" href="{{.}}">
+{{- end}}
 <script src="/static/app.js?v={{.Version}}" defer></script>
 <script src="/static/edit.js?v={{.Version}}" defer></script>
 {{- if .Rive}}
 <script src="/static/motion.js?v={{.Version}}" defer></script>
 {{- end}}
+{{- if .Snow}}
+<script src="/static/snow.js?v={{.Version}}" defer></script>
+{{- end}}
 </head>
-<body{{with .Rive}} data-rive-runtime="{{.Runtime}}" data-rive-wasm="{{.Wasm}}" data-rive-wasm-fallback="{{.WasmFallback}}"{{end}} data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}">
+<body{{with .Rive}} data-rive-runtime="{{.Runtime}}" data-rive-wasm="{{.Wasm}}" data-rive-wasm-fallback="{{.WasmFallback}}"{{end}} data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}"{{if .Snow}} data-snow="on"{{end}}>
+{{- if .Snow}}
+{{- /* Decorative effects layer: never takes clicks. snow.js draws into it; a custom canvas (e.g. Rive) could be swapped in here. */}}
+<div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
+{{- end}}
 <header class="top">
   <div class="brand">
   {{- /* The logo is inline SVG coloured by the main theme's CSS variables. */}}
@@ -185,18 +195,31 @@
 
   <div id="admin-theme" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-theme" hidden>
   <form class="admin-section theme-form" data-role="theme-form" novalidate>
-    <fieldset class="theme-group" aria-describedby="base-theme-hint">
+    <fieldset class="theme-group" aria-describedby="theme-hint">
       <legend><h3>Main theme</h3> <span class="tag tag-ok">No Rive needed</span></legend>
-      <p id="base-theme-hint" class="field-hint">Colours and styling for everyone. Plain CSS: works with animations off.</p>
-      <div class="theme-options">
-        {{- range .BaseThemes}}
+      <p id="theme-hint" class="field-hint">Colours and styling for everyone. Plain CSS: works with animations off.
+        Picking one previews it here; <strong>Save theme</strong> makes it everyone’s.</p>
+      <div class="theme-options" data-role="theme-list" data-current="{{.Theme.Slug}}">
+        {{- /* Filled in from GET /api/themes; this is the fallback while it loads. */}}
         <label class="theme-option">
-          <input type="radio" name="base_theme" value="{{.}}" {{if eq . $.BaseTheme}}checked{{end}}>
-          <span class="theme-swatch" data-base-theme="{{.}}" aria-hidden="true"><span></span><span></span><span></span></span>
-          <span class="theme-name">{{title .}}</span>
+          <input type="radio" name="theme" value="{{.Theme.Slug}}" checked>
+          <span class="theme-name">{{.Theme.Name}}</span>
         </label>
-        {{- end}}
       </div>
+    </fieldset>
+
+    <fieldset class="theme-group" aria-describedby="snow-hint">
+      <legend><h3>Snow</h3> <span class="tag tag-ok">No Rive needed</span></legend>
+      <label class="field">
+        <span>Falling snow</span>
+        <select name="snow_enabled" aria-describedby="snow-hint">
+          <option value="theme" {{if eq .SnowSetting "theme"}}selected{{end}}>Theme default (on for Christmas)</option>
+          <option value="on" {{if eq .SnowSetting "on"}}selected{{end}}>On</option>
+          <option value="off" {{if eq .SnowSetting "off"}}selected{{end}}>Off</option>
+        </select>
+      </label>
+      <p id="snow-hint" class="field-hint">A light snowfall drawn over the page. It never gets in the way of clicks,
+        stays still on devices set to reduce motion, and visitors can switch it off at the bottom of the page.</p>
     </fieldset>
 
     <fieldset class="theme-group" aria-describedby="rive-hint">
@@ -225,6 +248,39 @@
     <div class="dialog-actions">
       <span class="spacer"></span>
       <button type="submit" class="btn btn-primary" data-role="submit">Save theme</button>
+    </div>
+  </form>
+
+  <form class="admin-section theme-upload" data-role="theme-upload" novalidate>
+    <h3>Add a custom theme</h3>
+    <p class="field-hint">A theme is a <code>theme.css</code> that sets the page’s CSS variables, for example
+      <code>:root { --bg: #fff; --text: #222; --accent: #b3263a; }</code>. Start from the
+      <a href="/themes/default/theme.css" target="_blank" rel="noopener">default theme’s file</a>: it lists every variable,
+      with the dark-mode blocks to copy. Upload one <code>.css</code> file, or a <code>.zip</code> of a theme folder holding
+      <code>theme.css</code>, an optional <code>theme.json</code> (name, description, <code>"snow"</code>, swatch colours) and
+      images or fonts it uses (up to <span data-role="max-size">2 MB</span>). Pages only load files from this server, so
+      themes can’t pull in outside URLs. Themes live in <code data-role="themes-folder">themes/</code> next to the database,
+      one folder per theme, and you can edit them there too.</p>
+    <div class="theme-upload-fields">
+      <label class="field">
+        <span>Theme file</span>
+        <input type="file" data-role="theme-file" accept=".css,.zip,text/css,application/zip" required>
+      </label>
+      <label class="field">
+        <span>Name <span class="field-optional">(optional)</span></span>
+        <input type="text" name="name" maxlength="60" autocomplete="off" placeholder="Taken from the file">
+      </label>
+      <label class="field">
+        <span>Folder name <span class="field-optional">(optional)</span></span>
+        <input type="text" name="slug" maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. my-theme">
+      </label>
+    </div>
+    <p class="field-hint">Folder names use lowercase letters, numbers, - and _. Uploading to an existing custom theme’s folder replaces it.</p>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn" data-role="submit">Upload theme</button>
     </div>
   </form>
   </div>
@@ -378,7 +434,7 @@
 
 <footer class="foot">
   {{.Total}} service{{if ne .Total 1}}s{{end}} · Outpost Hub {{.Version}}
-  {{- if .Rive}}<span id="motion-control" class="motion-control"> · <button id="motion-toggle" class="foot-btn" type="button">Animations: On</button></span>{{end}}
+  {{- if or .Rive .Snow}}<span id="motion-control" class="motion-control"> · <button id="motion-toggle" class="foot-btn" type="button">Animations: On</button></span>{{end}}
 </footer>
 </body>
 </html>

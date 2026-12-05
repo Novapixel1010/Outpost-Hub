@@ -1,0 +1,46 @@
+/* Outpost Hub theme: Halloween. Pumpkin orange and purple, in light and
+ * dark, with a seasonal stripe and a recoloured logo. See
+ * themes/default/theme.css for every variable. */
+:root {
+  --bg: #fbf3ea;
+  --surface: #fffaf4;
+  --surface-hover: #fff0e0;
+  --border: #ecd8c2;
+  --text: #2b1a3d;
+  --muted: #6c5877;
+  --accent: #b9530b;
+  --badge-text: #ffffff;
+  --logo-tile: #e8741c;
+  --logo-house: #2b1a3d;
+  --snow: rgb(142 91 208 / 55%);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14101b;
+    --surface: #1e1727;
+    --surface-hover: #2a1f36;
+    --border: #3a2c4a;
+    --text: #f2eaf7;
+    --muted: #b4a3c6;
+    --accent: #ff9a3d;
+    --badge-text: #1a1020;
+    --logo-tile: #ff8a2a;
+    --logo-house: #1a1020;
+    --snow: rgb(255 255 255 / 80%);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14101b;
+  --surface: #1e1727;
+  --surface-hover: #2a1f36;
+  --border: #3a2c4a;
+  --text: #f2eaf7;
+  --muted: #b4a3c6;
+  --accent: #ff9a3d;
+  --badge-text: #1a1020;
+  --logo-tile: #ff8a2a;
+  --logo-house: #1a1020;
+  --snow: rgb(255 255 255 / 80%);
+}
+/* A seasonal touch: an orange-to-purple stripe along the top. */
+body { border-top: 4px solid; border-image: linear-gradient(90deg, #e8741c, #8e5bd0) 1; }

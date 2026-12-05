@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -54,6 +55,9 @@ type Server struct {
 	caddy    CaddyClient // nil disables the Caddy connection endpoints
 	tmpl     *template.Template
 	mux      *http.ServeMux
+	// themeWarned remembers missing themes already logged.
+	themeWarned sync.Map
+	themeMu     sync.Mutex // one theme upload at a time
 }
 
 // New wires routes and parses the embedded templates. db holds the
@@ -73,6 +77,11 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 		return nil, err
 	}
 	s.tmpl = tmpl
+	// Built-in themes go to <data dir>/themes where missing; a failure
+	// isn't fatal, style.css has the default palette.
+	if err := s.seedThemes(); err != nil {
+		log.Warn("couldn't install the built-in themes", "folder", s.themesRoot(), "err", err)
+	}
 	// Card animations saved in Edit mode must name an existing .riv file.
 	if agg, ok := dash.(*service.Aggregator); ok && agg.RiveOK == nil {
 		agg.RiveOK = s.riveAssetExists
@@ -97,6 +106,9 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.Handle("POST /api/restore", protected(s.handleRestore))
 	s.mux.Handle("GET /api/rive", protected(s.handleListRive))
 	s.mux.Handle("POST /api/rive", protected(s.handleUploadRive))
+	s.mux.Handle("GET /api/themes", protected(s.handleListThemes))
+	s.mux.Handle("POST /api/themes", protected(s.handleUploadTheme))
+	s.mux.HandleFunc("GET "+themesPath+"{slug}/{file}", s.handleThemeFile)
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET "+riveRuntimePath+"{file}", s.handleRiveRuntime)
@@ -145,23 +157,26 @@ type pageData struct {
 	// PasswordSource names where the password is set when it can't be
 	// changed in the Admin panel; "" when it can.
 	PasswordSource string
-	// BaseTheme is the CSS main theme, set on <html>.
-	BaseTheme string
+	// Theme is the active CSS theme (Theme.URL is "" when not even the
+	// default one is installed). Snow shows the snow overlay.
+	Theme themeInfo
+	Snow  bool
 	// Rive is set when Rive is enabled and something on the page is
 	// animated; RiveCards holds the animated cards by host.
 	Rive      *riveSettings
 	RiveCards map[string]*cardRive
 	// For the Admin panel's Theme tab.
-	EnableRive bool
-	RiveTheme  string
-	BaseThemes []string
-	RiveThemes []string
+	SnowSetting string // "on", "off" or "theme"
+	EnableRive  bool
+	RiveTheme   string
+	RiveThemes  []string
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	d := s.dash.Dashboard(r.Context())
 	cfg := s.db.Get()
 	rive, riveCards := s.pageRive(cfg, d)
+	theme, _ := s.activeTheme(cfg.Theme)
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "index.html", pageData{
 		Dashboard:      d,
@@ -171,12 +186,13 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		AuthConfigured: s.auth.Configured(),
 		SetupRequired:  s.setupRequired(),
 		PasswordSource: s.passwordSource(),
-		BaseTheme:      firstNonEmpty(cfg.BaseTheme, config.DefaultBaseTheme),
+		Theme:          theme,
+		Snow:           snowOn(cfg, theme),
+		SnowSetting:    snowSetting(cfg),
 		Rive:           rive,
 		RiveCards:      riveCards,
 		EnableRive:     cfg.EnableRive,
 		RiveTheme:      firstNonEmpty(cfg.RiveTheme, config.DefaultRiveTheme),
-		BaseThemes:     config.BaseThemes,
 		RiveThemes:     config.RiveThemes,
 	}); err != nil {
 		s.log.Error("render index", "err", err)
@@ -582,8 +598,10 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		Title         *string `json:"title"`
 		CaddyAdminURL *string `json:"caddy_admin_url"`
 		EnableRive    *bool   `json:"enable_rive"`
-		BaseTheme     *string `json:"base_theme"`
+		Theme         *string `json:"theme"`
 		RiveTheme     *string `json:"rive_theme"`
+		// SnowEnabled is true, false or null (follow the theme).
+		SnowEnabled json.RawMessage `json:"snow_enabled"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
@@ -591,13 +609,28 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
-	if body.Title == nil && body.CaddyAdminURL == nil && body.EnableRive == nil && body.BaseTheme == nil && body.RiveTheme == nil {
+	if body.Title == nil && body.CaddyAdminURL == nil && body.EnableRive == nil && body.Theme == nil && body.RiveTheme == nil && body.SnowEnabled == nil {
 		writeError(w, http.StatusBadRequest, "Nothing to save.")
 		return
 	}
-	if body.BaseTheme != nil && !config.ValidBaseTheme(*body.BaseTheme) {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("Unknown main theme %q: choose one of %s.", *body.BaseTheme, strings.Join(config.BaseThemes, ", ")))
-		return
+	if body.Theme != nil {
+		if _, ok := s.readTheme(*body.Theme); !config.ValidThemeSlug(*body.Theme) || !ok {
+			var names []string
+			for _, t := range s.listThemes() {
+				names = append(names, t.Slug)
+			}
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("There's no theme %q: choose one of %s.", *body.Theme, strings.Join(names, ", ")))
+			return
+		}
+	}
+	var snow *bool
+	if body.SnowEnabled != nil && string(body.SnowEnabled) != "null" {
+		var v bool
+		if err := json.Unmarshal(body.SnowEnabled, &v); err != nil {
+			writeError(w, http.StatusBadRequest, "snow_enabled must be true, false or null (follow the theme).")
+			return
+		}
+		snow = &v
 	}
 	if body.RiveTheme != nil && !config.ValidRiveTheme(*body.RiveTheme) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Unknown Rive theme %q: choose one of %s.", *body.RiveTheme, strings.Join(config.RiveThemes, ", ")))
@@ -640,8 +673,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			if body.EnableRive != nil {
 				c.EnableRive = *body.EnableRive
 			}
-			if body.BaseTheme != nil {
-				c.BaseTheme = *body.BaseTheme
+			if body.Theme != nil {
+				c.Theme = *body.Theme
+			}
+			if body.SnowEnabled != nil {
+				c.SnowEnabled = snow
 			}
 			if body.RiveTheme != nil {
 				c.RiveTheme = *body.RiveTheme
@@ -658,11 +694,14 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.db.Get()
+	active, _ := s.activeTheme(cfg.Theme)
 	res := map[string]any{
 		"title":           cfg.Title,
 		"caddy_admin_url": cfg.CaddyAdminURL,
 		"enable_rive":     cfg.EnableRive,
-		"base_theme":      firstNonEmpty(cfg.BaseTheme, config.DefaultBaseTheme),
+		"theme":           firstNonEmpty(cfg.Theme, config.DefaultTheme),
+		"snow_enabled":    cfg.SnowEnabled,
+		"snow":            snowOn(cfg, active), // whether snow shows now
 		"rive_theme":      firstNonEmpty(cfg.RiveTheme, config.DefaultRiveTheme),
 		// Lets an open Edit session keep saving: only these settings
 		// changed between the two versions.
@@ -672,8 +711,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Title != nil {
 		s.log.Info("title changed", "title", title)
 	}
-	if body.EnableRive != nil || body.BaseTheme != nil || body.RiveTheme != nil {
-		s.log.Info("theme settings changed", "base_theme", cfg.BaseTheme, "enable_rive", cfg.EnableRive, "rive_theme", cfg.RiveTheme)
+	if body.EnableRive != nil || body.Theme != nil || body.RiveTheme != nil || body.SnowEnabled != nil {
+		s.log.Info("theme settings changed", "theme", cfg.Theme, "snow_setting", snowSetting(cfg), "snow", snowOn(cfg, active),
+			"enable_rive", cfg.EnableRive, "rive_theme", cfg.RiveTheme)
 	}
 	if body.CaddyAdminURL != nil {
 		st := s.applyCaddyTarget(r.Context())

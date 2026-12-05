@@ -225,45 +225,47 @@ func putSettings(s http.Handler, body string) *httptest.ResponseRecorder {
 func TestThemeSettings(t *testing.T) {
 	s, db := newTestServerStore(t)
 	cfg := db.Get()
-	if cfg.BaseTheme != "classic" || cfg.RiveTheme != "default" || cfg.EnableRive {
-		t.Fatalf("defaults: %q %q %v", cfg.BaseTheme, cfg.RiveTheme, cfg.EnableRive)
+	if cfg.Theme != "default" || cfg.RiveTheme != "default" || cfg.EnableRive || cfg.SnowEnabled != nil {
+		t.Fatalf("defaults: %q %q %v %v", cfg.Theme, cfg.RiveTheme, cfg.EnableRive, cfg.SnowEnabled)
 	}
 	page := getAnon(s, "/").Body.String()
-	if !strings.Contains(page, `<html lang="en" data-base-theme="classic">`) {
-		t.Fatal("base theme missing from <html>")
+	if !strings.Contains(page, `<html lang="en" data-theme-slug="default">`) || !strings.Contains(page, `id="theme-css" href="/themes/default/theme.css?v=`) {
+		t.Fatal("default theme missing from the page")
 	}
 
 	// Anonymous saves are refused; unknown names are explained.
-	if rec := send(s, "PUT", "/api/settings", "application/json", `{"base_theme":"halloween"}`); rec.Code != 401 {
+	if rec := send(s, "PUT", "/api/settings", "application/json", `{"theme":"halloween"}`); rec.Code != 401 {
 		t.Fatalf("anonymous: %d", rec.Code)
 	}
 	for body, want := range map[string]string{
-		`{"base_theme":"neon"}`:       "classic, halloween",
-		`{"rive_theme":"x"}`:          "none, default, halloween",
-		`{"base_theme":""}`:           "classic, halloween",
-		`{"base_theme":"Halloween "}`: "classic, halloween",
-		`{"rive_theme":"../evil"}`:    "none, default, halloween",
-		`{"base_theme":1}`:            "",
+		`{"theme":"neon"}`:         "default, christmas, halloween",
+		`{"rive_theme":"x"}`:       "none, default, halloween",
+		`{"theme":""}`:             "default, christmas, halloween",
+		`{"theme":"Halloween "}`:   "default, christmas, halloween",
+		`{"theme":"../default"}`:   "default, christmas, halloween",
+		`{"rive_theme":"../evil"}`: "none, default, halloween",
+		`{"theme":1}`:              "",
+		`{"base_theme":"classic"}`: "unknown field",
 	} {
 		rec := putSettings(s, body)
 		if rec.Code != 400 || !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
 		}
 	}
-	if db.Get().BaseTheme != "classic" {
+	if db.Get().Theme != "default" {
 		t.Fatal("bad save changed the theme")
 	}
 
 	// The main theme works with Rive off and adds nothing of Rive.
-	rec := putSettings(s, `{"base_theme":"halloween"}`)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"base_theme": "halloween"`) {
+	rec := putSettings(s, `{"theme":"halloween"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"theme": "halloween"`) {
 		t.Fatalf("save: %d %s", rec.Code, rec.Body)
 	}
 	page = getAnon(s, "/").Body.String()
-	if !strings.Contains(page, `data-base-theme="halloween">`) {
+	if !strings.Contains(page, `data-theme-slug="halloween">`) || !strings.Contains(page, `href="/themes/halloween/theme.css?v=`) {
 		t.Fatal("halloween not applied")
 	}
-	for _, trace := range riveTraces {
+	for _, trace := range append(riveTraces, "snow.js", "fx-layer") {
 		if strings.Contains(page, trace) {
 			t.Errorf("halloween with Rive off has %q", trace)
 		}
@@ -289,8 +291,8 @@ func TestThemeSettings(t *testing.T) {
 		}
 	}
 	cfg = db.Get()
-	if cfg.BaseTheme != "halloween" || cfg.RiveTheme != "none" || !cfg.EnableRive {
-		t.Fatalf("saved %q %q %v", cfg.BaseTheme, cfg.RiveTheme, cfg.EnableRive)
+	if cfg.Theme != "halloween" || cfg.RiveTheme != "none" || !cfg.EnableRive {
+		t.Fatalf("saved %q %q %v", cfg.Theme, cfg.RiveTheme, cfg.EnableRive)
 	}
 }
 
@@ -518,7 +520,7 @@ func TestCardAnimationOnThePage(t *testing.T) {
 
 func TestThemesAndCardAnimationsSurviveBackupRestore(t *testing.T) {
 	s, db := newTestServerStore(t)
-	putSettings(s, `{"base_theme":"halloween","enable_rive":true,"rive_theme":"halloween"}`)
+	putSettings(s, `{"theme":"halloween","enable_rive":true,"rive_theme":"halloween"}`)
 	ed := editorOf(t, s)
 	body := `{"version":"` + ed.Version + `","groups":[{"name":"Media","services":["plex.home.arpa"]}],"hidden":[],
 	  "rive":{"plex.home.arpa":{"asset":"ghost.riv","trigger":"focus"}}}`
@@ -529,7 +531,7 @@ func TestThemesAndCardAnimationsSurviveBackupRestore(t *testing.T) {
 	if backup.Code != 200 {
 		t.Fatalf("backup: %d", backup.Code)
 	}
-	putSettings(s, `{"base_theme":"classic","enable_rive":false,"rive_theme":"default"}`)
+	putSettings(s, `{"theme":"default","enable_rive":false,"rive_theme":"default"}`)
 	ed = editorOf(t, s)
 	putLayout(s, `{"version":"`+ed.Version+`","groups":[{"name":"Media","services":["plex.home.arpa"]}],"hidden":[],
 	  "rive":{"plex.home.arpa":{"asset":"","trigger":""}}}`, nil)
@@ -539,10 +541,10 @@ func TestThemesAndCardAnimationsSurviveBackupRestore(t *testing.T) {
 	}
 	cfg := db.Get()
 	sv := cfg.Services["plex.home.arpa"]
-	if cfg.BaseTheme != "halloween" || cfg.RiveTheme != "halloween" || !cfg.EnableRive || sv.RiveAsset != "ghost.riv" || sv.RiveTrigger != "focus" {
-		t.Fatalf("restored %q %q %v %+v", cfg.BaseTheme, cfg.RiveTheme, cfg.EnableRive, sv)
+	if cfg.Theme != "halloween" || cfg.RiveTheme != "halloween" || !cfg.EnableRive || sv.RiveAsset != "ghost.riv" || sv.RiveTrigger != "focus" {
+		t.Fatalf("restored %q %q %v %+v", cfg.Theme, cfg.RiveTheme, cfg.EnableRive, sv)
 	}
-	if page := getAnon(s, "/").Body.String(); !strings.Contains(page, `data-rive-trigger="focus"`) || !strings.Contains(page, `data-base-theme="halloween">`) {
+	if page := getAnon(s, "/").Body.String(); !strings.Contains(page, `data-rive-trigger="focus"`) || !strings.Contains(page, `data-theme-slug="halloween">`) {
 		t.Fatal("restored settings not on the page")
 	}
 }

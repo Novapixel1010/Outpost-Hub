@@ -15,6 +15,9 @@
   --radius: 14px;
   --logo-tile: #3f6fd8;
   --logo-house: #ffffff;
+  --modal-shadow: 0 20px 60px rgb(0 0 0 / 35%);
+  --backdrop: rgb(8 12 20 / 55%);
+  --snow: rgb(150 170 200 / 85%);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -32,6 +35,7 @@
     --danger-bg: #351b1e;
     --danger-border: #8f3b44;
     --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 2px 10px rgb(0 0 0 / 25%);
+    --snow: rgb(255 255 255 / 85%);
     color-scheme: dark;
   }
 }
@@ -49,55 +53,13 @@
   --danger-bg: #351b1e;
   --danger-border: #8f3b44;
   --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 2px 10px rgb(0 0 0 / 25%);
+  --snow: rgb(255 255 255 / 85%);
   color-scheme: dark;
 }
 
-/* ---- Main (base) themes ----
-   Plain CSS, chosen in the Admin panel's Theme tab and set as
-   data-base-theme on <html>. They never depend on Rive. Each theme sets
-   the same tokens for light and dark (data-theme is the visitor's
-   light/dark choice). Classic is the default above. */
-:root[data-base-theme="halloween"] {
-  --bg: #fbf3ea;
-  --surface: #fffaf4;
-  --surface-hover: #fff0e0;
-  --border: #ecd8c2;
-  --text: #2b1a3d;
-  --muted: #6c5877;
-  --accent: #b9530b;
-  --badge-text: #ffffff;
-  --logo-tile: #e8741c;
-  --logo-house: #2b1a3d;
-  --season: linear-gradient(90deg, #e8741c, #8e5bd0);
-}
-@media (prefers-color-scheme: dark) {
-  :root[data-base-theme="halloween"]:not([data-theme="light"]) {
-    --bg: #14101b;
-    --surface: #1e1727;
-    --surface-hover: #2a1f36;
-    --border: #3a2c4a;
-    --text: #f2eaf7;
-    --muted: #b4a3c6;
-    --accent: #ff9a3d;
-    --badge-text: #1a1020;
-    --logo-tile: #ff8a2a;
-    --logo-house: #1a1020;
-  }
-}
-:root[data-base-theme="halloween"][data-theme="dark"] {
-  --bg: #14101b;
-  --surface: #1e1727;
-  --surface-hover: #2a1f36;
-  --border: #3a2c4a;
-  --text: #f2eaf7;
-  --muted: #b4a3c6;
-  --accent: #ff9a3d;
-  --badge-text: #1a1020;
-  --logo-tile: #ff8a2a;
-  --logo-house: #1a1020;
-}
-/* A seasonal touch: an orange-to-purple stripe along the top. */
-:root[data-base-theme="halloween"] body { border-top: 4px solid; border-image: var(--season) 1; }
+/* The tokens above are the Default theme and the fallback for every
+   theme. A theme (<data dir>/themes/<slug>/theme.css, linked after this
+   file) overrides them; see web/themes/default/theme.css for the list. */
 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -404,9 +366,9 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: 0 20px 60px rgb(0 0 0 / 35%);
+  box-shadow: var(--modal-shadow);
 }
-.icon-dialog::backdrop, .modal::backdrop { background: rgb(8 12 20 / 55%); }
+.icon-dialog::backdrop, .modal::backdrop { background: var(--backdrop); }
 .icon-dialog h2, .modal h2 { margin: 0 0 18px; font-size: 1.15rem; }
 .icon-compare { display: flex; align-items: center; justify-content: center; gap: 20px; margin-bottom: 18px; }
 .icon-compare figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
@@ -549,6 +511,15 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 /* In the layout from the start, so showing it moves nothing. */
 .motion-control { visibility: hidden; }
 .motion-control.ready { visibility: visible; }
+
+/* ---- Effects layer (snow) ----
+   Fixed over the page but never takes clicks, focus or scroll: purely
+   decorative. snow.js draws one canvas into it; another effect could too. */
+.fx-layer { position: fixed; inset: 0; z-index: 50; pointer-events: none; overflow: hidden; contain: strict; }
+.fx-layer canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+.fx-layer canvas[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { .fx-layer { display: none; } }
+@media print { .fx-layer { display: none; } }
 .foot-btn {
   font: inherit; line-height: inherit; color: inherit; background: none; border: 0; padding: 0 4px;
   border-radius: 6px; cursor: pointer; text-decoration: underline;
@@ -584,7 +555,7 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 .theme-group legend { display: flex; align-items: center; gap: 8px; padding: 0; margin-bottom: 6px; }
 .theme-group legend h3 { margin: 0; }
 .theme-group .field-hint { margin-top: 4px; }
-.theme-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
+.theme-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: 10px; }
 .theme-option {
   display: flex; align-items: center; gap: 10px; padding: 10px 12px; cursor: pointer;
   border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
@@ -592,15 +563,16 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 .theme-option:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .theme-option:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
 .theme-option input { margin: 0; accent-color: var(--accent); }
+.theme-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .theme-name { font-weight: 600; }
+.theme-desc { font-size: .8rem; color: var(--muted); line-height: 1.3; }
+.theme-upload { border-top: 1px solid var(--border); padding-top: 14px; }
+.theme-upload h3 { margin: 0 0 6px; }
+.theme-upload-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 10px; }
+.theme-upload-fields input[type="file"] { max-width: 100%; }
+.field-optional { font-weight: 400; color: var(--muted); }
 .theme-swatch { display: inline-flex; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); flex: none; }
 .theme-swatch span { width: 10px; height: 20px; }
-.theme-swatch[data-base-theme="classic"] span:nth-child(1) { background: #f4f6fa; }
-.theme-swatch[data-base-theme="classic"] span:nth-child(2) { background: #3f6fd8; }
-.theme-swatch[data-base-theme="classic"] span:nth-child(3) { background: #11151d; }
-.theme-swatch[data-base-theme="halloween"] span:nth-child(1) { background: #fbf3ea; }
-.theme-swatch[data-base-theme="halloween"] span:nth-child(2) { background: #e8741c; }
-.theme-swatch[data-base-theme="halloween"] span:nth-child(3) { background: #8e5bd0; }
 .tag {
   display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: .72rem !important;
   font-weight: 650; letter-spacing: .02em; vertical-align: middle; white-space: nowrap;

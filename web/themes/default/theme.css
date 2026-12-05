@@ -1,0 +1,75 @@
+/* Outpost Hub theme: Default.
+ *
+ * A theme is one CSS file, <data dir>/themes/<slug>/theme.css, loaded
+ * after the dashboard's own stylesheet. It only needs to set the
+ * variables below; anything it leaves out keeps the Default value, so a
+ * theme can be as small as one line. Copy this file to start your own and
+ * upload it in Admin panel → Theme, or put it in the themes folder.
+ *
+ * Light and dark: visitors pick light or dark with the moon button (or
+ * their device decides). Set the light values on :root and the dark ones
+ * in BOTH dark blocks below, exactly as written here.
+ *
+ * Beyond the variables a theme can style anything, for example
+ *   body { border-top: 4px solid gold; }
+ * Class names can change between versions; the variables won't.
+ *
+ * Optional extras: images or fonts next to theme.css (PNG, JPEG, WebP,
+ * GIF, WOFF, WOFF2) can be used with url("file.png"). Only files from this
+ * server load; external URLs are blocked by the page's security policy.
+ */
+:root {
+  --bg: #f4f6fa;              /* page background */
+  --surface: #ffffff;         /* cards, search box, dialogs */
+  --surface-hover: #f0f4ff;   /* a card under the pointer */
+  --border: #dfe4ee;
+  --text: #1c2333;
+  --muted: #5d6a82;           /* descriptions, host names, hints */
+  --accent: #3f6fd8;          /* letter icons, buttons, focus rings, links */
+  --badge-text: #ffffff;      /* text on --accent */
+  --warn-bg: #fff6e0;
+  --warn-border: #f0c75e;
+  --danger-bg: #fdecec;
+  --danger-border: #e08a8a;
+  --shadow: 0 1px 2px rgb(20 30 60 / 6%), 0 2px 8px rgb(20 30 60 / 6%);
+  --modal-shadow: 0 20px 60px rgb(0 0 0 / 35%);
+  --backdrop: rgb(8 12 20 / 55%);  /* behind open dialogs */
+  --radius: 14px;             /* card and dialog corners */
+  --logo-tile: #3f6fd8;       /* the header logo */
+  --logo-house: #ffffff;
+  --snow: rgb(150 170 200 / 85%);  /* snowflakes, when snow is on */
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151d;
+    --surface: #1a2030;
+    --surface-hover: #222a3e;
+    --border: #2a3247;
+    --text: #e6eaf2;
+    --muted: #97a3ba;
+    --accent: #7aa2ff;
+    --badge-text: #0d1220;
+    --warn-bg: #2e2715;
+    --warn-border: #7a6223;
+    --danger-bg: #351b1e;
+    --danger-border: #8f3b44;
+    --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 2px 10px rgb(0 0 0 / 25%);
+    --snow: rgb(255 255 255 / 85%);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151d;
+  --surface: #1a2030;
+  --surface-hover: #222a3e;
+  --border: #2a3247;
+  --text: #e6eaf2;
+  --muted: #97a3ba;
+  --accent: #7aa2ff;
+  --badge-text: #0d1220;
+  --warn-bg: #2e2715;
+  --warn-border: #7a6223;
+  --danger-bg: #351b1e;
+  --danger-border: #8f3b44;
+  --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 2px 10px rgb(0 0 0 / 25%);
+  --snow: rgb(255 255 255 / 85%);
+}

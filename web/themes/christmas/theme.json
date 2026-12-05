@@ -1,0 +1,6 @@
+{
+  "name": "Christmas",
+  "description": "Evergreen and midnight with ruby and gold accents. Snow is on by default.",
+  "snow": true,
+  "swatch": ["#0f1f1a", "#b3263a", "#d9a441"]
+}

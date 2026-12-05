@@ -27,13 +27,17 @@ type Config struct {
 	// Auth protects Edit mode and the Admin panel.
 	Auth Auth `toml:"auth,omitempty"`
 	// EnableRive is the global switch for Rive animations (the header
-	// badge and per-card animations). It, BaseTheme and RiveTheme are kept
-	// in dashboard.db and set in the Admin panel's Theme tab, not in
-	// config.toml.
+	// badge and per-card animations). It, Theme, SnowEnabled and RiveTheme
+	// are kept in dashboard.db and set in the Admin panel's Theme tab, not
+	// in config.toml.
 	EnableRive bool `toml:"-"`
-	// BaseTheme is the CSS-only main theme (see BaseThemes). It never
-	// depends on Rive.
-	BaseTheme string `toml:"-"`
+	// Theme is the slug of the CSS theme in <data dir>/themes/<slug>/
+	// (built in: "default", "christmas", "halloween"). It never depends on
+	// Rive.
+	Theme string `toml:"-"`
+	// SnowEnabled turns the snow overlay on or off; nil follows the
+	// theme's own default (theme.json "snow", on for Christmas).
+	SnowEnabled *bool `toml:"-"`
 	// RiveTheme picks the Rive pack for the header badge (see RiveThemes).
 	// It only matters while EnableRive is on.
 	RiveTheme string `toml:"-"`
@@ -115,16 +119,32 @@ func Default() Config {
 			RefreshSeconds:   30,
 		},
 		Services:  map[string]Service{},
-		BaseTheme: DefaultBaseTheme,
+		Theme:     DefaultTheme,
 		RiveTheme: DefaultRiveTheme,
 	}
 }
 
-// Main (base) themes: pure CSS, applied as data-base-theme on <html>.
-const DefaultBaseTheme = "classic"
+// DefaultTheme is the theme used when none is set, or when the set one
+// is missing from disk.
+const DefaultTheme = "default"
 
-// BaseThemes lists the main themes, in the order the Admin panel shows them.
-var BaseThemes = []string{"classic", "halloween"}
+// MaxThemeSlugLen bounds a theme's folder name.
+const MaxThemeSlugLen = 40
+
+// ValidThemeSlug reports whether slug is a safe theme folder name:
+// lower-case letters, digits, "-" and "_" (^[a-z0-9_-]+$), at most
+// MaxThemeSlugLen long. It can't contain a path.
+func ValidThemeSlug(slug string) bool {
+	if slug == "" || len(slug) > MaxThemeSlugLen {
+		return false
+	}
+	for _, r := range slug {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
 
 // Rive packs for the header badge. "none" keeps the static logo while
 // card animations still play.
@@ -157,8 +177,7 @@ func oneOf(v string, list []string) bool {
 	return false
 }
 
-// ValidBaseTheme, ValidRiveTheme and ValidRiveTrigger check names.
-func ValidBaseTheme(v string) bool   { return oneOf(v, BaseThemes) }
+// ValidRiveTheme and ValidRiveTrigger check names.
 func ValidRiveTheme(v string) bool   { return oneOf(v, RiveThemes) }
 func ValidRiveTrigger(v string) bool { return oneOf(v, RiveTriggers) }
 
@@ -225,8 +244,8 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("services.%q.rive_trigger %q must be one of %s", host, s.RiveTrigger, strings.Join(RiveTriggers, ", "))
 		}
 	}
-	if c.BaseTheme != "" && !ValidBaseTheme(c.BaseTheme) {
-		return fmt.Errorf("unknown main theme %q", c.BaseTheme)
+	if c.Theme != "" && !ValidThemeSlug(c.Theme) {
+		return fmt.Errorf("theme %q must be lower-case letters, digits, - and _", c.Theme)
 	}
 	if c.RiveTheme != "" && !ValidRiveTheme(c.RiveTheme) {
 		return fmt.Errorf("unknown Rive theme %q", c.RiveTheme)
@@ -312,6 +331,10 @@ func (c *Config) RenameGroups(renames map[string]string) error {
 // Clone returns a deep copy so callers can't mutate shared state.
 func (c Config) Clone() Config {
 	out := c
+	if c.SnowEnabled != nil {
+		v := *c.SnowEnabled
+		out.SnowEnabled = &v
+	}
 	out.Defaults.GroupOrder = append([]string(nil), c.Defaults.GroupOrder...)
 	out.Services = make(map[string]Service, len(c.Services))
 	for k, v := range c.Services {
