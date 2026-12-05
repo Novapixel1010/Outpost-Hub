@@ -88,7 +88,7 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	}
 	s.calendar = beaconcal.NewCache(&http.Client{Timeout: beaconcal.Timeout})
 	s.calendar.OnError = func(base string, err error) {
-		s.log.Warn("beaconcal: couldn't load events", "url", base, "err", err)
+		s.log.Warn("beaconcal: couldn't load events", append([]any{"url", base}, beaconcal.LogAttrs(err)...)...)
 	}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"iconURL":        s.iconURL,

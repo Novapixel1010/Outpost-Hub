@@ -2,6 +2,7 @@ package beaconcal
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,6 +32,11 @@ func TestNormalizeURL(t *testing.T) {
 	for in, want := range map[string]string{
 		" https://cal.example.com/ ": "https://cal.example.com",
 		"http://10.0.0.5:8080/cal//": "http://10.0.0.5:8080/cal",
+		// A pasted API path is dropped: Fetch adds it.
+		"http://10.17.1.3:8081/api/v1/events": "http://10.17.1.3:8081",
+		"https://beaconcal.example/api/v1/":   "https://beaconcal.example",
+		"https://example.com/beaconcal/api":   "https://example.com/beaconcal",
+		"https://example.com/API/V1/EVENTS":   "https://example.com",
 	} {
 		if got, err := NormalizeURL(in); err != nil || got != want {
 			t.Errorf("NormalizeURL(%q) = %q, %v; want %q", in, got, err, want)
@@ -155,20 +161,20 @@ func TestFetch(t *testing.T) {
 	}
 
 	_, _, err = Fetch(context.Background(), srv.Client(), srv.URL, "wrong-key-xyz", start, end)
-	if err != ErrUnauthorized || strings.Contains(err.Error(), "wrong-key-xyz") {
+	if !errors.Is(err, ErrUnauthorized) || strings.Contains(err.Error(), "wrong-key-xyz") {
 		t.Fatalf("bad key: %v", err)
 	}
 	_, _, err = Fetch(context.Background(), srv.Client(), srv.URL+"/nope", "bcal_ro_k", start, end)
-	if err != ErrNotFound {
+	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("wrong path: %v", err)
 	}
 
 	bad := beacon(t, "k", nil, func(*http.Request) string { return `<html>not json</html>` })
-	if _, _, err := Fetch(context.Background(), bad.Client(), bad.URL, "k", start, end); err != ErrBadResponse {
+	if _, _, err := Fetch(context.Background(), bad.Client(), bad.URL, "k", start, end); !errors.Is(err, ErrBadResponse) {
 		t.Fatalf("parse error: %v", err)
 	}
 	huge := beacon(t, "k", nil, func(*http.Request) string { return `{"events":[` + strings.Repeat(" ", MaxBody) + `]}` })
-	if _, _, err := Fetch(context.Background(), huge.Client(), huge.URL, "k", start, end); err != ErrTooLarge {
+	if _, _, err := Fetch(context.Background(), huge.Client(), huge.URL, "k", start, end); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("huge: %v", err)
 	}
 
@@ -176,7 +182,7 @@ func TestFetch(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()
 	_, _, err = Fetch(context.Background(), http.DefaultClient, gone.URL, "secret-key-123", start, end)
-	if err == nil || !strings.Contains(err.Error(), "couldn't reach BeaconCal") || strings.Contains(err.Error(), "secret-key-123") {
+	if err == nil || !strings.Contains(err.Error(), "refused the connection") || strings.Contains(err.Error(), "secret-key-123") {
 		t.Fatalf("unreachable: %v", err)
 	}
 }
@@ -209,7 +215,7 @@ func TestCache(t *testing.T) {
 	now = now.Add(TTL + time.Second)
 	fail.Store(true)
 	r = c.Month(ctx, srv.URL, "k", start)
-	if r.Err != ErrBadResponse || len(r.Days["2026-12-07"]) != 1 || atomic.LoadInt32(&calls) != 2 {
+	if !errors.Is(r.Err, ErrBadResponse) || len(r.Days["2026-12-07"]) != 1 || atomic.LoadInt32(&calls) != 2 {
 		t.Fatalf("hiccup: %+v (%d calls)", r, calls)
 	}
 	// The failure is remembered for ErrorTTL.
@@ -220,7 +226,7 @@ func TestCache(t *testing.T) {
 
 	// A different key is a different entry: it fails without days.
 	r = c.Month(ctx, srv.URL, "other", start)
-	if r.Err != ErrUnauthorized || len(r.Days) != 0 {
+	if !errors.Is(r.Err, ErrUnauthorized) || len(r.Days) != 0 {
 		t.Fatalf("other key: %+v", r)
 	}
 

@@ -340,6 +340,32 @@ the panel. These settings are in `dashboard.db`, and backups include them
       `--badge-text`, `--border`, `--muted`).
     - With calendar sync off (or Time & Date off), the time is plain text
       again and the calendar endpoint answers `404`.
+    - **When it doesn't connect**, the Admin panel and the log say which
+      step failed and what to check. The log line `beaconcal check failed`
+      has `stage` (`dns`, `connect`, `tls`, `response`, `status`, `parse`),
+      `request` (the exact URL asked, without the key), `addr` (the IP and
+      port tried), `elapsed`, `steps` (each step with its time) and
+      `cause` (Go's own error). A good save logs `beaconcal check ok`.
+      Common cases:
+      - Enter the base address only. A pasted `/api/v1/events` (or
+        `/api/v1`) is dropped when you save.
+      - `stage=connect`, *couldn't open a connection … within 4s*: nothing
+        answered at that IP and port. Usually the Outpost Hub container
+        can't reach that network (another VLAN, a firewall, or Docker's
+        bridge), or BeaconCal isn't on that port. Test from the container
+        with `docker exec outpost-hub wget -qO- http://<ip>:<port>/api/healthz`
+        if your image has a shell, or put both containers on one Docker
+        network and use BeaconCal's container name.
+      - `stage=connect`, *refused the connection*: the host answered, but
+        nothing listens on that port (check BeaconCal's published port).
+      - `stage=tls`, *certificate isn't trusted*: BeaconCal's HTTPS uses a
+        self-signed or private-CA certificate. Mount your CA certificate
+        and point `SSL_CERT_FILE` at it, for example in
+        `docker-compose.yml`:
+        `volumes: ["./home-ca.pem:/etc/ssl/certs/home-ca.pem:ro"]` and
+        `environment: [SSL_CERT_FILE=/etc/ssl/certs/home-ca.pem]` (this
+        file replaces the system list, so include any public CAs you
+        need, or use BeaconCal's plain `http://` LAN address instead).
 - **Donetick**: the top 3 tasks from a [Donetick](https://donetick.com)
   server, in a short list titled *Important tasks that need to get done*
   right above the first group, with a link to open Donetick. Enter
