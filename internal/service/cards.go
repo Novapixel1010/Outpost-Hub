@@ -172,6 +172,9 @@ func (a *Aggregator) UpdateCard(ctx context.Context, id string, in CardInput) er
 				card.Order = lastOrder(cfg, newGroup, id)
 			}
 		}
+		// The card's animation is set from its ✨ button (PUT /api/layout)
+		// and stays as it is here.
+		card.SetRive(old.Rive())
 		listGroup(cfg, card.Group)
 		cfg.CustomCards[id] = card
 		return nil

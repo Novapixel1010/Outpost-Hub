@@ -92,10 +92,18 @@ type Layout struct {
 }
 
 // CardRive is a card's Rive animation: a .riv reference (see
-// config.CleanRiveAsset) and when it plays (see config.RiveTriggers).
+// config.CleanRiveAsset), its playback mode (see config.CardRiveLoops; ""
+// follows the theme), whether it's on, and the state machine to play.
+// It applies to services and custom cards alike.
 type CardRive struct {
-	Asset   string `json:"asset"`
-	Trigger string `json:"trigger"`
+	Asset string `json:"asset"`
+	Loop  string `json:"loop"`
+	// Enabled defaults to true when left out.
+	Enabled *bool  `json:"enabled,omitempty"`
+	State   string `json:"state,omitempty"`
+	// Trigger is the older name of Loop ("hover", "focus" or "always"),
+	// still accepted when Loop is empty.
+	Trigger string `json:"trigger,omitempty"`
 }
 
 // Rename is one group rename.
@@ -234,7 +242,7 @@ func ApplyLayout(cfg *config.Config, l Layout, knownHost func(host string) bool,
 		setNames[h] = clean
 	}
 
-	setRive := map[string]CardRive{}
+	setRive := map[string]config.CardRive{}
 	for raw, cr := range l.Rive {
 		h := strings.ToLower(strings.TrimSpace(raw))
 		if h == "" {
@@ -247,26 +255,25 @@ func ApplyLayout(cfg *config.Config, l Layout, knownHost func(host string) bool,
 		if err != nil {
 			return invalid("%v", err)
 		}
-		if _, custom := customID(h); custom {
-			if asset != "" {
-				return invalid("custom card %q can't have a Rive animation", h)
-			}
-			continue
-		}
 		if asset != "" && (riveOK == nil || !riveOK(asset)) {
 			return invalid("there's no Rive animation %q", asset)
 		}
-		trigger := strings.TrimSpace(cr.Trigger)
-		if trigger == "" {
-			trigger = config.DefaultRiveTrigger
+		loop := strings.TrimSpace(cr.Loop)
+		if loop == "" {
+			loop = strings.TrimSpace(cr.Trigger)
 		}
-		if !config.ValidRiveTrigger(trigger) {
-			return invalid("animation trigger %q for %q must be one of %s", trigger, h, strings.Join(config.RiveTriggers, ", "))
+		if !config.ValidCardRiveLoop(loop) {
+			return invalid("animation playback %q for %q must be empty (follow the theme) or one of %s", loop, h, strings.Join(config.CardRiveLoops, ", "))
 		}
+		state, err := config.CleanRiveState(cr.State)
+		if err != nil {
+			return invalid("%v", err)
+		}
+		r := config.CardRive{Asset: asset, Loop: loop, State: state, Disabled: cr.Enabled != nil && !*cr.Enabled}
 		if asset == "" {
-			trigger = ""
+			r = config.CardRive{} // no animation: nothing else to keep
 		}
-		setRive[h] = CardRive{Asset: asset, Trigger: trigger}
+		setRive[h] = r
 	}
 
 	if err := cfg.RenameGroups(renames); err != nil {
@@ -321,11 +328,17 @@ func ApplyLayout(cfg *config.Config, l Layout, knownHost func(host string) bool,
 		cfg.Services[h] = s
 	}
 	for h, cr := range setRive {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.SetRive(cr)
+			cfg.CustomCards[id] = c
+			continue
+		}
 		s, ok := cfg.Services[h]
 		if !ok && cr.Asset == "" {
 			continue // nothing to remove
 		}
-		s.RiveAsset, s.RiveTrigger = cr.Asset, cr.Trigger
+		s.SetRive(cr)
 		cfg.Services[h] = s
 	}
 	for h, ref := range setIcons {

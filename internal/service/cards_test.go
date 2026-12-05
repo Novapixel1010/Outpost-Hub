@@ -250,3 +250,53 @@ func groupNames(d Dashboard) []string {
 	}
 	return out
 }
+
+func TestCustomCardAnimation(t *testing.T) {
+	ctx := context.Background()
+	a, st := cardAgg()
+	a.RiveOK = func(ref string) bool { return ref == "movie-watcher.riv" }
+	id, err := a.CreateCard(ctx, CardInput{Title: "Blog", URL: "https://blog.example", Group: "Media"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	err = a.SaveLayout(ctx, Layout{Rive: map[string]CardRive{
+		"custom/" + id: {Asset: "movie-watcher.riv", Loop: "always", State: "Main"},
+		"plex.lan":     {Asset: "movie-watcher.riv", Enabled: &off},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := st.Get().CustomCards[id]
+	if c.RiveAsset != "movie-watcher.riv" || c.RiveLoop != "always" || c.RiveState != "Main" || c.RiveDisabled {
+		t.Fatalf("custom card %+v", c)
+	}
+	if p := st.Get().Services["plex.lan"]; !p.RiveDisabled || p.RiveAsset != "movie-watcher.riv" {
+		t.Fatalf("plex %+v", p)
+	}
+	// The dashboard item carries it, like a service's.
+	for _, g := range a.Dashboard(ctx).Groups {
+		for _, it := range g.Services {
+			if it.Host == "custom/"+id && (it.RiveAsset != "movie-watcher.riv" || it.RiveLoop != "always" || !it.RiveEnabled || it.RiveState != "Main") {
+				t.Fatalf("item %+v", it)
+			}
+			if it.Host == "plex.lan" && it.RiveEnabled {
+				t.Fatal("plex should be off")
+			}
+		}
+	}
+	// Editing the card's details keeps its animation.
+	if err := a.UpdateCard(ctx, id, CardInput{Title: "My Blog", URL: "https://blog.example"}); err != nil {
+		t.Fatal(err)
+	}
+	if c := st.Get().CustomCards[id]; c.Title != "My Blog" || c.RiveAsset != "movie-watcher.riv" || c.RiveLoop != "always" {
+		t.Fatalf("after edit %+v", c)
+	}
+	// Removing the animation clears everything.
+	if err := a.SaveLayout(ctx, Layout{Rive: map[string]CardRive{"custom/" + id: {Asset: "", Loop: "always"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if c := st.Get().CustomCards[id]; c.RiveAsset != "" || c.RiveLoop != "" || c.RiveState != "" {
+		t.Fatalf("after removing %+v", c)
+	}
+}

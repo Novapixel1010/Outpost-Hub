@@ -74,6 +74,9 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 			s.state.Addons.DonetickEnabled, s.state.Addons.DonetickURL, s.state.Addons.DonetickToken
 		st.hasDonetick = true
 	}
+	if !st.hasRiveLoop {
+		st.RiveLoop, st.hasRiveLoop = s.state.RiveLoop, true
+	}
 	if !st.hasCustomCards {
 		// Backups from before custom cards keep the current ones.
 		st.CustomCards, st.hasCustomCards = s.state.CustomCards, true
@@ -83,6 +86,7 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 		for h, sv := range st.Services {
 			if cur, ok := s.state.Services[h]; ok {
 				sv.RiveAsset, sv.RiveTrigger = cur.RiveAsset, cur.RiveTrigger
+				sv.RiveLoop, sv.RiveDisabled, sv.RiveState = cur.RiveLoop, cur.RiveDisabled, cur.RiveState
 				st.Services[h] = sv
 			}
 		}

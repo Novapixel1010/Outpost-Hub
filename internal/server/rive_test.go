@@ -366,10 +366,10 @@ func TestRiveUploadAndList(t *testing.T) {
 	// The list has the built-in characters and the upload.
 	list := send(s, "GET", "/api/rive", "", "", signedIn())
 	var l struct {
-		Assets   []riveAssetJSON
-		Folder   string
-		MaxSize  int `json:"max_size"`
-		Triggers []string
+		Assets  []riveAssetJSON
+		Folder  string
+		MaxSize int `json:"max_size"`
+		Loops   []string
 	}
 	json.Unmarshal(list.Body.Bytes(), &l)
 	got := []string{}
@@ -377,7 +377,7 @@ func TestRiveUploadAndList(t *testing.T) {
 		got = append(got, a.Asset)
 	}
 	if strings.Join(got, ",") != "ghost.riv,movie-watcher.riv,robot2.riv,custom:my-movie-watcher-v2.riv" ||
-		l.Folder != filepath.Join(db.Dir(), "rive") || l.MaxSize != MaxRiveUpload || len(l.Triggers) != 3 {
+		l.Folder != filepath.Join(db.Dir(), "rive") || l.MaxSize != MaxRiveUpload || len(l.Loops) != 4 {
 		t.Fatalf("list %s", list.Body)
 	}
 
@@ -470,7 +470,7 @@ func TestCardAnimationOnThePage(t *testing.T) {
 	if rec := save(`{"plex.home.arpa":{"asset":"movie-watcher.riv","trigger":""}}`); rec.Code != 200 {
 		t.Fatalf("save: %d %s", rec.Code, rec.Body)
 	}
-	if sv := db.Get().Services["plex.home.arpa"]; sv.RiveAsset != "movie-watcher.riv" || sv.RiveTrigger != "hover" {
+	if sv := db.Get().Services["plex.home.arpa"]; sv.RiveAsset != "movie-watcher.riv" || sv.RiveLoop != "" {
 		t.Fatalf("stored %+v", sv)
 	}
 	// Saved, but Rive is off: nothing on the page.
@@ -485,7 +485,7 @@ func TestCardAnimationOnThePage(t *testing.T) {
 	putSettings(s, `{"enable_rive":true,"rive_theme":"none"}`)
 	url, _ := s.riveAssetURL("movie-watcher.riv")
 	page = getAnon(s, "/").Body.String()
-	for _, want := range []string{`data-rive="` + url + `" data-rive-trigger="hover"`, "motion.js", "data-rive-runtime=", "motion-toggle"} {
+	for _, want := range []string{`data-rive="` + url + `" data-rive-loop="visible" data-rive-state="card"`, "motion.js", "data-rive-runtime=", "motion-toggle"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %s", want)
 		}
@@ -500,7 +500,7 @@ func TestCardAnimationOnThePage(t *testing.T) {
 		t.Fatalf("swap: %d %s", rec.Code, rec.Body)
 	}
 	page = getAnon(s, "/").Body.String()
-	if !strings.Contains(page, `data-rive="/rive/custom/popcorn.riv?v=`) || !strings.Contains(page, `data-rive-trigger="always"`) {
+	if !strings.Contains(page, `data-rive="/rive/custom/popcorn.riv?v=`) || !strings.Contains(page, `data-rive-loop="always"`) {
 		t.Fatal("swap not on the page")
 	}
 	// A deleted upload just drops the animation.
@@ -541,10 +541,10 @@ func TestThemesAndCardAnimationsSurviveBackupRestore(t *testing.T) {
 	}
 	cfg := db.Get()
 	sv := cfg.Services["plex.home.arpa"]
-	if cfg.Theme != "halloween" || cfg.RiveTheme != "halloween" || !cfg.EnableRive || sv.RiveAsset != "ghost.riv" || sv.RiveTrigger != "focus" {
+	if cfg.Theme != "halloween" || cfg.RiveTheme != "halloween" || !cfg.EnableRive || sv.RiveAsset != "ghost.riv" || sv.RiveLoop != "focus" {
 		t.Fatalf("restored %q %q %v %+v", cfg.Theme, cfg.RiveTheme, cfg.EnableRive, sv)
 	}
-	if page := getAnon(s, "/").Body.String(); !strings.Contains(page, `data-rive-trigger="focus"`) || !strings.Contains(page, `data-theme-slug="halloween">`) {
+	if page := getAnon(s, "/").Body.String(); !strings.Contains(page, `data-rive-loop="focus"`) || !strings.Contains(page, `data-theme-slug="halloween">`) {
 		t.Fatal("restored settings not on the page")
 	}
 }
