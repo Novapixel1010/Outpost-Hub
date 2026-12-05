@@ -153,7 +153,8 @@ var Animation = /** @class */ (function () {
 "use strict";
 __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
-/* harmony export */   RuntimeLoader: () => (/* binding */ RuntimeLoader)
+/* harmony export */   RuntimeLoader: () => (/* binding */ RuntimeLoader),
+/* harmony export */   cloudOptions: () => (/* binding */ cloudOptions)
 /* harmony export */ });
 /* harmony import */ var _rive_advanced_mjs__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(4);
 /* harmony import */ var _rive_threads_mjs__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(5);
@@ -170,6 +171,15 @@ var __assign = (undefined && undefined.__assign) || function () {
     };
     return __assign.apply(this, arguments);
 };
+var __spreadArray = (undefined && undefined.__spreadArray) || function (to, from, pack) {
+    if (pack || arguments.length === 2) for (var i = 0, l = from.length, ar; i < l; i++) {
+        if (ar || !(i in from)) {
+            if (!ar) ar = Array.prototype.slice.call(from, 0, i);
+            ar[i] = from[i];
+        }
+    }
+    return to.concat(ar || Array.prototype.slice.call(from));
+};
 
 
 
@@ -181,34 +191,43 @@ var threadsProbe = new Uint8Array([
     0x02, 0x00, 0x0b, 0x14, 0x00, 0xfd, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
 ]);
-// Null when this page can run the threaded build, else why not. A page that
-// is not isolated gets no shared memory, and the threaded build never loads.
-function threadsRefusal() {
+// Words for the refusals the loader warns about when it decides; the
+// package's and host's choices stay silent.
+var pageRefusalWords = {
+    notIsolated: "the page is not cross origin isolated",
+    isolationUnsupported: "the page is not cross origin isolated",
+    noSharedMemory: "the page cannot share memory with workers",
+    noWasmThreads: "the browser cannot run wasm threads with SIMD",
+};
+// A page that is not isolated gets no shared memory, and the threaded build
+// never loads.
+function pageThreadsRefusal() {
     if (globalThis.crossOriginIsolated !== true) {
-        return "the page is not cross origin isolated";
+        return globalThis.crossOriginIsolated === undefined
+            ? "isolationUnsupported"
+            : "notIsolated";
     }
     try {
         new MessageChannel().port1.postMessage(new SharedArrayBuffer(1));
     }
     catch (_a) {
-        return "the page cannot share memory with workers";
+        return "noSharedMemory";
     }
-    if (!WebAssembly.validate(threadsProbe)) {
-        return "the browser cannot run wasm threads with SIMD";
+    if (typeof WebAssembly !== "object" || !WebAssembly.validate(threadsProbe)) {
+        return "noWasmThreads";
     }
     return null;
 }
-var defaultScriptFetchRequestsPerMinute = 60;
-// The runtime's ceiling for maxResponseBytes.
-var maxScriptFetchResponseBytes = 64 * 1024 * 1024;
-// A non-negative integer that fits in a uint32, else the fallback.
-var uint32Option = function (value, fallback) {
-    return typeof value === "number" &&
-        Number.isInteger(value) &&
-        value >= 0 &&
-        value <= 0xffffffff
-        ? value
-        : fallback;
+/**
+ * @internal A copy of `options`, as plain strings, which is what the runtime
+ * is given.
+ */
+var cloudOptions = function (options) { return (__assign({ url: String(options.url), namespace: String(options.namespace) }, (options.signInUrl ? { signInUrl: String(options.signInUrl) } : {}))); };
+// Whole bytes that fit in a uint32; 0 keeps the runtime's default.
+var responseBytesOption = function (value) {
+    return typeof value === "number" && value > 0
+        ? Math.min(Math.max(Math.floor(value), 1), 0xffffffff)
+        : 0;
 };
 var hostPattern = /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*$/;
 // Warns about allowedHosts entries that never match, or match a whole
@@ -216,10 +235,12 @@ var hostPattern = /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*$/;
 var checkAllowedHosts = function (hosts) {
     for (var _i = 0, hosts_1 = hosts; _i < hosts_1.length; _i++) {
         var entry = hosts_1[_i];
-        var host = String(entry).trim().toLowerCase();
-        if (host === "*") {
+        var given = String(entry).trim().toLowerCase();
+        if (given === "*") {
             continue;
         }
+        // A trailing dot names the same host, but "*." is not "*".
+        var host = given.replace(/\.$/, "");
         if (!hostPattern.test(host)) {
             console.warn("[Rive] allowedHosts entry \"".concat(entry, "\" never matches. Use a host name ") +
                 "(\"api.example.com\"), \"*.example.com\" or \"*\".");
@@ -256,10 +277,30 @@ var RuntimeLoader = /** @class */ (function () {
     RuntimeLoader.notifyError = function (error) {
         var _a;
         RuntimeLoader.isLoading = false;
+        // The retry decides again, so the answer follows the settings until then.
+        if (!RuntimeLoader.triedThreads) {
+            RuntimeLoader.threadsOutcome = undefined;
+        }
         while (RuntimeLoader.errorCallbackQueue.length > 0) {
             (_a = RuntimeLoader.errorCallbackQueue.shift()) === null || _a === void 0 ? void 0 : _a(error);
         }
         RuntimeLoader.callBackQueue = [];
+    };
+    RuntimeLoader.setSystemLanguages = function (languages) {
+        RuntimeLoader.systemLanguages = languages;
+        RuntimeLoader.applySystemLanguages();
+    };
+    RuntimeLoader.applySystemLanguages = function () {
+        var _a, _b;
+        var rive = RuntimeLoader.runtime;
+        if (!rive) {
+            // Applied once it loads.
+            return;
+        }
+        var languages = (_a = RuntimeLoader.systemLanguages) !== null && _a !== void 0 ? _a : (typeof navigator !== "undefined" && navigator.languages
+            ? navigator.languages
+            : []);
+        (_b = rive.setSystemLanguages) === null || _b === void 0 ? void 0 : _b.call(rive, __spreadArray([], languages, true));
     };
     RuntimeLoader.loaded = function (rive) {
         var _a, _b;
@@ -269,47 +310,91 @@ var RuntimeLoader = /** @class */ (function () {
         }
         RuntimeLoader.runtime = rive;
         RuntimeLoader.applyParallelParts();
+        RuntimeLoader.applySystemLanguages();
+        if (!RuntimeLoader.listeningForLanguageChange &&
+            typeof window !== "undefined" &&
+            typeof window.addEventListener === "function") {
+            RuntimeLoader.listeningForLanguageChange = true;
+            window.addEventListener("languagechange", function () {
+                if (RuntimeLoader.systemLanguages === null) {
+                    RuntimeLoader.applySystemLanguages();
+                }
+            });
+        }
         RuntimeLoader.errorCallbackQueue = [];
         // Before any callback can import a file, so its images reach the worker.
         if (RuntimeLoader.replayWorker) {
             (_a = rive.enableReplayWorker) === null || _a === void 0 ? void 0 : _a.call(rive);
         }
         RuntimeLoader.applyScriptFetch();
+        RuntimeLoader.applyCloud();
         // Fire all the callbacks
         while (RuntimeLoader.callBackQueue.length > 0) {
             (_b = RuntimeLoader.callBackQueue.shift()) === null || _b === void 0 ? void 0 : _b(RuntimeLoader.runtime);
         }
     };
+    // @rive-app/webgpu can't run without a WebGPU adapter, so it says so before
+    // downloading its wasm or starting threads.
+    RuntimeLoader.loadRuntime = function () {
+        if (false) {}
+        RuntimeLoader.loadRuntimeBuild();
+    };
+    RuntimeLoader.findWebGPUAdapter = function () {
+        var gpu = typeof navigator !== "undefined"
+            ? navigator.gpu
+            : undefined;
+        if (!gpu) {
+            return Promise.resolve(false);
+        }
+        return gpu.requestAdapter().then(function (adapter) { return !!adapter; }, function () { return false; });
+    };
     // Loads the runtime, threaded once per page where it can be, and otherwise
     // without threads.
-    RuntimeLoader.loadRuntime = function () {
-        // Other packages bundle an empty module here, which webpack's interop
-        // hands over as an object rather than undefined.
-        var threaded = (_rive_threads_mjs__WEBPACK_IMPORTED_MODULE_1___default());
-        var threadsUrl = RuntimeLoader.wasmThreadsURL;
-        // A host's own binary is a build without threads.
-        if (typeof threaded !== "function" ||
-            threadsUrl === null ||
-            RuntimeLoader.wasmBinary !== null ||
-            RuntimeLoader.triedThreads) {
+    RuntimeLoader.loadRuntimeBuild = function () {
+        if (RuntimeLoader.triedThreads) {
+            RuntimeLoader.loadUnthreaded();
+            return;
+        }
+        var refusal = RuntimeLoader.decideThreads();
+        RuntimeLoader.threadsOutcome = refusal;
+        var words = refusal && pageRefusalWords[refusal];
+        // A package's or host's choice stays silent, and a retry decides again.
+        if (refusal !== null && !words) {
             RuntimeLoader.loadUnthreaded();
             return;
         }
         RuntimeLoader.triedThreads = true;
-        var refusal = threadsRefusal();
-        if (refusal !== null) {
-            console.warn("Rive is running without threads: ".concat(refusal, "."));
+        if (words) {
+            console.warn("Rive is running without threads: ".concat(words, "."));
             RuntimeLoader.loadUnthreaded();
             return;
         }
+        var threadsUrl = RuntimeLoader.wasmThreadsURL;
         if (RuntimeLoader.enablePerfMarks)
             performance.mark('rive:wasm-init:start');
         // Not a catch, which would also take a throw from a callback.
-        threaded({ locateFile: function () { return threadsUrl; } }).then(RuntimeLoader.loaded, function (error) {
+        _rive_threads_mjs__WEBPACK_IMPORTED_MODULE_1___default()({ locateFile: function () { return threadsUrl; } }).then(RuntimeLoader.loaded, function (error) {
             var _a;
+            RuntimeLoader.threadsOutcome = "loadFailed";
             console.warn("Rive is running without threads: the threaded build failed to load (".concat((_a = error === null || error === void 0 ? void 0 : error.message) !== null && _a !== void 0 ? _a : error, ")."));
             RuntimeLoader.loadUnthreaded();
         });
+    };
+    // Shared by the loader and threadsRefusal, so the two never disagree.
+    RuntimeLoader.decideThreads = function () {
+        // Other packages bundle an empty module here, which webpack's interop
+        // hands over as an object rather than undefined.
+        if (typeof (_rive_threads_mjs__WEBPACK_IMPORTED_MODULE_1___default()) !== "function") {
+            return "noThreadedBuild";
+        }
+        if (RuntimeLoader.wasmThreadsURL === null) {
+            return "threadsOff";
+        }
+        // A host's own binary is a build without threads.
+        if (RuntimeLoader.wasmBinary !== null) {
+            return "wasmBinary";
+        }
+        return pageThreadsRefusal();
     };
     RuntimeLoader.loadUnthreaded = function () {
         // Capture the URL at call time so the catch closure always refers to the
@@ -328,8 +413,9 @@ var RuntimeLoader = /** @class */ (function () {
                 message: (error === null || error === void 0 ? void 0 : error.message) || "Unknown error",
                 type: (error === null || error === void 0 ? void 0 : error.name) || "Error",
                 // Some browsers may provide additional WebAssembly-specific details
-                wasmError: error instanceof WebAssembly.CompileError ||
-                    error instanceof WebAssembly.RuntimeError,
+                wasmError: typeof WebAssembly !== "undefined" &&
+                    (error instanceof WebAssembly.CompileError ||
+                        error instanceof WebAssembly.RuntimeError),
                 originalError: error,
             };
             // Log detailed error for debugging
@@ -445,7 +531,8 @@ var RuntimeLoader = /** @class */ (function () {
     };
     /**
      * Sets the URL of the threaded build's wasm, which
-     * `@rive-app/webgl2-threads` loads on a cross origin isolated page. Pass
+     * `@rive-app/webgl2-threads` and `@rive-app/webgpu` load on a cross origin
+     * isolated page. Pass
      * `null` to always load the build without threads. Other packages have no
      * threaded build and ignore it.
      *
@@ -457,6 +544,16 @@ var RuntimeLoader = /** @class */ (function () {
     // Gets the threaded build's wasm url (null means threads are off)
     RuntimeLoader.getWasmThreadsUrl = function () {
         return RuntimeLoader.wasmThreadsURL;
+    };
+    /**
+     * @experimental Why this page doesn't run the threaded build, or null when
+     * it does. Before load, what the loader would do with the current settings;
+     * after, what it did. Never loads or logs.
+     */
+    RuntimeLoader.threadsRefusal = function () {
+        return RuntimeLoader.threadsOutcome === undefined
+            ? RuntimeLoader.decideThreads()
+            : RuntimeLoader.threadsOutcome;
     };
     /**
      * Sets how many parts a script's parallel call gets on a page that runs
@@ -484,12 +581,13 @@ var RuntimeLoader = /** @class */ (function () {
      * @experimental When the threaded build loads, instances with
      * `enableGPUCanvas` hand their canvas to one worker that replays every
      * instance's frames while the page records the next ones. Pass `false`
-     * before the runtime loads to keep replay on the page's thread; a single
-     * instance can opt out with `useReplayWorker: false`. Pages where the
-     * browser cannot draw WebGL2 on a transferred canvas stay on the page's
-     * thread regardless.
+     * before the runtime loads to keep replay on the page's thread, or `true`
+     * to use the worker; a single instance can opt out with
+     * `useReplayWorker: false`. Pages where the browser cannot draw on a
+     * transferred canvas stay on the page's thread regardless.
      *
-     * True by default.
+     * True by default on `@rive-app/webgl2-threads`, false on
+     * `@rive-app/webgpu`.
      */
     RuntimeLoader.setReplayWorker = function (enabled) {
         RuntimeLoader.replayWorker = enabled;
@@ -501,8 +599,8 @@ var RuntimeLoader = /** @class */ (function () {
     /**
      * @experimental Lets scripts in Rive files call `fetch()`. Pass `true` or
      * options to enable it for every file on the page, `false` to disable it.
-     * Only `@rive-app/webgl2-threads` running its threaded build has it;
-     * elsewhere this warns once and does nothing.
+     * Only `@rive-app/webgl2-threads` running its threaded build, and
+     * `@rive-app/webgpu`, have it; elsewhere this warns once and does nothing.
      *
      * Enabling it lets any script in any file this page loads send what it
      * can read to the hosts it may reach. Limit them with `allowedHosts`.
@@ -522,7 +620,6 @@ var RuntimeLoader = /** @class */ (function () {
      * Disabled by default.
      */
     RuntimeLoader.setScriptFetch = function (options) {
-        var _a;
         if (options === true) {
             RuntimeLoader.scriptFetch = {};
         }
@@ -540,10 +637,6 @@ var RuntimeLoader = /** @class */ (function () {
             }
             if (options.proxyUrl) {
                 checkProxyUrl(options.proxyUrl);
-            }
-            if (((_a = options.maxResponseBytes) !== null && _a !== void 0 ? _a : 0) > maxScriptFetchResponseBytes) {
-                console.warn("[Rive] maxResponseBytes is capped at 64 MiB " +
-                    "(".concat(maxScriptFetchResponseBytes, " bytes)."));
             }
             RuntimeLoader.scriptFetch = __assign(__assign({}, options), { allowedHosts: hosts === null || hosts === void 0 ? void 0 : hosts.slice() });
         }
@@ -569,18 +662,84 @@ var RuntimeLoader = /** @class */ (function () {
         if (!runtime.configureScriptFetch) {
             if (options && !RuntimeLoader.warnedNoScriptFetch) {
                 RuntimeLoader.warnedNoScriptFetch = true;
-                console.warn("[Rive] Script fetch is only available in @rive-app/webgl2-threads " +
-                    "on a cross origin isolated page. Scripts' fetch() stays disabled.");
+                console.warn("[Rive] Script fetch is only available in @rive-app/webgpu, and in " +
+                    "@rive-app/webgl2-threads on a cross origin isolated page. " +
+                    "Scripts' fetch() stays disabled.");
             }
             return;
         }
         runtime.configureScriptFetch(options && {
             proxyUrl: options.proxyUrl || null,
             allowedHosts: (_a = options.allowedHosts) !== null && _a !== void 0 ? _a : null,
-            maxRequestsPerMinute: uint32Option(options.maxRequestsPerMinute, defaultScriptFetchRequestsPerMinute),
-            // 0 keeps the runtime's default.
-            maxResponseBytes: uint32Option(options.maxResponseBytes, 0),
+            maxResponseBytes: responseBytesOption(options.maxResponseBytes),
         });
+    };
+    /**
+     * @experimental Lets scripts in Rive files use `rive/cloud`, which talks to
+     * a Rive Cloud namespace as this browser's player, or turns it off with
+     * `null`. Scripts get no other network access from this: that is
+     * {@link RuntimeLoader.setScriptFetch}. Only scripts on the page's main
+     * thread can reach Cloud, and only in `@rive-app/webgl2-threads` running
+     * its threaded build, or `@rive-app/webgpu`; elsewhere this warns once and
+     * does nothing.
+     *
+     * The player is a device key made on first use and kept in this origin's
+     * IndexedDB, so clearing the site's data makes a new player. The page's
+     * origin must be on the namespace's `web.origins` list.
+     *
+     * Off by default.
+     */
+    RuntimeLoader.setCloud = function (options) {
+        // The runtime checks both, as every host's does, and says why it refuses.
+        RuntimeLoader.cloud = options ? cloudOptions(options) : null;
+        RuntimeLoader.applyCloud();
+    };
+    /**
+     * @internal Adds the endpoint a file's `cloud` option names, for that file
+     * to own: the id to import it with, or 0 for the page's. Warns when the
+     * runtime refuses it or has no Rive Cloud.
+     */
+    RuntimeLoader.addFileCloud = function (runtime, cloud) {
+        if (!cloud) {
+            return 0;
+        }
+        if (!runtime.addScriptCloud) {
+            RuntimeLoader.warnNoCloud();
+            return 0;
+        }
+        var added = runtime.addScriptCloud(cloudOptions(cloud));
+        if (added.refused) {
+            console.warn("[Rive] cloud: ".concat(added.refused, ". This file's rive/cloud calls fail."));
+        }
+        return added.id;
+    };
+    // Gets the Cloud options (null means off)
+    RuntimeLoader.getCloud = function () {
+        return RuntimeLoader.cloud && __assign({}, RuntimeLoader.cloud);
+    };
+    RuntimeLoader.warnNoCloud = function () {
+        if (!RuntimeLoader.warnedNoCloud) {
+            RuntimeLoader.warnedNoCloud = true;
+            console.warn("[Rive] Rive Cloud is only available in @rive-app/webgpu, and in " +
+                "@rive-app/webgl2-threads on a cross origin isolated page. " +
+                "Scripts' rive/cloud calls fail.");
+        }
+    };
+    RuntimeLoader.applyCloud = function () {
+        var runtime = RuntimeLoader.runtime;
+        if (!runtime) {
+            return;
+        }
+        if (!runtime.configureScriptCloud) {
+            if (RuntimeLoader.cloud) {
+                RuntimeLoader.warnNoCloud();
+            }
+            return;
+        }
+        var refused = runtime.configureScriptCloud(RuntimeLoader.cloud);
+        if (refused) {
+            console.warn("[Rive] setCloud: ".concat(refused, ". Scripts' rive/cloud calls fail."));
+        }
     };
     // Manually sets the wasm binary or clears it with null
     RuntimeLoader.setWasmBinary = function (value) {
@@ -594,6 +753,7 @@ var RuntimeLoader = /** @class */ (function () {
     RuntimeLoader.getWasmBinary = function () {
         return RuntimeLoader.wasmBinary;
     };
+    var _a;
     // Flag to indicate that loading has started/completed
     RuntimeLoader.isLoading = false;
     // List of callbacks for the runtime that come in while loading
@@ -602,8 +762,11 @@ var RuntimeLoader = /** @class */ (function () {
     // if embedded wasm is used then this is never used.
     RuntimeLoader.wasmURL = "https://unpkg.com/".concat(package_json__WEBPACK_IMPORTED_MODULE_2__.name, "@").concat(package_json__WEBPACK_IMPORTED_MODULE_2__.version, "/rive.wasm");
     // Fallback WASM URL tried when the primary URL fails. Set to null to disable
-    // the fallback entirely. Defaults to pulling from the jsdelivr CDN.
-    RuntimeLoader.wasmFallbackURL = "https://cdn.jsdelivr.net/npm/".concat(package_json__WEBPACK_IMPORTED_MODULE_2__.name, "@").concat(package_json__WEBPACK_IMPORTED_MODULE_2__.version, "/rive_fallback.wasm");
+    // the fallback entirely. Defaults to pulling from the jsdelivr CDN, in the
+    // packages that ship one.
+    RuntimeLoader.wasmFallbackURL = ((_a = package_json__WEBPACK_IMPORTED_MODULE_2__.files) === null || _a === void 0 ? void 0 : _a.includes("rive_fallback.wasm"))
+        ? "https://cdn.jsdelivr.net/npm/".concat(package_json__WEBPACK_IMPORTED_MODULE_2__.name, "@").concat(package_json__WEBPACK_IMPORTED_MODULE_2__.version, "/rive_fallback.wasm")
+        : null;
     RuntimeLoader.wasmBinary = null;
     // The threaded build's wasm, tried first on a page that can run it. Null
     // in packages without one, or to stay on the build without threads.
@@ -615,12 +778,16 @@ var RuntimeLoader = /** @class */ (function () {
     // for the runtime's default.
     RuntimeLoader.parallelParts = null;
     // Whether a threaded runtime replays deferred frames on a worker.
-    RuntimeLoader.replayWorker = true;
+    // @rive-app/webgpu replays on the page unless the page turns it on.
+    RuntimeLoader.replayWorker = !( true && false);
     RuntimeLoader.replayCapsArrived = false;
     RuntimeLoader.replayCapsTimeoutMs = 2000;
     // Script fetch options, or null while disabled.
     RuntimeLoader.scriptFetch = null;
     RuntimeLoader.warnedNoScriptFetch = false;
+    // Where scripts' rive/cloud calls go, or null while they are off.
+    RuntimeLoader.cloud = null;
+    RuntimeLoader.warnedNoCloud = false;
     // Error callbacks enqueued from .getInstance()
     RuntimeLoader.errorCallbackQueue = [];
     /**
@@ -628,6 +795,11 @@ var RuntimeLoader = /** @class */ (function () {
      * WASM initialization.
      */
     RuntimeLoader.enablePerfMarks = false;
+    // The languages text without one of its own shapes and falls back with,
+    // most preferred first. Null follows navigator.languages, including when
+    // the browser's change. See RiveFont.setSystemLanguages.
+    RuntimeLoader.systemLanguages = null;
+    RuntimeLoader.listeningForLanguageChange = false;
     return RuntimeLoader;
 }());
 
@@ -642,110 +814,112 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   "default": () => (__WEBPACK_DEFAULT_EXPORT__)
 /* harmony export */ });
-var Rive=(()=>{var _scriptName=globalThis.document?.currentScript?.src;return async function(moduleArg={}){var moduleRtn;var l=moduleArg,aa=!!globalThis.window,ba=!!globalThis.WorkerGlobalScope;
-function da(){function b(h){const g=d;c=a=0;d=new Map;g.forEach(n=>{try{n(h)}catch(r){console.error(r)}});this.ab();f&&f.Db()}let a=0,c=0,d=new Map,f=null,m=null;this.requestAnimationFrame=function(h){a||=requestAnimationFrame(b.bind(this));const g=++c;d.set(g,h);return g};this.cancelAnimationFrame=function(h){d.delete(h);a&&0==d.size&&(cancelAnimationFrame(a),a=0)};this.Bb=function(h){m&&(document.body.remove(m),m=null);h||(m=document.createElement("div"),m.style.backgroundColor="black",m.style.position=
-"fixed",m.style.right=0,m.style.top=0,m.style.color="white",m.style.padding="4px",m.innerHTML="RIVE FPS",h=function(g){m.innerHTML="RIVE FPS "+g.toFixed(1)},document.body.appendChild(m));f=new function(){let g=0,n=0;this.Db=function(){var r=performance.now();n?(++g,r-=n,1E3<r&&(h(1E3*g/r),g=n=0)):(n=r,g=0)}}};this.yb=function(){m&&(document.body.remove(m),m=null);f=null};this.ab=function(){}}
-function ea(b){console.assert(!0);const a=new Map;let c=-Infinity;this.push=function(d){d=d+((1<<b)-1)>>b;a.has(d)&&clearTimeout(a.get(d));a.set(d,setTimeout(function(){a.delete(d);0==a.length?c=-Infinity:d==c&&(c=Math.max(...a.keys()),console.assert(c<d))},1E3));c=Math.max(d,c);return c<<b}}function ha(b){return function(){b();const a=l.riveScripting;if(a)for(const c of a.frameBoundary())console.warn(c)}}const ia=l.onRuntimeInitialized;
-l.onRuntimeInitialized=function(){ia&&ia();l.startFileScripts=function(h){const g=l.riveScripting;return h&&g&&h.startScripts?g.prepare().then(function(){h.startScripts();return h}):Promise.resolve(h)};let b=l.decodeAudio;l.decodeAudio=function(h,g,n=null){h=b(h,n??null);g(h)};let a=l.decodeFont;l.decodeFont=function(h,g,n=null){h=a(h,n??null);g(h)};const c=l.FileAsset.prototype.decode;l.FileAsset.prototype.decode=function(h,g){return c.call(this,h,g??null)};let d=l.setFallbackFontCb;l.setFallbackFontCallback=
-"function"===typeof d?function(h){d(h)}:function(){console.warn("Module.setFallbackFontCallback called, but text support is not enabled in this build.")};const f=l.FileAssetLoader;l.ptrToAsset=h=>{let g=l.ptrToFileAsset(h);return g.isImage?l.ptrToImageAsset(h):g.isFont?l.ptrToFontAsset(h):g.isAudio?l.ptrToAudioAsset(h):g};l.CustomFileAssetLoader=f.extend("CustomFileAssetLoader",{__construct:function({loadContents:h}){this.__parent.__construct.call(this);this.nb=h},loadContents:function(h,g){h=l.ptrToAsset(h);
-return this.nb(h,g)}});l.CDNFileAssetLoader=f.extend("CDNFileAssetLoader",{__construct:function(h){this.__parent.__construct.call(this);this.ob=h??null},loadContents:function(h){let g=l.ptrToAsset(h);h=g.cdnUuid;if(""===h)return!1;const n=this.ob??null;(function(r,A){var q=new XMLHttpRequest;q.responseType="arraybuffer";q.onreadystatechange=function(){4==q.readyState&&200==q.status&&A(q)};q.open("GET",r,!0);q.send(null)})(g.cdnBaseUrl+"/"+h,r=>{g.decode(new Uint8Array(r.response),n)});return!0}});
-l.FallbackFileAssetLoader=f.extend("FallbackFileAssetLoader",{__construct:function(){this.__parent.__construct.call(this);this.Za=[]},addLoader:function(h){this.Za.push(h)},loadContents:function(h,g){for(let n of this.Za)if(n.loadContents(h,g))return!0;return!1}});let m=l.computeAlignment;l.computeAlignment=function(h,g,n,r,A=1){return m.call(this,h,g,n,r,A)}};function la(){}const F=new Int32Array(5);
-function ma(b,a,c,d,f){b(a,c,F);b=Math.max(F[0],0);const m=Math.max(F[1],0);a=Math.min(F[2],Math.ceil(d*a));c=Math.min(F[3],Math.ceil(f*c));F[4]=b!==F[0]||m!==F[1]||a!==F[2]||c!==F[3]?1:0;F[0]=b;F[1]=m;F[2]=a;F[3]=c;return a>b&&c>m}function na(){const b=oa.Mb();return 0===b?0:b}
-function pa(b,a,c,d,f,m,h,g,n,r,A){var q=na(),w=q-1,p=w-6;if(!(0<p))return r(),la;let z=1,C=1;if(!ma(g,z,C,c,d))return r(),la;const G=F[2]-F[0],E=F[3]-F[1];if(G>w||E>w)if(z*=Math.min(1,p/G),C*=Math.min(1,p/E),!ma(g,z,C,c,d))return r(),la;c=F[0];d=F[1];w=F[2];p=F[3];g=0!==F[4];if(1>z||1>C)--c,--d,w+=1,p+=1;const H=w-c,L=p-d;b.i||(b.i=new l.DynamicRectanizer(q),b.i.reset(512,512));q=b.i.addRect(H+1,L+1);if(0>q&&(A(),q=b.i.addRect(H+1,L+1),0>q))return console.assert(!1,"draw does not fit in an empty atlas"),
-r(),la;const R=q&65535,I=q>>16;b.m.push({pb:[z*f[0],C*f[1],z*f[2],C*f[3],z*f[4]-c+R,C*f[5]-d+I],qb:R,rb:I,Vb:H,Ya:L,$a:g,N:n,Pb:()=>{r()}});const S=c/z,Y=d/C,ca=H/z,ra=L/C,sa=b.M;return function(){const Ea=sa.canvas();Ea&&(a.save(),a.resetTransform(),a.globalCompositeOperation=m,a.globalAlpha=h,a.drawImage(Ea,R,I,H,L,S,Y,ca,ra),a.restore())}}class qa{constructor(){this.M=new ua;this.i=null;this.m=[];this.na=new ea(8);this.$=new ea(8)}}
-const oa=new function(){function b(){if(!a){var q=document.createElement("canvas"),w={alpha:1,depth:0,stencil:0,antialias:0,premultipliedAlpha:1,preserveDrawingBuffer:0,powerPreference:"high-performance",failIfMajorPerformanceCaveat:0,enableExtensionsByDefault:1,explicitSwapControl:1,renderViaOffscreenBackBuffer:1};let p;if(/iPhone|iPad|iPod/i.test(navigator.userAgent)){if(p=q.getContext("webgl",w),c=1,!p)return console.log("No WebGL support. Image mesh will not be drawn."),!1}else if(p=q.getContext("webgl2",
-w))c=2;else if(p=q.getContext("webgl",w))c=1;else return console.log("No WebGL support. Image mesh will not be drawn."),!1;p=new Proxy(p,{get(C,G){if(C.isContextLost()){if(n||(console.error("Cannot render the mesh because the GL Context was lost. Tried to invoke ",G),n=!0),"function"===typeof C[G])return function(){}}else return"function"===typeof C[G]?function(...E){return C[G].apply(C,E)}:C[G]},set(C,G,E){if(C.isContextLost())n||(console.error("Cannot render the mesh because the GL Context was lost. Tried to set property "+
-G),n=!0);else return C[G]=E,!0}});d=Math.min(p.getParameter(p.MAX_RENDERBUFFER_SIZE),p.getParameter(p.MAX_TEXTURE_SIZE));function z(C,G,E){G=p.createShader(G);p.shaderSource(G,E);p.compileShader(G);E=p.getShaderInfoLog(G);if(0<(E||"").length)throw E;p.attachShader(C,G)}q=p.createProgram();z(q,p.VERTEX_SHADER,"attribute vec2 vertex;\n                attribute vec2 uv;\n                uniform vec4 mat;\n                uniform vec2 translate;\n                varying vec2 st;\n                void main() {\n                    st = uv;\n                    gl_Position = vec4(mat2(mat) * vertex + translate, 0, 1);\n                }");
-z(q,p.FRAGMENT_SHADER,"precision highp float;\n                uniform sampler2D image;\n                varying vec2 st;\n                void main() {\n                    gl_FragColor = texture2D(image, st);\n                }");p.bindAttribLocation(q,0,"vertex");p.bindAttribLocation(q,1,"uv");p.linkProgram(q);w=p.getProgramInfoLog(q);if(0<(w||"").trim().length)throw w;f=p.getUniformLocation(q,"mat");m=p.getUniformLocation(q,"translate");p.useProgram(q);p.bindBuffer(p.ARRAY_BUFFER,p.createBuffer());
-p.enableVertexAttribArray(0);p.enableVertexAttribArray(1);p.bindBuffer(p.ELEMENT_ARRAY_BUFFER,p.createBuffer());p.uniform1i(p.getUniformLocation(q,"image"),0);p.pixelStorei(p.UNPACK_PREMULTIPLY_ALPHA_WEBGL,!0);a=p}return!0}let a=null,c=0,d=0,f=null,m=null,h=0,g=0,n=!1;b();this.Mb=function(){b();return d};this.xb=function(q){a&&a.deleteTexture&&a.deleteTexture(q)};this.vb=function(q){if(!b())return null;const w=a.createTexture();if(!w)return null;a.bindTexture(a.TEXTURE_2D,w);a.texImage2D(a.TEXTURE_2D,
-0,a.RGBA,a.RGBA,a.UNSIGNED_BYTE,q);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_WRAP_S,a.CLAMP_TO_EDGE);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_WRAP_T,a.CLAMP_TO_EDGE);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_MAG_FILTER,a.LINEAR);2==c?(a.texParameteri(a.TEXTURE_2D,a.TEXTURE_MIN_FILTER,a.LINEAR_MIPMAP_LINEAR),a.generateMipmap(a.TEXTURE_2D)):a.texParameteri(a.TEXTURE_2D,a.TEXTURE_MIN_FILTER,a.LINEAR);return w};const r=new ea(10),A=new ea(10);this.Ab=function(q,w,p){if(b()&&a.canvas){if(a.canvas.width!=q||a.canvas.height!=
-w)a.canvas.width=q,a.canvas.height=w;a.viewport(0,0,q,w);a.disable(a.SCISSOR_TEST);a.clearColor(0,0,0,0);a.clear(a.COLOR_BUFFER_BIT);var z=I=>I.N.image.Ca<<1|(I.$a?1:0);p.sort((I,S)=>z(S)-z(I));var C=0,G=0;for(var E of p)C+=E.N.pa.length,G+=E.N.indices.length;E=r.push(C);h!=E&&(a.bufferData(a.ARRAY_BUFFER,8*E,a.DYNAMIC_DRAW),h=E);E=0;for(var H of p)a.bufferSubData(a.ARRAY_BUFFER,E,H.N.pa),E+=4*H.N.pa.length;console.assert(E==4*C);for(var L of p)a.bufferSubData(a.ARRAY_BUFFER,E,L.N.hb),E+=4*L.N.hb.length;
-console.assert(E==8*C);E=A.push(G);g!=E&&(a.bufferData(a.ELEMENT_ARRAY_BUFFER,2*E,a.DYNAMIC_DRAW),g=E);H=0;for(var R of p)a.bufferSubData(a.ELEMENT_ARRAY_BUFFER,H,R.N.indices),H+=2*R.N.indices.length;console.assert(H==2*G);R=0;L=!1;E=H=0;for(const I of p){p=I.N;p.image.Ca!=R&&(a.bindTexture(a.TEXTURE_2D,p.image.V||null),R=p.image.Ca);I.$a?(a.scissor(I.qb,w-I.rb-I.Ya,I.Vb,I.Ya),L||(a.enable(a.SCISSOR_TEST),L=!0)):L&&(a.disable(a.SCISSOR_TEST),L=!1);const S=I.pb,Y=2/q,ca=-2/w;a.uniform4f(f,S[0]*Y,S[1]*
-ca,S[2]*Y,S[3]*ca);a.uniform2f(m,S[4]*Y-1,S[5]*ca+1);a.vertexAttribPointer(0,2,a.FLOAT,!1,0,E);a.vertexAttribPointer(1,2,a.FLOAT,!1,0,E+4*C);a.drawElements(a.TRIANGLES,p.indices.length,a.UNSIGNED_SHORT,H);E+=4*p.pa.length;H+=2*p.indices.length}console.assert(E==4*C);console.assert(H==2*G)}};this.canvas=function(){return b()&&a.canvas}};class ua{constructor(){this.La=!1}canvas(){return oa.canvas()||null}}const va=new qa;
-function wa(b,a,c,d,f,m){const h=new DOMMatrix;h.a=b;h.b=a;h.c=c;h.d=d;h.e=f;h.f=m;return h}const xa="createConicGradient createImageData createLinearGradient createPattern createRadialGradient getContextAttributes getImageData getLineDash getTransform isContextLost isPointInPath isPointInStroke measureText".split(" "),ya=l.onRuntimeInitialized;
-l.onRuntimeInitialized=function(){function b(e){switch(e){case z.srcOver:return"source-over";case z.additive:return"lighter";case z.screen:return"screen";case z.overlay:return"overlay";case z.darken:return"darken";case z.lighten:return"lighten";case z.colorDodge:return"color-dodge";case z.colorBurn:return"color-burn";case z.hardLight:return"hard-light";case z.softLight:return"soft-light";case z.difference:return"difference";case z.exclusion:return"exclusion";case z.multiply:return"multiply";case z.hue:return"hue";
-case z.saturation:return"saturation";case z.color:return"color";case z.luminosity:return"luminosity"}}function a(e){return"rgba("+((16711680&e)>>>16)+","+((65280&e)>>>8)+","+((255&e)>>>0)+","+((4278190080&e)>>>24)/255+")"}function c(e,k,t,u,v){return{fb:e,gb:k,Ta:t,Ua:u,type:v,Ka:[],T:null}}function d(e,k,t,u){if(k.Y===H&&!(0<k.Z))return null;t=1===t;return{Ha:e.Ma(t?k.xa:null),gradientTransform:t?k.ca:null,Ub:t?k.Z*k.Ba:k.Z,fillRule:e.ha===L?"evenodd":"nonzero",opacity:u,style:k.Y,color:k.sa,Xa:k.I,
-tb:k.ra,join:k.ya,sb:k.qa}}function f(e,k){return k.Y!==H||0<k.Z?{path:e.kb(e.ha),Ga:k.lb()}:null}function m(){if(0!==I.m.length){var e=na();if(0!==e){var k=Math.min(I.na.push(I.i.drawWidth()),e);e=Math.min(I.$.push(I.i.drawHeight()),e);oa.Ab(k,e,I.m)}}for(const t of ta){for(const u of t.G)u();t.G=[]}ta.clear();for(const t of I.m)t.Pb();I.m=[];I.i&&I.i.reset(512,512)}ya&&ya();var h=l.RenderPaintStyle,g=l.FillRule;const n=l.RenderPath,r=l.RenderPaint,A=l.Renderer,q=l.StrokeCap,w=l.StrokeJoin,p=l.StrokePosition,
-z=l.BlendMode,C=l.ImageFilter,G=l.ImageWrap,E=h.fill,H=h.stroke,L=g.evenOdd,R=g.nonZero,I=va,S=I.M;let Y=1;var ca=l.RenderImage.extend("CanvasRenderImage",{__construct:function({ea:e,oa:k}={}){this.__parent.__construct.call(this);this.Ca=Y;Y=Y+1&2147483647||1;this.ea=e;this.oa=k;this.V=this.Qa=this.ia=this.wa=null},__destruct:function(){this.V&&(oa.xb(this.V),this.V=null);this.ia&&URL.revokeObjectURL(this.ia);this.__parent.__destruct.call(this)},decode:function(e){var k=this;k.oa&&k.oa(k);var t=new Image;
-k.ia=URL.createObjectURL(new Blob([e],{type:"image/png"}));t.onload=function(){k.wa=t;k.V=oa.vb(t);k.size(t.width,t.height);k.ea&&k.ea(k)};t.src=k.ia}});class ra{constructor(e){this.i=e;this.path=new Path2D;this.m=null;this.ua=!1}M(){null!==this.m&&(this.path.lineTo(this.m.x,this.m.y),this.m=null)}moveTo(e,k){this.M();let t=e,u=k;null!==this.i&&(e=this.i.transformPoint({x:e,y:k}),t=e.x,u=e.y);this.path.moveTo(t,u);this.m={x:t,y:u}}lineTo(e,k){this.m=null;null!==this.i?(e=this.i.transformPoint({x:e,
-y:k}),this.path.lineTo(e.x,e.y)):this.path.lineTo(e,k)}wb(e,k,t,u,v,B){this.m=null;null!==this.i?(e=this.i.transformPoint({x:e,y:k}),t=this.i.transformPoint({x:t,y:u}),v=this.i.transformPoint({x:v,y:B}),this.path.bezierCurveTo(e.x,e.y,t.x,t.y,v.x,v.y)):this.path.bezierCurveTo(e,k,t,u,v,B)}close(){this.m=null;this.path.closePath()}addPath(e,k,t,u,v,B,D){this.M();const y=new ra(null);for(const x of e)x(y);y.Wa();e=wa(k,t,u,v,B,D);null!==this.i&&(e=this.i.multiply(e));this.path.addPath(y.path,e)}Wa(){null===
-this.m||this.ua||(this.M(),this.ua=!0)}dispose(){}}class sa{constructor(e){this.Lb=e;this.$=this.M=0;this.m=null;this.i=e(null)}clear(){this.na(null)}Da(e,k){for(((null===k?null!==this.m:null===this.m||this.m.a!==k.a||this.m.b!==k.b||this.m.c!==k.c||this.m.d!==k.d||this.m.e!==k.e||this.m.f!==k.f)||this.$<e.length&&(0<this.M||this.i.ua))&&this.na(k);this.$<e.length;)e[this.$++](this.i);this.i.Wa();this.M++;return this.i.path}Ja(e){null!==this.i&&e===this.i.path&&this.M--}dispose(){this.i.dispose();
-this.i=null}na(e){this.i.dispose();this.$=this.M=0;this.m=e;this.i=this.Lb(e)}}var Ea=n.extend("CanvasRenderPath",{__construct:function(){this.__parent.__construct.call(this);this.W=[];this.ja=new sa(e=>new ra(e));this.ka=new sa(e=>new ra(e));this.X=new Map;this.ha=R;this.va=!1},__destruct:function(){this.ja.dispose();this.ka.dispose();for(const e of this.X.values())e.dispose();this.X.clear();this.__parent.__destruct.call(this)},rewind:function(){this.W.length=0;this.ja.clear();this.ka.clear();for(const e of this.X.values())e.clear();
-this.va=!1},addPath:function(e,k,t,u,v,B,D){const y=e.W.slice();this.ba(x=>x.addPath(y,k,t,u,v,B,D))},fillRule:function(e){this.ha=e},moveTo:function(e,k){this.va=!0;this.ba(t=>t.moveTo(e,k))},lineTo:function(e,k){this.Pa();this.ba(t=>t.lineTo(e,k))},cubicTo:function(e,k,t,u,v,B){this.Pa();this.ba(D=>D.wb(e,k,t,u,v,B))},close:function(){this.ba(e=>e.close())},Pa:function(){this.va||this.moveTo(0,0)},ba:function(e){this.W.push(e)},Ma:function(e){e=null===e?this.ja.Da(this.W,null):this.ka.Da(this.W,
-e);e.ref&&e.ref();return e},kb:function(e){var k=this.X.get(e);void 0===k&&(k=new sa(()=>S.Yb(e)),this.X.set(e,k));k=k.Da(this.W,null);k.ref&&k.ref();return k},za:function(e){this.ja.Ja(e);this.ka.Ja(e);for(const k of this.X.values())k.Ja(e);e.unref&&e.unref()}});const bc=c(0,0,0,0,0);var dc=r.extend("CanvasRenderPaint",{__construct:function(){this.__parent.__construct.call(this);this.Y=E;this.sa=4278190080;this.Z=1;this.ya=w.miter;this.ra=q.butt;this.Aa=p.center;this.ta=0;this.qa=b(z.srcOver);this.xa=
-this.A=this.ca=this.I=null;this.Ba=1;this.B=0;this.S=null;this.Ra=-1},__destruct:function(){null!==this.S&&(l.unrefWebGL2Paint(this.S),this.S=null);this.__parent.__destruct.call(this)},color:function(e){this.sa=e;this.I=null;this.B++},thickness:function(e){this.Z=Math.abs(e);this.B++},join:function(e){this.ya=e;this.B++},cap:function(e){this.ra=e;this.B++},strokePosition:function(e){this.Aa=e;this.B++},feather:function(e){this.ta=Math.abs(e);this.B++},style:function(e){this.Y=e;this.B++},blendMode:function(e){this.qa=
-b(e);this.B++},clearGradient:function(){this.I=null;this.B++},linearGradient:function(e,k,t,u){this.I=c(e,k,t,u,0);this.B++},radialGradient:function(e,k,t,u){this.I=c(e,k,t,u,1);this.B++},angularGradient:function(){this.I=c(0,0,0,0,2);this.B++},addStop:function(e,k){this.I.Ka.push({color:e,stop:k});this.I.T=null;this.B++},modulatedImage:function(e,k,t,u,v,B,D,y,x,J){const K=e.wa;K?this.A={image:K,jb:e.Qa,filter:k,Wb:t,Xb:u,transform:wa(v,B,D,y,x,J)}:this.A=null},completeGradient:function(){},_setGradientTransform:function(e,
-k,t,u,v,B,D,y,x,J,K,P,T){1===e&&0===k&&0===t&&1===u&&0===v&&0===B?this.xa=this.ca=null:(this.ca=wa(e,k,t,u,v,B),this.xa=wa(D,y,x,J,K,P));this.Ba=T;this.B++},lb:function(){if(this.Ra!==this.B){null!==this.S&&l.unrefWebGL2Paint(this.S);const k=null!==this.I?this.I:bc;let t=null,u=null;if(null!==this.I){var e=k.Ka;t=new Uint32Array(e.length);u=new Float32Array(e.length);for(let ja=0,cc=e.length;ja<cc;ja++)t[ja]=e[ja].color,u[ja]=e[ja].stop}e=null;let v=C.bilinear,B=G.clamp,D=G.clamp,y=1,x=0,J=0,K=1,
-P=0,T=0;null!==this.A&&(e=this.A.jb,v=this.A.filter,B=this.A.Wb,D=this.A.Xb,y=this.A.transform.a,x=this.A.transform.b,J=this.A.transform.c,K=this.A.transform.d,P=this.A.transform.e,T=this.A.transform.f);let Z=1,ka=0,Ga=0,Va=1,sb=0,tb=0;const fa=this.ca;null!==fa&&(Z=fa.a,ka=fa.b,Ga=fa.c,Va=fa.d,sb=fa.e,tb=fa.f);this.S=l.makeWebGL2Paint(this.Y,this.sa,this.Z,this.ya,this.ra,this.Aa,this.ta,t,u,k.type,k.fb,k.gb,k.Ta,k.Ua,Z,ka,Ga,Va,sb,tb,e,v,B,D,y,x,J,K,P,T);this.Ra=this.B}l.refWebGL2Paint(this.S);
-return this.S}});const ta=new Set,ub=Object.prototype.hasOwnProperty;var ec=l.CanvasRenderer=A.extend("Renderer",{__construct:function(e){this.__parent.__construct.call(this);this.L=[1,0,0,1,0,0];this.F=[1];this.s=e.getContext("2d");this.Oa=e;this.G=[]},save:function(){this.L.push(...this.L.slice(this.L.length-6));this.F.push(this.F[this.F.length-1]);this.G.push(this.s.save.bind(this.s))},restore:function(){const e=this.L.length-6;if(6>e)throw"restore() called without matching save().";this.L.splice(e);
-this.F.pop();this.G.push(this.s.restore.bind(this.s))},transform:function(e,k,t,u,v,B){const D=this.L,y=D.length-6;D.splice(y,6,D[y]*e+D[y+2]*k,D[y+1]*e+D[y+3]*k,D[y]*t+D[y+2]*u,D[y+1]*t+D[y+3]*u,D[y]*v+D[y+2]*B+D[y+4],D[y+1]*v+D[y+3]*B+D[y+5]);this.G.push(this.s.transform.bind(this.s,e,k,t,u,v,B))},rotate:function(e){const k=Math.sin(e);e=Math.cos(e);this.transform(e,k,-k,e,0,0)},modulateOpacity:function(e){this.F[this.F.length-1]*=e},_drawPath:function(e,k){const t=Math.max(0,this.F[this.F.length-
-1]),u=k.A||k.Aa!==p.center&&S.La?2:0!==k.ta?S.La?2:0:null===k.I||null===k.ca?0:k.Y!==H||0<k.Ba?1:S.La?2:0;if(2===u)(null===k.A||k.A.jb)&&this.mb(e,k,t);else{var v=d(e,k,u,t);null!==v&&this.G.push(()=>{var B=this.s;const D=B.globalCompositeOperation,y=B.globalAlpha;B.globalCompositeOperation=v.sb;B.globalAlpha=v.opacity;if(null!==v.Xa){var x=v.Xa;if(null===x.T){var J=x.fb;const T=x.gb;var K=x.Ta,P=x.Ua;0==x.type?x.T=B.createLinearGradient(J,T,K,P):1==x.type?(K-=J,P-=T,x.T=B.createRadialGradient(J,
-T,0,J,T,Math.sqrt(K*K+P*P))):x.T=B.createConicGradient(0,0,0);J=x.Ka;for(let Z=0,ka=J.length;Z<ka;Z++)x.T.addColorStop(J[Z].stop,a(J[Z].color))}x=x.T}else x=a(v.color);null!==v.gradientTransform&&(B.save(),B.transform(v.gradientTransform.a,v.gradientTransform.b,v.gradientTransform.c,v.gradientTransform.d,v.gradientTransform.e,v.gradientTransform.f));switch(v.style){case H:B.strokeStyle=x;B.lineWidth=v.Ub;a:{switch(v.tb){case q.butt:x="butt";break a;case q.round:x="round";break a;case q.square:x="square";
-break a}x=void 0}B.lineCap=x;a:{switch(v.join){case w.miter:x="miter";break a;case w.round:x="round";break a;case w.bevel:x="bevel";break a}x=void 0}B.lineJoin=x;B.miterLimit=4;B.stroke(v.Ha);break;case E:B.fillStyle=x,B.fill(v.Ha,v.fillRule)}null!==v.gradientTransform&&B.restore();B.globalCompositeOperation=D;B.globalAlpha=y;e.za(v.Ha)})}},mb:function(e,k,t){const u=f(e,k);if(null!==u){var v=this.L.slice(this.L.length-6);k=pa(I,this.s,this.s.canvas.width,this.s.canvas.height,v,k.qa,t,(B,D,y)=>l.webGL2PathPixelBounds(u.path,
-u.Ga,B*v[0],D*v[1],B*v[2],D*v[3],B*v[4],D*v[5],y),B=>B.drawPath(u.path,u.Ga),()=>{e.za(u.path);l.unrefWebGL2Paint(u.Ga)},m);ta.add(this);this.G.push(k)}},_drawRiveImage:function(e,k,t){var u=e.wa;if(u){var v=this.s,B=b(k),D=Math.max(0,t*this.F[this.F.length-1]);this.G.push(function(){v.globalCompositeOperation=B;v.globalAlpha=D;v.drawImage(u,0,0);v.globalAlpha=1})}},_getMatrix:function(e){const k=this.L,t=k.length-6;for(let u=0;6>u;++u)e[u]=k[t+u]},_drawImageMesh:function(e,k,t,u,v,B,D,y){const x=
-e.Qa;x?this.Na(t,u,v,B,D,y,J=>l.drawWebGL2PendingMesh(J,k,x),()=>k.unref()):k.unref()},_drawImageMeshFromHeap:function(e,k,t,u,v,B,D,y,x,J,K,P,T){if(e.V){try{var Z=l.HEAPF32.slice(u>>2,(u>>2)+v);var ka=l.HEAPF32.slice(B>>2,(B>>2)+D);var Ga=l.HEAPU16.slice(y>>1,(y>>1)+x)}catch(Va){console.error("[Rive] _drawImageMesh: failed to read mesh data from WASM heap. Mesh skipped for this frame.");return}this.Na(k,t,J,K,P,T,{image:e,pa:Z,hb:ka,indices:Ga},()=>{})}},Na:function(e,k,t,u,v,B,D,y){e=pa(I,this.s,
-this.s.canvas.width,this.s.canvas.height,this.L.slice(this.L.length-6),b(e),Math.max(0,k*this.F[this.F.length-1]),(x,J,K)=>{K[0]=Math.floor(t*x);K[1]=Math.floor(u*J);K[2]=Math.ceil(v*x);K[3]=Math.ceil(B*J)},D,y,m);ta.add(this);this.G.push(e)},_clipPath:function(e){const k=e.ha===L?"evenodd":"nonzero",t=e.Ma(null);this.G.push(()=>{this.s.clip(t,k);e.za(t)})},beginFrame:function(e=!0){ta.add(this);e&&this.G.push(this.s.clearRect.bind(this.s,0,0,this.Oa.width,this.Oa.height))},clear:function(){this.beginFrame(!0)},
-flush:function(){},translate:function(e,k){this.transform(1,0,0,1,e,k)}});l.makeRenderer=function(e){const k=new ec(e),t=k.s;let u=null,v=null;const B={attachSession:function(y){if(y&&u===y)return!0;if(!y||u||"function"!==typeof l.c2dDeferredClaim||"function"!==typeof l.c2dDeferredRenderer||!l.c2dDeferredClaim(y))return!1;const x=l.c2dDeferredRenderer(y);if(!x)return!1;u=y;v=x;return!0},detachSession:function(){u&&l.c2dDeferredDetach(u);v=u=null},deferredActive:function(){return null!==v}},D={save:function(){l.c2dDeferredSave(u)},
-restore:function(){l.c2dDeferredRestore(u)},transform:function(y,x,J,K,P,T){l.c2dDeferredTransform(u,y,x,J,K,P,T)},translate:function(y,x){l.c2dDeferredTransform(u,1,0,0,1,y,x)},rotate:function(y){const x=Math.sin(y);y=Math.cos(y);l.c2dDeferredTransform(u,y,x,-x,y,0,0)},align:function(y,x,J,K,P){l.c2dDeferredAlign(u,y,x,J.minX,J.minY,J.maxX,J.maxY,K.minX,K.minY,K.maxX,K.maxY,void 0===P?1:P)},beginFrame:function(y=!0){k.beginFrame(y);l.c2dDeferredBeginFrame(u)},clear:function(){k.beginFrame(!0);l.c2dDeferredBeginFrame(u)},
-flush:function(){l.c2dDeferredReplay(u,k)}};return new Proxy(k,{get(y,x){if(ub.call(B,x))return B[x];if("_deferredRecorder"===x)return v;if(null!==v&&ub.call(D,x))return D[x];if("function"===typeof y[x])return function(...J){return y[x].apply(y,J)};if("function"===typeof t[x]){if(-1<xa.indexOf(x))throw Error("RiveException: Method call to '"+x+"()' is not allowed, as the renderer cannot immediately pass through the return                 values of any canvas 2d context methods.");return function(...J){k.G.push(t[x].bind(t,
-...J))}}return y[x]},set(y,x,J){if(x in t)return k.G.push(()=>{t[x]=J}),!0}})};l.decodeImage=function(e,k){(new ca({ea:k})).decode(e)};l.renderFactory={makeRenderPaint:function(){return new dc},makeRenderPath:function(){return new Ea},makeRenderImage:function(){let e=Wa;return new ca({oa:()=>{e.total++},ea:()=>{e.loaded++;if(e.loaded===e.total){const k=e.ready;k&&(k(),e.ready=null)}}})}};let fc=l.load,Wa=null;l.load=function(e,k,t=!0,u=null){const v=new l.FallbackFileAssetLoader;void 0!==k&&v.addLoader(k);
-t&&(k=new l.CDNFileAssetLoader(u),v.addLoader(k));return(new Promise(function(B){let D=null;Wa={total:0,loaded:0,ready:function(){B(D)}};D=fc(e,v,u??null);const y=l.riveScripting;y&&y.prepare();0==Wa.total&&B(D)})).then(l.startFileScripts)};const gc=l.Artboard.prototype.draw;l.Artboard.prototype.draw=function(e){gc.call(this,e._deferredRecorder||e)};let hc=l.RendererWrapper.prototype.align;l.RendererWrapper.prototype.align=function(e,k,t,u,v=1){hc.call(this,e,k,t,u,v)};h=new da;l.requestAnimationFrame=
-h.requestAnimationFrame.bind(h);l.cancelAnimationFrame=h.cancelAnimationFrame.bind(h);l.enableFPSCounter=h.Bb.bind(h);l.disableFPSCounter=h.yb;g=ha(m);h.ab=g;l.resolveAnimationFrame=g;l.cleanup=function(){I.i&&(I.i["delete"](),I.i=null)}};ba&&(_scriptName=self.location.href);var za="",Aa,Ba;
-if(aa||ba){try{za=(new URL(".",_scriptName)).href}catch{}ba&&(Ba=b=>{var a=new XMLHttpRequest;a.open("GET",b,!1);a.responseType="arraybuffer";a.send(null);return new Uint8Array(a.response)});Aa=async b=>{if(Ca(b))return new Promise((c,d)=>{var f=new XMLHttpRequest;f.open("GET",b,!0);f.responseType="arraybuffer";f.onload=()=>{200==f.status||0==f.status&&f.response?c(f.response):d(f.status)};f.onerror=d;f.send(null)});var a=await fetch(b,{credentials:"same-origin"});if(a.ok)return a.arrayBuffer();throw Error(a.status+
-" : "+a.url);}}var Da=console.log.bind(console),Fa=console.error.bind(console),Ha,Ia=!1,Ca=b=>b.startsWith("file://"),Ja,Ka,La,M,Ma,Na,Oa,N,Pa,Qa,Ra=!1;function Sa(){var b=Ta.buffer;l.HEAP8=La=new Int8Array(b);Ma=new Int16Array(b);l.HEAPU8=M=new Uint8Array(b);l.HEAPU16=Na=new Uint16Array(b);l.HEAP32=Oa=new Int32Array(b);l.HEAPU32=N=new Uint32Array(b);l.HEAPF32=Pa=new Float32Array(b);Qa=new Float64Array(b)}
-function Ua(b){l.onAbort?.(b);b="Aborted("+b+")";Fa(b);Ia=!0;b=new WebAssembly.RuntimeError(b+". Build with -sASSERTIONS for more info.");Ka?.(b);throw b;}var Xa;async function Ya(b){if(!Ha)try{var a=await Aa(b);return new Uint8Array(a)}catch{}if(b==Xa&&Ha)b=new Uint8Array(Ha);else if(Ba)b=Ba(b);else throw"both async and sync fetching of the wasm failed";return b}
-async function Za(b,a){try{var c=await Ya(b);return await WebAssembly.instantiate(c,a)}catch(d){Fa(`failed to asynchronously prepare wasm: ${d}`),Ua(d)}}async function $a(b){var a=Xa;if(!Ha&&!Ca(a))try{var c=fetch(a,{credentials:"same-origin"});return await WebAssembly.instantiateStreaming(c,b)}catch(d){Fa(`wasm streaming compile failed: ${d}`),Fa("falling back to ArrayBuffer instantiation")}return Za(a,b)}
-var ab,bb,cb=b=>{for(;0<b.length;)b.shift()(l)},db=[],eb=[],fb=()=>{var b=l.preRun.shift();eb.push(b)},gb=(b,a)=>Object.defineProperty(a,"name",{value:b}),hb=[],ib=[0,1,,1,null,1,!0,1,!1,1],O=class extends Error{constructor(b){super(b);this.name="BindingError"}},Q=b=>{if(!b)throw new O(`Cannot use deleted val. handle = ${b}`);return ib[b]},jb=b=>{switch(b){case void 0:return 2;case null:return 4;case !0:return 6;case !1:return 8;default:const a=hb.pop()||ib.length;ib[a]=b;ib[a+1]=1;return a}};
+var Rive=(()=>{var _scriptName=globalThis.document?.currentScript?.src;return async function(moduleArg={}){var moduleRtn;var k=moduleArg,aa=!!globalThis.window,ba=!!globalThis.WorkerGlobalScope;
+function da(){let b=null,a=null;const c=(l,n,f)=>{const m=l?-1:1;let q=0,z=0,r=new Map;const t=p=>{const y=r;z=q=0;r=new Map;y.forEach(C=>{try{C(p)}catch(G){console.error(G)}});this.bb();b&&b.Lb(l)};return{add:p=>{q||=n(t);const y=++z;r.set(y,p);return m*y},remove:p=>{r.delete(m*p);q&&0==r.size&&(f(q),q=0)}}},d=c(!1,l=>requestAnimationFrame(l),l=>cancelAnimationFrame(l)),g=c(!0,l=>null.request(l),l=>null.cancel(l));this.requestAnimationFrame=function(l){return d.add(l)};this.cancelAnimationFrame=
+function(l){(0>l?g:d).remove(l)};this.Jb=function(l){a&&(document.body.remove(a),a=null);l||(a=document.createElement("div"),a.style.backgroundColor="black",a.style.position="fixed",a.style.right=0,a.style.top=0,a.style.color="white",a.style.padding="4px",a.innerHTML="RIVE FPS",l=function(n){a.innerHTML="RIVE FPS "+n.toFixed(1)},document.body.appendChild(a));b=new function(){let n=[0,0],f=0;this.Lb=function(m){const q=performance.now();f?(++n[m?1:0],m=q-f,1E3<m&&(l(1E3*Math.max(n[0],n[1])/m),f=0)):
+(f=q,n=[0,0])}}};this.Gb=function(){a&&(document.body.remove(a),a=null);b=null};this.bb=function(){}}function ea(b){console.assert(!0);const a=new Map;let c=-Infinity;this.push=function(d){d=d+((1<<b)-1)>>b;a.has(d)&&clearTimeout(a.get(d));a.set(d,setTimeout(function(){a.delete(d);0==a.length?c=-Infinity:d==c&&(c=Math.max(...a.keys()),console.assert(c<d))},1E3));c=Math.max(d,c);return c<<b}}
+function ha(b){return function(){b();const a=k.riveScripting;if(a)for(const c of a.frameBoundary())console.warn(c)}}const ia=k.onRuntimeInitialized;
+k.onRuntimeInitialized=function(){function b(){k.onAssetChange&&k.onAssetChange()}ia&&ia();k.startFileScripts=function(f){const m=k.riveScripting;return f&&m&&f.startScripts?m.prepare().then(function(){f.startScripts();return f}):Promise.resolve(f)};let a=k.decodeAudio;k.decodeAudio=function(f,m,q=null){f=a(f,q??null);m(f)};let c=k.decodeFont;k.decodeFont=function(f,m,q=null){f=c(f,q??null);m(f)};const d=k.FileAsset.prototype.decode;k.FileAsset.prototype.decode=function(f,m){f=d.call(this,f,m??null);
+b();return f};[["ImageAsset","setRenderImage"],["FontAsset","setFont"],["AudioAsset","setAudioSource"]].forEach(function([f,m]){if(k[f]){f=k[f].prototype;var q=f[m];f[m]=function(z){q.call(this,z);b()}}});let g=k.setFallbackFontCb;k.setFallbackFontCallback="function"===typeof g?function(f){g(f)}:function(){console.warn("Module.setFallbackFontCallback called, but text support is not enabled in this build.")};"function"!==typeof k.setSystemLanguages&&(k.setSystemLanguages=function(){});const l=k.FileAssetLoader;
+k.ptrToAsset=f=>{let m=k.ptrToFileAsset(f);return m.isImage?k.ptrToImageAsset(f):m.isFont?k.ptrToFontAsset(f):m.isAudio?k.ptrToAudioAsset(f):m};k.CustomFileAssetLoader=l.extend("CustomFileAssetLoader",{__construct:function({loadContents:f}){this.__parent.__construct.call(this);this.vb=f},loadContents:function(f,m){f=k.ptrToAsset(f);return this.vb(f,m)}});k.CDNFileAssetLoader=l.extend("CDNFileAssetLoader",{__construct:function(f){this.__parent.__construct.call(this);this.wb=f??null},loadContents:function(f){let m=
+k.ptrToAsset(f);f=m.cdnUuid;if(""===f)return!1;const q=this.wb??null;(function(z,r){var t=new XMLHttpRequest;t.responseType="arraybuffer";t.onreadystatechange=function(){4==t.readyState&&200==t.status&&r(t)};t.open("GET",z,!0);t.send(null)})(m.cdnBaseUrl+"/"+f,z=>{m.decode(new Uint8Array(z.response),q)});return!0}});k.FallbackFileAssetLoader=l.extend("FallbackFileAssetLoader",{__construct:function(){this.__parent.__construct.call(this);this.$a=[]},addLoader:function(f){this.$a.push(f)},loadContents:function(f,
+m){for(let q of this.$a)if(q.loadContents(f,m))return!0;return!1}});let n=k.computeAlignment;k.computeAlignment=function(f,m,q,z,r=1){return n.call(this,f,m,q,z,r)}};function la(){}const F=new Int32Array(5);function ma(b,a,c,d,g){b(a,c,F);b=Math.max(F[0],0);const l=Math.max(F[1],0);a=Math.min(F[2],Math.ceil(d*a));c=Math.min(F[3],Math.ceil(g*c));F[4]=b!==F[0]||l!==F[1]||a!==F[2]||c!==F[3]?1:0;F[0]=b;F[1]=l;F[2]=a;F[3]=c;return a>b&&c>l}function na(){const b=oa.Ub();return 0===b?0:b}
+function pa(b,a,c,d,g,l,n,f,m,q,z){var r=na(),t=r-1,p=t-6;if(!(0<p))return q(),la;let y=1,C=1;if(!ma(f,y,C,c,d))return q(),la;const G=F[2]-F[0],E=F[3]-F[1];if(G>t||E>t)if(y*=Math.min(1,p/G),C*=Math.min(1,p/E),!ma(f,y,C,c,d))return q(),la;c=F[0];d=F[1];t=F[2];p=F[3];f=0!==F[4];if(1>y||1>C)--c,--d,t+=1,p+=1;const J=t-c,M=p-d;b.i||(b.i=new k.DynamicRectanizer(r),b.i.reset(512,512));r=b.i.addRect(J+1,M+1);if(0>r&&(z(),r=b.i.addRect(J+1,M+1),0>r))return console.assert(!1,"draw does not fit in an empty atlas"),
+q(),la;const R=r&65535,K=r>>16;b.m.push({xb:[y*g[0],C*g[1],y*g[2],C*g[3],y*g[4]-c+R,C*g[5]-d+K],yb:R,zb:K,cc:J,Za:M,ab:f,N:m,Xb:()=>{q()}});const S=c/y,Y=d/C,ca=J/y,ra=M/C,sa=b.M;return function(){const Ea=sa.canvas();Ea&&(a.save(),a.resetTransform(),a.globalCompositeOperation=l,a.globalAlpha=n,a.drawImage(Ea,R,K,J,M,S,Y,ca,ra),a.restore())}}class qa{constructor(){this.M=new ua;this.i=null;this.m=[];this.na=new ea(8);this.$=new ea(8)}}
+const oa=new function(){function b(){if(!a){var r=document.createElement("canvas"),t={alpha:1,depth:0,stencil:0,antialias:0,premultipliedAlpha:1,preserveDrawingBuffer:0,powerPreference:"high-performance",failIfMajorPerformanceCaveat:0,enableExtensionsByDefault:1,explicitSwapControl:1,renderViaOffscreenBackBuffer:1};let p;if(/iPhone|iPad|iPod/i.test(navigator.userAgent)){if(p=r.getContext("webgl",t),c=1,!p)return console.log("No WebGL support. Image mesh will not be drawn."),!1}else if(p=r.getContext("webgl2",
+t))c=2;else if(p=r.getContext("webgl",t))c=1;else return console.log("No WebGL support. Image mesh will not be drawn."),!1;p=new Proxy(p,{get(C,G){if(C.isContextLost()){if(m||(console.error("Cannot render the mesh because the GL Context was lost. Tried to invoke ",G),m=!0),"function"===typeof C[G])return function(){}}else return"function"===typeof C[G]?function(...E){return C[G].apply(C,E)}:C[G]},set(C,G,E){if(C.isContextLost())m||(console.error("Cannot render the mesh because the GL Context was lost. Tried to set property "+
+G),m=!0);else return C[G]=E,!0}});d=Math.min(p.getParameter(p.MAX_RENDERBUFFER_SIZE),p.getParameter(p.MAX_TEXTURE_SIZE));function y(C,G,E){G=p.createShader(G);p.shaderSource(G,E);p.compileShader(G);E=p.getShaderInfoLog(G);if(0<(E||"").length)throw E;p.attachShader(C,G)}r=p.createProgram();y(r,p.VERTEX_SHADER,"attribute vec2 vertex;\n                attribute vec2 uv;\n                uniform vec4 mat;\n                uniform vec2 translate;\n                varying vec2 st;\n                void main() {\n                    st = uv;\n                    gl_Position = vec4(mat2(mat) * vertex + translate, 0, 1);\n                }");
+y(r,p.FRAGMENT_SHADER,"precision highp float;\n                uniform sampler2D image;\n                varying vec2 st;\n                void main() {\n                    gl_FragColor = texture2D(image, st);\n                }");p.bindAttribLocation(r,0,"vertex");p.bindAttribLocation(r,1,"uv");p.linkProgram(r);t=p.getProgramInfoLog(r);if(0<(t||"").trim().length)throw t;g=p.getUniformLocation(r,"mat");l=p.getUniformLocation(r,"translate");p.useProgram(r);p.bindBuffer(p.ARRAY_BUFFER,p.createBuffer());
+p.enableVertexAttribArray(0);p.enableVertexAttribArray(1);p.bindBuffer(p.ELEMENT_ARRAY_BUFFER,p.createBuffer());p.uniform1i(p.getUniformLocation(r,"image"),0);p.pixelStorei(p.UNPACK_PREMULTIPLY_ALPHA_WEBGL,!0);a=p}return!0}let a=null,c=0,d=0,g=null,l=null,n=0,f=0,m=!1;b();this.Ub=function(){b();return d};this.Fb=function(r){a&&a.deleteTexture&&a.deleteTexture(r)};this.Db=function(r){if(!b())return null;const t=a.createTexture();if(!t)return null;a.bindTexture(a.TEXTURE_2D,t);a.texImage2D(a.TEXTURE_2D,
+0,a.RGBA,a.RGBA,a.UNSIGNED_BYTE,r);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_WRAP_S,a.CLAMP_TO_EDGE);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_WRAP_T,a.CLAMP_TO_EDGE);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_MAG_FILTER,a.LINEAR);2==c?(a.texParameteri(a.TEXTURE_2D,a.TEXTURE_MIN_FILTER,a.LINEAR_MIPMAP_LINEAR),a.generateMipmap(a.TEXTURE_2D)):a.texParameteri(a.TEXTURE_2D,a.TEXTURE_MIN_FILTER,a.LINEAR);return t};const q=new ea(10),z=new ea(10);this.Ib=function(r,t,p){if(b()&&a.canvas){if(a.canvas.width!=r||a.canvas.height!=
+t)a.canvas.width=r,a.canvas.height=t;a.viewport(0,0,r,t);a.disable(a.SCISSOR_TEST);a.clearColor(0,0,0,0);a.clear(a.COLOR_BUFFER_BIT);var y=K=>K.N.image.Ca<<1|(K.ab?1:0);p.sort((K,S)=>y(S)-y(K));var C=0,G=0;for(var E of p)C+=E.N.pa.length,G+=E.N.indices.length;E=q.push(C);n!=E&&(a.bufferData(a.ARRAY_BUFFER,8*E,a.DYNAMIC_DRAW),n=E);E=0;for(var J of p)a.bufferSubData(a.ARRAY_BUFFER,E,J.N.pa),E+=4*J.N.pa.length;console.assert(E==4*C);for(var M of p)a.bufferSubData(a.ARRAY_BUFFER,E,M.N.kb),E+=4*M.N.kb.length;
+console.assert(E==8*C);E=z.push(G);f!=E&&(a.bufferData(a.ELEMENT_ARRAY_BUFFER,2*E,a.DYNAMIC_DRAW),f=E);J=0;for(var R of p)a.bufferSubData(a.ELEMENT_ARRAY_BUFFER,J,R.N.indices),J+=2*R.N.indices.length;console.assert(J==2*G);R=0;M=!1;E=J=0;for(const K of p){p=K.N;p.image.Ca!=R&&(a.bindTexture(a.TEXTURE_2D,p.image.V||null),R=p.image.Ca);K.ab?(a.scissor(K.yb,t-K.zb-K.Za,K.cc,K.Za),M||(a.enable(a.SCISSOR_TEST),M=!0)):M&&(a.disable(a.SCISSOR_TEST),M=!1);const S=K.xb,Y=2/r,ca=-2/t;a.uniform4f(g,S[0]*Y,S[1]*
+ca,S[2]*Y,S[3]*ca);a.uniform2f(l,S[4]*Y-1,S[5]*ca+1);a.vertexAttribPointer(0,2,a.FLOAT,!1,0,E);a.vertexAttribPointer(1,2,a.FLOAT,!1,0,E+4*C);a.drawElements(a.TRIANGLES,p.indices.length,a.UNSIGNED_SHORT,J);E+=4*p.pa.length;J+=2*p.indices.length}console.assert(E==4*C);console.assert(J==2*G)}};this.canvas=function(){return b()&&a.canvas}};class ua{constructor(){this.La=!1}canvas(){return oa.canvas()||null}}const va=new qa;
+function wa(b,a,c,d,g,l){const n=new DOMMatrix;n.a=b;n.b=a;n.c=c;n.d=d;n.e=g;n.f=l;return n}const xa="createConicGradient createImageData createLinearGradient createPattern createRadialGradient getContextAttributes getImageData getLineDash getTransform isContextLost isPointInPath isPointInStroke measureText".split(" "),ya=k.onRuntimeInitialized;
+k.onRuntimeInitialized=function(){function b(e){switch(e){case y.srcOver:return"source-over";case y.additive:return"lighter";case y.screen:return"screen";case y.overlay:return"overlay";case y.darken:return"darken";case y.lighten:return"lighten";case y.colorDodge:return"color-dodge";case y.colorBurn:return"color-burn";case y.hardLight:return"hard-light";case y.softLight:return"soft-light";case y.difference:return"difference";case y.exclusion:return"exclusion";case y.multiply:return"multiply";case y.hue:return"hue";
+case y.saturation:return"saturation";case y.color:return"color";case y.luminosity:return"luminosity"}}function a(e){return"rgba("+((16711680&e)>>>16)+","+((65280&e)>>>8)+","+((255&e)>>>0)+","+((4278190080&e)>>>24)/255+")"}function c(e,h,u,v,x){return{gb:e,hb:h,Ua:u,Va:v,type:x,Ka:[],T:null}}function d(e,h,u,v){if(h.Y===J&&!(0<h.Z))return null;u=1===u;return{Ha:e.Na(u?h.xa:null),gradientTransform:u?h.ca:null,bc:u?h.Z*h.Ba:h.Z,fillRule:e.ha===M?"evenodd":"nonzero",opacity:v,style:h.Y,color:h.sa,Ya:h.I,
+Bb:h.ra,join:h.ya,Ab:h.qa}}function g(e,h){return h.Y!==J||0<h.Z?{path:e.sb(e.ha),Ga:h.tb()}:null}function l(){if(0!==K.m.length){var e=na();if(0!==e){var h=Math.min(K.na.push(K.i.drawWidth()),e);e=Math.min(K.$.push(K.i.drawHeight()),e);oa.Ib(h,e,K.m)}}for(const u of ta){for(const v of u.G)v();u.G=[]}ta.clear();for(const u of K.m)u.Xb();K.m=[];K.i&&K.i.reset(512,512)}ya&&ya();var n=k.RenderPaintStyle,f=k.FillRule;const m=k.RenderPath,q=k.RenderPaint,z=k.Renderer,r=k.StrokeCap,t=k.StrokeJoin,p=k.StrokePosition,
+y=k.BlendMode,C=k.ImageFilter,G=k.ImageWrap,E=n.fill,J=n.stroke,M=f.evenOdd,R=f.nonZero,K=va,S=K.M;let Y=1;var ca=k.RenderImage.extend("CanvasRenderImage",{__construct:function({ea:e,oa:h}={}){this.__parent.__construct.call(this);this.Ca=Y;Y=Y+1&2147483647||1;this.ea=e;this.oa=h;this.V=this.Ra=this.ia=this.wa=null},__destruct:function(){this.V&&(oa.Fb(this.V),this.V=null);this.ia&&URL.revokeObjectURL(this.ia);this.__parent.__destruct.call(this)},decode:function(e){var h=this;h.oa&&h.oa(h);var u=new Image;
+h.ia=URL.createObjectURL(new Blob([e],{type:"image/png"}));u.onload=function(){h.wa=u;h.V=oa.Db(u);h.size(u.width,u.height);h.ea&&h.ea(h);k.onAssetChange&&k.onAssetChange()};u.src=h.ia}});class ra{constructor(e){this.i=e;this.path=new Path2D;this.m=null;this.ua=!1}M(){null!==this.m&&(this.path.lineTo(this.m.x,this.m.y),this.m=null)}moveTo(e,h){this.M();let u=e,v=h;null!==this.i&&(e=this.i.transformPoint({x:e,y:h}),u=e.x,v=e.y);this.path.moveTo(u,v);this.m={x:u,y:v}}lineTo(e,h){this.m=null;null!==
+this.i?(e=this.i.transformPoint({x:e,y:h}),this.path.lineTo(e.x,e.y)):this.path.lineTo(e,h)}Eb(e,h,u,v,x,B){this.m=null;null!==this.i?(e=this.i.transformPoint({x:e,y:h}),u=this.i.transformPoint({x:u,y:v}),x=this.i.transformPoint({x,y:B}),this.path.bezierCurveTo(e.x,e.y,u.x,u.y,x.x,x.y)):this.path.bezierCurveTo(e,h,u,v,x,B)}close(){this.m=null;this.path.closePath()}addPath(e,h,u,v,x,B,D){this.M();const A=new ra(null);for(const w of e)w(A);A.Xa();e=wa(h,u,v,x,B,D);null!==this.i&&(e=this.i.multiply(e));
+this.path.addPath(A.path,e)}Xa(){null===this.m||this.ua||(this.M(),this.ua=!0)}dispose(){}}class sa{constructor(e){this.Tb=e;this.$=this.M=0;this.m=null;this.i=e(null)}clear(){this.na(null)}Da(e,h){for(((null===h?null!==this.m:null===this.m||this.m.a!==h.a||this.m.b!==h.b||this.m.c!==h.c||this.m.d!==h.d||this.m.e!==h.e||this.m.f!==h.f)||this.$<e.length&&(0<this.M||this.i.ua))&&this.na(h);this.$<e.length;)e[this.$++](this.i);this.i.Xa();this.M++;return this.i.path}Ja(e){null!==this.i&&e===this.i.path&&
+this.M--}dispose(){this.i.dispose();this.i=null}na(e){this.i.dispose();this.$=this.M=0;this.m=e;this.i=this.Tb(e)}}var Ea=m.extend("CanvasRenderPath",{__construct:function(){this.__parent.__construct.call(this);this.W=[];this.ja=new sa(e=>new ra(e));this.ka=new sa(e=>new ra(e));this.X=new Map;this.ha=R;this.va=!1},__destruct:function(){this.ja.dispose();this.ka.dispose();for(const e of this.X.values())e.dispose();this.X.clear();this.__parent.__destruct.call(this)},rewind:function(){this.W.length=
+0;this.ja.clear();this.ka.clear();for(const e of this.X.values())e.clear();this.va=!1},addPath:function(e,h,u,v,x,B,D){const A=e.W.slice();this.ba(w=>w.addPath(A,h,u,v,x,B,D))},fillRule:function(e){this.ha=e},moveTo:function(e,h){this.va=!0;this.ba(u=>u.moveTo(e,h))},lineTo:function(e,h){this.Qa();this.ba(u=>u.lineTo(e,h))},cubicTo:function(e,h,u,v,x,B){this.Qa();this.ba(D=>D.Eb(e,h,u,v,x,B))},close:function(){this.ba(e=>e.close())},Qa:function(){this.va||this.moveTo(0,0)},ba:function(e){this.W.push(e)},
+Na:function(e){e=null===e?this.ja.Da(this.W,null):this.ka.Da(this.W,e);e.ref&&e.ref();return e},sb:function(e){var h=this.X.get(e);void 0===h&&(h=new sa(()=>S.dc(e)),this.X.set(e,h));h=h.Da(this.W,null);h.ref&&h.ref();return h},za:function(e){this.ja.Ja(e);this.ka.Ja(e);for(const h of this.X.values())h.Ja(e);e.unref&&e.unref()}});const bc=c(0,0,0,0,0);var dc=q.extend("CanvasRenderPaint",{__construct:function(){this.__parent.__construct.call(this);this.Y=E;this.sa=4278190080;this.Z=1;this.ya=t.miter;
+this.ra=r.butt;this.Aa=p.center;this.ta=0;this.qa=b(y.srcOver);this.xa=this.u=this.ca=this.I=null;this.Ba=1;this.v=0;this.S=null;this.Sa=-1},__destruct:function(){null!==this.S&&(k.unrefWebGL2Paint(this.S),this.S=null);this.__parent.__destruct.call(this)},color:function(e){this.sa=e;this.I=null;this.v++},thickness:function(e){this.Z=Math.abs(e);this.v++},join:function(e){this.ya=e;this.v++},cap:function(e){this.ra=e;this.v++},strokePosition:function(e){this.Aa=e;this.v++},feather:function(e){this.ta=
+Math.abs(e);this.v++},style:function(e){this.Y=e;this.v++},blendMode:function(e){this.qa=b(e);this.v++},clearGradient:function(){this.I=null;this.v++},linearGradient:function(e,h,u,v){this.I=c(e,h,u,v,0);this.v++},radialGradient:function(e,h,u,v){this.I=c(e,h,u,v,1);this.v++},angularGradient:function(){this.I=c(0,0,0,0,2);this.v++},addStop:function(e,h){this.I.Ka.push({color:e,stop:h});this.I.T=null;this.v++},modulatedImage:function(e,h,u,v,x,B,D,A,w,I){const L=e?e.wa:null;if(L){e=e.Ra;var H=this.u;
+if(null===H||H.image!==L||H.Ma!==e||H.filter!==h||H.mb!==u||H.nb!==v||H.ob!==x||H.pb!==B||H.qb!==D||H.rb!==A||H.ib!==w||H.jb!==I)null===H&&(H=this.u={}),H.image=L,H.Ma=e,H.filter=h,H.mb=u,H.nb=v,H.ob=x,H.pb=B,H.qb=D,H.rb=A,H.ib=w,H.jb=I,this.v++}else null!==this.u&&(this.u=null,this.v++)},completeGradient:function(){},_setGradientTransform:function(e,h,u,v,x,B,D,A,w,I,L,H,T){1===e&&0===h&&0===u&&1===v&&0===x&&0===B?this.xa=this.ca=null:(this.ca=wa(e,h,u,v,x,B),this.xa=wa(D,A,w,I,L,H));this.Ba=T;this.v++},
+tb:function(){if(this.Sa!==this.v){null!==this.S&&k.unrefWebGL2Paint(this.S);const h=null!==this.I?this.I:bc;let u=null,v=null;if(null!==this.I){var e=h.Ka;u=new Uint32Array(e.length);v=new Float32Array(e.length);for(let ja=0,cc=e.length;ja<cc;ja++)u[ja]=e[ja].color,v[ja]=e[ja].stop}e=null;let x=C.bilinear,B=G.clamp,D=G.clamp,A=1,w=0,I=0,L=1,H=0,T=0;null!==this.u&&(e=this.u.Ma,x=this.u.filter,B=this.u.mb,D=this.u.nb,A=this.u.ob,w=this.u.pb,I=this.u.qb,L=this.u.rb,H=this.u.ib,T=this.u.jb);let Z=1,
+ka=0,Fa=0,Va=1,sb=0,tb=0;const fa=this.ca;null!==fa&&(Z=fa.a,ka=fa.b,Fa=fa.c,Va=fa.d,sb=fa.e,tb=fa.f);this.S=k.makeWebGL2Paint(this.Y,this.sa,this.Z,this.ya,this.ra,this.Aa,this.ta,u,v,h.type,h.gb,h.hb,h.Ua,h.Va,Z,ka,Fa,Va,sb,tb,e,x,B,D,A,w,I,L,H,T);this.Sa=this.v}k.refWebGL2Paint(this.S);return this.S}});const ta=new Set,ub=Object.prototype.hasOwnProperty;var ec=k.CanvasRenderer=z.extend("Renderer",{__construct:function(e){this.__parent.__construct.call(this);this.L=[1,0,0,1,0,0];this.F=[1];this.s=
+e.getContext("2d");this.Pa=e;this.G=[]},save:function(){this.L.push(...this.L.slice(this.L.length-6));this.F.push(this.F[this.F.length-1]);this.G.push(this.s.save.bind(this.s))},restore:function(){const e=this.L.length-6;if(6>e)throw"restore() called without matching save().";this.L.splice(e);this.F.pop();this.G.push(this.s.restore.bind(this.s))},transform:function(e,h,u,v,x,B){const D=this.L,A=D.length-6;D.splice(A,6,D[A]*e+D[A+2]*h,D[A+1]*e+D[A+3]*h,D[A]*u+D[A+2]*v,D[A+1]*u+D[A+3]*v,D[A]*x+D[A+
+2]*B+D[A+4],D[A+1]*x+D[A+3]*B+D[A+5]);this.G.push(this.s.transform.bind(this.s,e,h,u,v,x,B))},rotate:function(e){const h=Math.sin(e);e=Math.cos(e);this.transform(e,h,-h,e,0,0)},modulateOpacity:function(e){this.F[this.F.length-1]*=e},_drawPath:function(e,h){const u=Math.max(0,this.F[this.F.length-1]),v=h.u||h.Aa!==p.center&&S.La?2:0!==h.ta?S.La?2:0:null===h.I||null===h.ca?0:h.Y!==J||0<h.Ba?1:S.La?2:0;if(2===v)(null===h.u||h.u.Ma)&&this.ub(e,h,u);else{var x=d(e,h,v,u);null!==x&&this.G.push(()=>{var B=
+this.s;const D=B.globalCompositeOperation,A=B.globalAlpha;B.globalCompositeOperation=x.Ab;B.globalAlpha=x.opacity;if(null!==x.Ya){var w=x.Ya;if(null===w.T){var I=w.gb;const T=w.hb;var L=w.Ua,H=w.Va;0==w.type?w.T=B.createLinearGradient(I,T,L,H):1==w.type?(L-=I,H-=T,w.T=B.createRadialGradient(I,T,0,I,T,Math.sqrt(L*L+H*H))):w.T=B.createConicGradient(0,0,0);I=w.Ka;for(let Z=0,ka=I.length;Z<ka;Z++)w.T.addColorStop(I[Z].stop,a(I[Z].color))}w=w.T}else w=a(x.color);null!==x.gradientTransform&&(B.save(),B.transform(x.gradientTransform.a,
+x.gradientTransform.b,x.gradientTransform.c,x.gradientTransform.d,x.gradientTransform.e,x.gradientTransform.f));switch(x.style){case J:B.strokeStyle=w;B.lineWidth=x.bc;a:{switch(x.Bb){case r.butt:w="butt";break a;case r.round:w="round";break a;case r.square:w="square";break a}w=void 0}B.lineCap=w;a:{switch(x.join){case t.miter:w="miter";break a;case t.round:w="round";break a;case t.bevel:w="bevel";break a}w=void 0}B.lineJoin=w;B.miterLimit=4;B.stroke(x.Ha);break;case E:B.fillStyle=w,B.fill(x.Ha,x.fillRule)}null!==
+x.gradientTransform&&B.restore();B.globalCompositeOperation=D;B.globalAlpha=A;e.za(x.Ha)})}},ub:function(e,h,u){const v=g(e,h);if(null!==v){var x=this.L.slice(this.L.length-6);h=pa(K,this.s,this.s.canvas.width,this.s.canvas.height,x,h.qa,u,(B,D,A)=>k.webGL2PathPixelBounds(v.path,v.Ga,B*x[0],D*x[1],B*x[2],D*x[3],B*x[4],D*x[5],A),B=>B.drawPath(v.path,v.Ga),()=>{e.za(v.path);k.unrefWebGL2Paint(v.Ga)},l);ta.add(this);this.G.push(h)}},_drawRiveImage:function(e,h,u){var v=e.wa;if(v){var x=this.s,B=b(h),
+D=Math.max(0,u*this.F[this.F.length-1]);this.G.push(function(){x.globalCompositeOperation=B;x.globalAlpha=D;x.drawImage(v,0,0);x.globalAlpha=1})}},_getMatrix:function(e){const h=this.L,u=h.length-6;for(let v=0;6>v;++v)e[v]=h[u+v]},_drawImageMesh:function(e,h,u,v,x,B,D,A){const w=e.Ra;w?this.Oa(u,v,x,B,D,A,I=>k.drawWebGL2PendingMesh(I,h,w),()=>h.unref()):h.unref()},_drawImageMeshFromHeap:function(e,h,u,v,x,B,D,A,w,I,L,H,T){if(e.V){try{var Z=k.HEAPF32.slice(v>>2,(v>>2)+x);var ka=k.HEAPF32.slice(B>>
+2,(B>>2)+D);var Fa=k.HEAPU16.slice(A>>1,(A>>1)+w)}catch(Va){console.error("[Rive] _drawImageMesh: failed to read mesh data from WASM heap. Mesh skipped for this frame.");return}this.Oa(h,u,I,L,H,T,{image:e,pa:Z,kb:ka,indices:Fa},()=>{})}},Oa:function(e,h,u,v,x,B,D,A){e=pa(K,this.s,this.s.canvas.width,this.s.canvas.height,this.L.slice(this.L.length-6),b(e),Math.max(0,h*this.F[this.F.length-1]),(w,I,L)=>{L[0]=Math.floor(u*w);L[1]=Math.floor(v*I);L[2]=Math.ceil(x*w);L[3]=Math.ceil(B*I)},D,A,l);ta.add(this);
+this.G.push(e)},_clipPath:function(e){const h=e.ha===M?"evenodd":"nonzero",u=e.Na(null);this.G.push(()=>{this.s.clip(u,h);e.za(u)})},beginFrame:function(e=!0){ta.add(this);e&&this.G.push(this.s.clearRect.bind(this.s,0,0,this.Pa.width,this.Pa.height))},clear:function(){this.beginFrame(!0)},flush:function(){},translate:function(e,h){this.transform(1,0,0,1,e,h)}});k.makeRenderer=function(e){const h=new ec(e),u=h.s;let v=null,x=null;const B={attachSession:function(A){if(A&&v===A)return!0;if(!A||v||"function"!==
+typeof k.c2dDeferredClaim||"function"!==typeof k.c2dDeferredRenderer||!k.c2dDeferredClaim(A))return!1;const w=k.c2dDeferredRenderer(A);if(!w)return!1;v=A;x=w;return!0},detachSession:function(){v&&k.c2dDeferredDetach(v);x=v=null},deferredActive:function(){return null!==x}},D={save:function(){k.c2dDeferredSave(v)},restore:function(){k.c2dDeferredRestore(v)},transform:function(A,w,I,L,H,T){k.c2dDeferredTransform(v,A,w,I,L,H,T)},translate:function(A,w){k.c2dDeferredTransform(v,1,0,0,1,A,w)},rotate:function(A){const w=
+Math.sin(A);A=Math.cos(A);k.c2dDeferredTransform(v,A,w,-w,A,0,0)},align:function(A,w,I,L,H){k.c2dDeferredAlign(v,A,w,I.minX,I.minY,I.maxX,I.maxY,L.minX,L.minY,L.maxX,L.maxY,void 0===H?1:H)},beginFrame:function(A=!0){h.beginFrame(A);k.c2dDeferredBeginFrame(v)},clear:function(){h.beginFrame(!0);k.c2dDeferredBeginFrame(v)},flush:function(){k.c2dDeferredReplay(v,h)}};return new Proxy(h,{get(A,w){if(ub.call(B,w))return B[w];if("_deferredRecorder"===w)return x;if(null!==x&&ub.call(D,w))return D[w];if("function"===
+typeof A[w])return function(...I){return A[w].apply(A,I)};if("function"===typeof u[w]){if(-1<xa.indexOf(w))throw Error("RiveException: Method call to '"+w+"()' is not allowed, as the renderer cannot immediately pass through the return                 values of any canvas 2d context methods.");return function(...I){h.G.push(u[w].bind(u,...I))}}return A[w]},set(A,w,I){if(w in u)return h.G.push(()=>{u[w]=I}),!0}})};k.decodeImage=function(e,h){(new ca({ea:h})).decode(e)};k.renderFactory={makeRenderPaint:function(){return new dc},
+makeRenderPath:function(){return new Ea},makeRenderImage:function(){let e=Wa;return new ca({oa:()=>{e.total++},ea:()=>{e.loaded++;if(e.loaded===e.total){const h=e.ready;h&&(h(),e.ready=null)}}})}};let fc=k.load,Wa=null;k.load=function(e,h,u=!0,v=null,x=!1,B=0){const D=new k.FallbackFileAssetLoader;void 0!==h&&D.addLoader(h);u&&(h=new k.CDNFileAssetLoader(v),D.addLoader(h));return(new Promise(function(A){let w=null;Wa={total:0,loaded:0,ready:function(){A(w)}};w=fc(e,D,v??null,!!x,B>>>0);const I=k.riveScripting;
+I&&I.prepare();0==Wa.total&&A(w)})).then(k.startFileScripts)};const gc=k.Artboard.prototype.draw;k.Artboard.prototype.draw=function(e){gc.call(this,e._deferredRecorder||e)};let hc=k.RendererWrapper.prototype.align;k.RendererWrapper.prototype.align=function(e,h,u,v,x=1){hc.call(this,e,h,u,v,x)};n=new da;k.requestAnimationFrame=n.requestAnimationFrame.bind(n);k.cancelAnimationFrame=n.cancelAnimationFrame.bind(n);k.enableFPSCounter=n.Jb.bind(n);k.disableFPSCounter=n.Gb;f=ha(l);n.bb=f;k.resolveAnimationFrame=
+f;k.cleanup=function(){K.i&&(K.i["delete"](),K.i=null)}};ba&&(_scriptName=self.location.href);var za="",Aa,Ba;
+if(aa||ba){try{za=(new URL(".",_scriptName)).href}catch{}ba&&(Ba=b=>{var a=new XMLHttpRequest;a.open("GET",b,!1);a.responseType="arraybuffer";a.send(null);return new Uint8Array(a.response)});Aa=async b=>{if(Ca(b))return new Promise((c,d)=>{var g=new XMLHttpRequest;g.open("GET",b,!0);g.responseType="arraybuffer";g.onload=()=>{200==g.status||0==g.status&&g.response?c(g.response):d(g.status)};g.onerror=d;g.send(null)});var a=await fetch(b,{credentials:"same-origin"});if(a.ok)return a.arrayBuffer();throw Error(a.status+
+" : "+a.url);}}var Da=console.log.bind(console),Ga=console.error.bind(console),Ha,Ia=!1,Ca=b=>b.startsWith("file://"),Ja,Ka,La,N,Ma,Na,Oa,O,Pa,Qa,Ra=!1;function Sa(){var b=Ta.buffer;k.HEAP8=La=new Int8Array(b);Ma=new Int16Array(b);k.HEAPU8=N=new Uint8Array(b);k.HEAPU16=Na=new Uint16Array(b);k.HEAP32=Oa=new Int32Array(b);k.HEAPU32=O=new Uint32Array(b);k.HEAPF32=Pa=new Float32Array(b);Qa=new Float64Array(b)}
+function Ua(b){k.onAbort?.(b);b="Aborted("+b+")";Ga(b);Ia=!0;b=new WebAssembly.RuntimeError(b+". Build with -sASSERTIONS for more info.");Ka?.(b);throw b;}var Xa;async function Ya(b){if(!Ha)try{var a=await Aa(b);return new Uint8Array(a)}catch{}if(b==Xa&&Ha)b=new Uint8Array(Ha);else if(Ba)b=Ba(b);else throw"both async and sync fetching of the wasm failed";return b}
+async function Za(b,a){try{var c=await Ya(b);return await WebAssembly.instantiate(c,a)}catch(d){Ga(`failed to asynchronously prepare wasm: ${d}`),Ua(d)}}async function $a(b){var a=Xa;if(!Ha&&!Ca(a))try{var c=fetch(a,{credentials:"same-origin"});return await WebAssembly.instantiateStreaming(c,b)}catch(d){Ga(`wasm streaming compile failed: ${d}`),Ga("falling back to ArrayBuffer instantiation")}return Za(a,b)}
+var ab,bb,cb=b=>{for(;0<b.length;)b.shift()(k)},db=[],eb=[],fb=()=>{var b=k.preRun.shift();eb.push(b)},gb=(b,a)=>Object.defineProperty(a,"name",{value:b}),hb=[],ib=[0,1,,1,null,1,!0,1,!1,1],P=class extends Error{constructor(b){super(b);this.name="BindingError"}},Q=b=>{if(!b)throw new P(`Cannot use deleted val. handle = ${b}`);return ib[b]},jb=b=>{switch(b){case void 0:return 2;case null:return 4;case !0:return 6;case !1:return 8;default:const a=hb.pop()||ib.length;ib[a]=b;ib[a+1]=1;return a}};
 class kb extends Error{}
-var U=b=>{for(var a="";;){var c=M[b++];if(!c)return a;a+=String.fromCharCode(c)}},lb={},mb=(b,a)=>{if(void 0===a)throw new O("ptr should not be undefined");for(;b.C;)a=b.fa(a),b=b.C;return a},nb={},qb=b=>{b=ob(b);var a=U(b);pb(b);return a},rb=(b,a)=>{var c=nb[b];if(void 0===c)throw b=`${a} has unknown type ${qb(b)}`,new O(b);return c},vb=()=>{},wb=!1,xb=b=>{if(!globalThis.FinalizationRegistry)return xb=a=>a,b;wb=new FinalizationRegistry(a=>{a=a.g;--a.count.value;0===a.count.value&&(a.D?a.K.P(a.D):
-a.o.h.P(a.l))});xb=a=>{var c=a.g;c.D&&wb.register(a,{g:c},a);return a};vb=a=>{wb.unregister(a)};return xb(b)},yb={},zb=b=>{for(;b.length;){var a=b.pop();b.pop()(a)}};function Ab(b){return this.j(N[b>>2])}
-var Bb={},Cb={},Db=class extends Error{constructor(b){super(b);this.name="InternalError"}},W=(b,a,c)=>{function d(g){g=c(g);if(g.length!==b.length)throw new Db("Mismatched type converter count");for(var n=0;n<b.length;++n)V(b[n],g[n])}b.forEach(g=>Cb[g]=a);var f=Array(a.length),m=[],h=0;for(let [g,n]of a.entries())nb.hasOwnProperty(n)?f[g]=nb[n]:(m.push(n),Bb.hasOwnProperty(n)||(Bb[n]=[]),Bb[n].push(()=>{f[g]=nb[n];++h;h===m.length&&d(f)}));0===m.length&&d(f)};
-function Eb(b,a,c={}){var d=a.name;if(!b)throw new O(`type "${d}" must have a positive integer typeid pointer`);if(nb.hasOwnProperty(b)){if(c.Jb)return;throw new O(`Cannot register type '${d}' twice`);}nb[b]=a;delete Cb[b];Bb.hasOwnProperty(b)&&(a=Bb[b],delete Bb[b],a.forEach(f=>f()))}function V(b,a,c={}){return Eb(b,a,c)}var Fb=b=>{throw new O(b.g.o.h.name+" instance already deleted");},Gb=[];function Hb(){}
-var Ib={},Jb=(b,a,c)=>{if(void 0===b[a].u){var d=b[a];b[a]=function(...f){if(!b[a].u.hasOwnProperty(f.length))throw new O(`Function '${c}' called with an invalid number of arguments (${f.length}) - expects one of (${b[a].u})!`);return b[a].u[f.length].apply(this,f)};b[a].u=[];b[a].u[d.R]=d}},Kb=(b,a,c)=>{if(l.hasOwnProperty(b)){if(void 0===c||void 0!==l[b].u&&void 0!==l[b].u[c])throw new O(`Cannot register public name '${b}' twice`);Jb(l,b,b);if(l[b].u.hasOwnProperty(c))throw new O(`Cannot register multiple overloads of a function with the same number of arguments (${c})!`);
-l[b].u[c]=a}else l[b]=a,l[b].R=c},Lb=b=>{b=b.replace(/[^a-zA-Z0-9_]/g,"$");var a=b.charCodeAt(0);return 48<=a&&57>=a?`_${b}`:b};function Mb(b,a,c,d,f,m,h,g){this.name=b;this.constructor=a;this.O=c;this.P=d;this.C=f;this.Eb=m;this.fa=h;this.zb=g;this.bb=[]}
-var Nb=(b,a,c)=>{for(;a!==c;){if(!a.fa)throw new O(`Expected null or instance of ${c.name}, got an instance of ${a.name}`);b=a.fa(b);a=a.C}return b},Ob=b=>{if(null===b)return"null";var a=typeof b;return"object"===a||"array"===a||"function"===a?b.toString():""+b};
-function Pb(b,a){if(null===a){if(this.Ea)throw new O(`null is not a valid ${this.name}`);return 0}if(!a.g)throw new O(`Cannot pass "${Ob(a)}" as a ${this.name}`);if(!a.g.l)throw new O(`Cannot pass deleted object as a pointer of type ${this.name}`);return Nb(a.g.l,a.g.o.h,this.h)}
-function Qb(b,a){if(null===a){if(this.Ea)throw new O(`null is not a valid ${this.name}`);if(this.ma){var c=this.Ia();null!==b&&b.push(this.P,c);return c}return 0}if(!a||!a.g)throw new O(`Cannot pass "${Ob(a)}" as a ${this.name}`);if(!a.g.l)throw new O(`Cannot pass deleted object as a pointer of type ${this.name}`);if(!this.la&&a.g.o.la)throw new O(`Cannot convert argument of type ${a.g.K?a.g.K.name:a.g.o.name} to parameter type ${this.name}`);c=Nb(a.g.l,a.g.o.h,this.h);if(this.ma){if(void 0===a.g.D)throw new O("Passing raw pointer to smart pointer is illegal");
-switch(this.Tb){case 0:if(a.g.K===this)c=a.g.D;else throw new O(`Cannot convert argument of type ${a.g.K?a.g.K.name:a.g.o.name} to parameter type ${this.name}`);break;case 1:c=a.g.D;break;case 2:if(a.g.K===this)c=a.g.D;else{var d=a.clone();c=this.Ob(c,jb(()=>d["delete"]()));null!==b&&b.push(this.P,c)}break;default:throw new O("Unsupported sharing policy");}}return c}
-function Rb(b,a){if(null===a){if(this.Ea)throw new O(`null is not a valid ${this.name}`);return 0}if(!a.g)throw new O(`Cannot pass "${Ob(a)}" as a ${this.name}`);if(!a.g.l)throw new O(`Cannot pass deleted object as a pointer of type ${this.name}`);if(a.g.o.la)throw new O(`Cannot convert argument of type ${a.g.o.name} to parameter type ${this.name}`);return Nb(a.g.l,a.g.o.h,this.h)}
-var Sb=(b,a,c)=>{if(a===c)return b;if(void 0===c.C)return null;b=Sb(b,a,c.C);return null===b?null:c.zb(b)},Tb=(b,a)=>{a=mb(b,a);return lb[a]},Ub=(b,a)=>{if(!a.o||!a.l)throw new Db("makeClassHandle requires ptr and ptrType");if(!!a.K!==!!a.D)throw new Db("Both smartPtrType and smartPtr must be specified");a.count={value:1};return xb(Object.create(b,{g:{value:a,writable:!0}}))};
-function Vb(b,a,c,d,f,m,h,g,n,r,A){this.name=b;this.h=a;this.Ea=c;this.la=d;this.ma=f;this.Nb=m;this.Tb=h;this.cb=g;this.Ia=n;this.Ob=r;this.P=A;f||void 0!==a.C?this.v=Qb:(this.v=d?Pb:Rb,this.H=null)}
-var Wb=(b,a,c)=>{if(!l.hasOwnProperty(b))throw new Db("Replacing nonexistent public symbol");void 0!==l[b].u&&void 0!==c?l[b].u[c]=a:(l[b]=a,l[b].R=c)},Xb={},Zb=(b,a,c=[])=>{b.includes("j")?(b=b.replace(/p/g,"i"),a=(0,Xb[b])(a,...c)):a=Yb.get(a)(...c);return a},$b=(b,a)=>(...c)=>Zb(b,a,c),X=(b,a)=>{b=U(b);var c=b.includes("j")?$b(b,a):Yb.get(a);if("function"!=typeof c)throw new O(`unknown function pointer with signature ${b}: ${a}`);return c};class ac extends Error{}
-var ic=(b,a)=>{function c(m){f[m]||nb[m]||(Cb[m]?Cb[m].forEach(c):(d.push(m),f[m]=!0))}var d=[],f={};a.forEach(c);throw new ac(`${b}: `+d.map(qb).join([", "]));};function jc(b){for(var a=1;a<b.length;++a)if(null!==b[a]&&void 0===b[a].H)return!0;return!1}
-function kc(b,a,c,d,f){var m=a.length;if(2>m)throw new O("argTypes array size mismatch! Must at least get return value and 'this' types!");var h=null!==a[1]&&null!==c,g=jc(a),n=!a[0].Kb,r=m-2,A=Array(r),q=[],w=[];return gb(b,function(...p){w.length=0;q.length=h?2:1;q[0]=f;if(h){var z=a[1].v(w,this);q[1]=z}for(var C=0;C<r;++C)A[C]=a[C+2].v(w,p[C]),q.push(A[C]);p=d(...q);if(g)zb(w);else for(C=h?1:2;C<a.length;C++){var G=1===C?z:A[C-2];null!==a[C].H&&a[C].H(G)}z=n?a[0].j(p):void 0;return z})}
-var lc=(b,a)=>{for(var c=[],d=0;d<b;d++)c.push(N[a+4*d>>2]);return c},mc=b=>{b=b.trim();const a=b.indexOf("(");return-1===a?b:b.slice(0,a)},nc=(b,a,c)=>{if(!(b instanceof Object))throw new O(`${c} with invalid "this": ${b}`);if(!(b instanceof a.h.constructor))throw new O(`${c} incompatible with "this" of type ${b.constructor.name}`);if(!b.g.l)throw new O(`cannot call emscripten binding method ${c} on deleted object`);return Nb(b.g.l,b.g.o.h,a.h)},oc=b=>{9<b&&0===--ib[b+1]&&(ib[b]=void 0,hb.push(b))},
-pc={name:"emscripten::val",j:b=>{var a=Q(b);oc(b);return a},v:(b,a)=>jb(a),J:Ab,H:null},qc=(b,a,c)=>{switch(a){case 1:return c?function(d){return this.j(La[d])}:function(d){return this.j(M[d])};case 2:return c?function(d){return this.j(Ma[d>>1])}:function(d){return this.j(Na[d>>1])};case 4:return c?function(d){return this.j(Oa[d>>2])}:function(d){return this.j(N[d>>2])};default:throw new TypeError(`invalid integer width (${a}): ${b}`);}},rc=(b,a)=>{switch(a){case 4:return function(c){return this.j(Pa[c>>
-2])};case 8:return function(c){return this.j(Qa[c>>3])};default:throw new TypeError(`invalid float width (${a}): ${b}`);}},sc=(b,a,c)=>{switch(a){case 1:return c?d=>La[d]:d=>M[d];case 2:return c?d=>Ma[d>>1]:d=>Na[d>>1];case 4:return c?d=>Oa[d>>2]:d=>N[d>>2];default:throw new TypeError(`invalid integer width (${a}): ${b}`);}},tc=globalThis.TextDecoder&&new TextDecoder,uc=(b,a,c,d)=>{c=a+c;if(d)return c;for(;b[a]&&!(a>=c);)++a;return a},vc=(b,a=0,c,d)=>{c=uc(b,a,c,d);if(16<c-a&&b.buffer&&tc)return tc.decode(b.subarray(a,
-c));for(d="";a<c;){var f=b[a++];if(f&128){var m=b[a++]&63;if(192==(f&224))d+=String.fromCharCode((f&31)<<6|m);else{var h=b[a++]&63;f=224==(f&240)?(f&15)<<12|m<<6|h:(f&7)<<18|m<<12|h<<6|b[a++]&63;65536>f?d+=String.fromCharCode(f):(f-=65536,d+=String.fromCharCode(55296|f>>10,56320|f&1023))}}else d+=String.fromCharCode(f)}return d},wc=globalThis.TextDecoder?new TextDecoder("utf-16le"):void 0,xc=(b,a,c)=>{b>>=1;a=uc(Na,b,a/2,c);if(16<a-b&&wc)return wc.decode(Na.subarray(b,a));for(c="";b<a;++b)c+=String.fromCharCode(Na[b]);
-return c},yc=(b,a,c)=>{c??=2147483647;if(2>c)return 0;c-=2;var d=a;c=c<2*b.length?c/2:b.length;for(var f=0;f<c;++f)Ma[a>>1]=b.charCodeAt(f),a+=2;Ma[a>>1]=0;return a-d},zc=b=>2*b.length,Ac=(b,a,c)=>{var d="";b>>=2;for(var f=0;!(f>=a/4);f++){var m=N[b+f];if(!m&&!c)break;d+=String.fromCodePoint(m)}return d},Bc=(b,a,c)=>{c??=2147483647;if(4>c)return 0;var d=a;c=d+c-4;for(var f=0;f<b.length;++f){var m=b.codePointAt(f);65535<m&&f++;Oa[a>>2]=m;a+=4;if(a+4>c)break}Oa[a>>2]=0;return a-d},Cc=b=>{for(var a=
-0,c=0;c<b.length;++c)65535<b.codePointAt(c)&&c++,a+=4;return a},Dc=[],Ec=b=>{var a=Dc.length;Dc.push(b);return a},Fc=(b,a)=>{for(var c=Array(b),d=0;d<b;++d)c[d]=rb(N[a+4*d>>2],`parameter ${d}`);return c},Gc={},Hc=b=>{var a=Gc[b];return void 0===a?U(b):a},Ic=[null,[],[]];
-(()=>{let b=Hb.prototype;Object.assign(b,{isAliasOf:function(c){if(!(this instanceof Hb&&c instanceof Hb))return!1;var d=this.g.o.h,f=this.g.l;c.g=c.g;var m=c.g.o.h;for(c=c.g.l;d.C;)f=d.fa(f),d=d.C;for(;m.C;)c=m.fa(c),m=m.C;return d===m&&f===c},clone:function(){this.g.l||Fb(this);if(this.g.aa)return this.g.count.value+=1,this;var c=xb,d=Object,f=d.create,m=Object.getPrototypeOf(this),h=this.g;c=c(f.call(d,m,{g:{value:{count:h.count,da:h.da,aa:h.aa,l:h.l,o:h.o,D:h.D,K:h.K}}}));c.g.count.value+=1;c.g.da=
-!1;return c},["delete"](){this.g.l||Fb(this);if(this.g.da&&!this.g.aa)throw new O("Object already scheduled for deletion");vb(this);var c=this.g;--c.count.value;0===c.count.value&&(c.D?c.K.P(c.D):c.o.h.P(c.l));this.g.aa||(this.g.D=void 0,this.g.l=void 0)},isDeleted:function(){return!this.g.l},deleteLater:function(){this.g.l||Fb(this);if(this.g.da&&!this.g.aa)throw new O("Object already scheduled for deletion");Gb.push(this);this.g.da=!0;return this}});const a=Symbol.dispose;a&&(b[a]=b["delete"])})();
-Object.assign(Vb.prototype,{Fb(b){this.cb&&(b=this.cb(b));return b},Sa(b){this.P?.(b)},J:Ab,j:function(b){function a(){return this.ma?Ub(this.h.O,{o:this.Nb,l:c,K:this,D:b}):Ub(this.h.O,{o:this,l:b})}var c=this.Fb(b);if(!c)return this.Sa(b),null;var d=Tb(this.h,c);if(void 0!==d){if(0===d.g.count.value)return d.g.l=c,d.g.D=b,d.clone();d=d.clone();this.Sa(b);return d}d=this.h.Eb(c);d=Ib[d];if(!d)return a.call(this);d=this.la?d.ub:d.pointerType;var f=Sb(c,this.h,d.h);return null===f?a.call(this):this.ma?
-Ub(d.h.O,{o:d,l:f,K:this,D:b}):Ub(d.h.O,{o:d,l:f})}});l.print&&(Da=l.print);l.printErr&&(Fa=l.printErr);l.wasmBinary&&(Ha=l.wasmBinary);if(l.preInit)for("function"==typeof l.preInit&&(l.preInit=[l.preInit]);0<l.preInit.length;)l.preInit.shift()();
-var pb,Jc,ob,Ta,Yb,Kc={_abort_js:()=>Ua(""),_embind_create_inheriting_constructor:(b,a,c)=>{b=U(b);a=rb(a,"wrapper");c=Q(c);var d=a.h,f=d.O,m=d.C.O,h=d.C.constructor;b=gb(b,function(...g){for(var n of d.C.bb)if(this[n]===m[n])throw new kb(`Pure virtual function ${n} must be implemented in JavaScript`);Object.defineProperty(this,"__parent",{value:f});this.__construct(...g)});f.__construct=function(...g){if(this===f)throw new O("Pass correct 'this' to __construct");g=h.implement(this,...g);vb(g);var n=
-g.g;g.notifyOnDestruction();n.aa=!0;Object.defineProperties(this,{g:{value:n}});xb(this);g=n.l;g=mb(d,g);if(lb.hasOwnProperty(g))throw new O(`Tried to register registered instance: ${g}`);lb[g]=this};f.__destruct=function(){if(this===f)throw new O("Pass correct 'this' to __destruct");vb(this);var g=this.g.l;g=mb(d,g);if(lb.hasOwnProperty(g))delete lb[g];else throw new O(`Tried to unregister unregistered instance: ${g}`);};b.prototype=Object.create(f);Object.assign(b.prototype,c);return jb(b)},_embind_finalize_value_object:b=>
-{var a=yb[b];delete yb[b];var c=a.Ia,d=a.P,f=a.Va,m=f.map(h=>h.Ib).concat(f.map(h=>h.Rb));W([b],m,h=>{var g={},n,r;for([n,r]of f.entries()){const A=h[n],q=r.Gb,w=r.Hb,p=h[n+f.length],z=r.Qb,C=r.Sb;g[r.Cb]={read:G=>A.j(q(w,G)),write:(G,E)=>{var H=[];z(C,G,p.v(H,E));zb(H)},optional:A.optional}}return[{name:a.name,j:A=>{var q={},w;for(w in g)q[w]=g[w].read(A);d(A);return q},v:(A,q)=>{for(var w in g)if(!(w in q||g[w].optional))throw new TypeError(`Missing field: "${w}"`);var p=c();for(w in g)g[w].write(p,
-q[w]);null!==A&&A.push(d,p);return p},J:Ab,H:d}]})},_embind_register_bigint:()=>{},_embind_register_bool:(b,a,c,d)=>{a=U(a);V(b,{name:a,j:function(f){return!!f},v:function(f,m){return m?c:d},J:function(f){return this.j(M[f])},H:null})},_embind_register_class:(b,a,c,d,f,m,h,g,n,r,A,q,w)=>{A=U(A);m=X(f,m);g&&=X(h,g);r&&=X(n,r);w=X(q,w);var p=Lb(A);Kb(p,function(){ic(`Cannot construct ${A} due to unbound types`,[d])});W([b,a,c],d?[d]:[],z=>{z=z[0];if(d){var C=z.h;var G=C.O}else G=Hb.prototype;z=gb(A,
-function(...R){if(Object.getPrototypeOf(this)!==E)throw new O(`Use 'new' to construct ${A}`);if(void 0===H.U)throw new O(`${A} has no accessible constructor`);var I=H.U[R.length];if(void 0===I)throw new O(`Tried to invoke ctor of ${A} with invalid number of parameters (${R.length}) - expected (${Object.keys(H.U).toString()}) parameters instead!`);return I.apply(this,R)});var E=Object.create(G,{constructor:{value:z}});z.prototype=E;var H=new Mb(A,z,E,w,C,m,g,r);if(H.C){var L;(L=H.C).ga??(L.ga=[]);
-H.C.ga.push(H)}C=new Vb(A,H,!0,!1,!1);L=new Vb(A+"*",H,!1,!1,!1);G=new Vb(A+" const*",H,!1,!0,!1);Ib[b]={pointerType:L,ub:G};Wb(p,z);return[C,L,G]})},_embind_register_class_class_function:(b,a,c,d,f,m,h)=>{var g=lc(c,d);a=U(a);a=mc(a);m=X(f,m);W([],[b],n=>{function r(){ic(`Cannot call ${A} due to unbound types`,g)}n=n[0];var A=`${n.name}.${a}`;a.startsWith("@@")&&(a=Symbol[a.substring(2)]);var q=n.h.constructor;void 0===q[a]?(r.R=c-1,q[a]=r):(Jb(q,a,A),q[a].u[c-1]=r);W([],g,w=>{w=kc(A,[w[0],null].concat(w.slice(1)),
-null,m,h);void 0===q[a].u?(w.R=c-1,q[a]=w):q[a].u[c-1]=w;if(n.h.ga)for(const p of n.h.ga)p.constructor.hasOwnProperty(a)||(p.constructor[a]=w);return[]});return[]})},_embind_register_class_class_property:(b,a,c,d,f,m,h,g)=>{a=U(a);m=X(f,m);W([],[b],n=>{n=n[0];var r=`${n.name}.${a}`,A={get(){ic(`Cannot access ${r} due to unbound types`,[c])},enumerable:!0,configurable:!0};A.set=g?()=>{ic(`Cannot access ${r} due to unbound types`,[c])}:()=>{throw new O(`${r} is a read-only property`);};Object.defineProperty(n.h.constructor,
-a,A);W([],[c],q=>{q=q[0];var w={get(){return q.j(m(d))},enumerable:!0};g&&(g=X(h,g),w.set=p=>{var z=[];g(d,q.v(z,p));zb(z)});Object.defineProperty(n.h.constructor,a,w);return[]});return[]})},_embind_register_class_constructor:(b,a,c,d,f,m)=>{var h=lc(a,c);f=X(d,f);W([],[b],g=>{g=g[0];var n=`constructor ${g.name}`;void 0===g.h.U&&(g.h.U=[]);if(void 0!==g.h.U[a-1])throw new O(`Cannot register multiple constructors with identical number of parameters (${a-1}) for class '${g.name}'! Overload resolution is currently only performed using the parameter count, not actual type info!`);
-g.h.U[a-1]=()=>{ic(`Cannot construct ${g.name} due to unbound types`,h)};W([],h,r=>{r.splice(1,0,null);g.h.U[a-1]=kc(n,r,null,f,m);return[]});return[]})},_embind_register_class_function:(b,a,c,d,f,m,h,g)=>{var n=lc(c,d);a=U(a);a=mc(a);m=X(f,m);W([],[b],r=>{function A(){ic(`Cannot call ${q} due to unbound types`,n)}r=r[0];var q=`${r.name}.${a}`;a.startsWith("@@")&&(a=Symbol[a.substring(2)]);g&&r.h.bb.push(a);var w=r.h.O,p=w[a];void 0===p||void 0===p.u&&p.className!==r.name&&p.R===c-2?(A.R=c-2,A.className=
-r.name,w[a]=A):(Jb(w,a,q),w[a].u[c-2]=A);W([],n,z=>{z=kc(q,z,r,m,h);void 0===w[a].u?(z.R=c-2,w[a]=z):w[a].u[c-2]=z;return[]});return[]})},_embind_register_class_property:(b,a,c,d,f,m,h,g,n,r)=>{a=U(a);f=X(d,f);W([],[b],A=>{A=A[0];var q=`${A.name}.${a}`,w={get(){ic(`Cannot access ${q} due to unbound types`,[c,h])},enumerable:!0,configurable:!0};w.set=n?()=>ic(`Cannot access ${q} due to unbound types`,[c,h]):()=>{throw new O(q+" is a read-only property");};Object.defineProperty(A.h.O,a,w);W([],n?[c,
-h]:[c],p=>{var z=p[0],C={get(){var E=nc(this,A,q+" getter");return z.j(f(m,E))},enumerable:!0};if(n){n=X(g,n);var G=p[1];C.set=function(E){var H=nc(this,A,q+" setter"),L=[];n(r,H,G.v(L,E));zb(L)}}Object.defineProperty(A.h.O,a,C);return[]});return[]})},_embind_register_emval:b=>V(b,pc),_embind_register_enum:(b,a,c,d,f)=>{a=U(a);f=0===f?"object":1===f?"number":"string";switch(f){case "object":function h(){}h.values={};V(b,{name:a,constructor:h,valueType:f,j:function(g){return this.constructor.values[g]},
-v:(g,n)=>n.value,J:qc(a,c,d),H:null});Kb(a,h);break;case "number":var m={};V(b,{name:a,Fa:m,valueType:f,j:g=>g,v:(g,n)=>n,J:qc(a,c,d),H:null});Kb(a,m);delete l[a].R;break;case "string":m={},V(b,{name:a,ib:{},eb:{},Fa:m,valueType:f,j:function(g){return this.eb[g]},v:function(g,n){return this.ib[n]},J:qc(a,c,d),H:null}),Kb(a,m),delete l[a].R}},_embind_register_enum_value:(b,a,c)=>{var d=rb(b,"enum");a=U(a);switch(d.valueType){case "object":b=d.constructor;d=Object.create(d.constructor.prototype,{value:{value:c},
-constructor:{value:gb(`${d.name}_${a}`,function(){})}});b.values[c]=d;b[a]=d;break;case "number":d.Fa[a]=c;break;case "string":d.ib[a]=c,d.eb[c]=a,d.Fa[a]=a}},_embind_register_float:(b,a,c)=>{a=U(a);V(b,{name:a,j:d=>d,v:(d,f)=>f,J:rc(a,c),H:null})},_embind_register_function:(b,a,c,d,f,m)=>{var h=lc(a,c);b=U(b);b=mc(b);f=X(d,f);Kb(b,function(){ic(`Cannot call ${b} due to unbound types`,h)},a-1);W([],h,g=>{Wb(b,kc(b,[g[0],null].concat(g.slice(1)),null,f,m),a-1);return[]})},_embind_register_integer:(b,
-a,c,d,f)=>{a=U(a);let m=g=>g;if(0===d){var h=32-8*c;m=g=>g<<h>>>h;f=m(f)}V(b,{name:a,j:m,v:(g,n)=>n,J:sc(a,c,0!==d),H:null})},_embind_register_memory_view:(b,a,c)=>{function d(m){return new f(La.buffer,N[m+4>>2],N[m>>2])}var f=[Int8Array,Uint8Array,Int16Array,Uint16Array,Int32Array,Uint32Array,Float32Array,Float64Array][a];c=U(c);V(b,{name:c,j:d,J:d},{Jb:!0})},_embind_register_std_string:(b,a)=>{a=U(a);V(b,{name:a,j(c){var d=(d=c+4)?vc(M,d,N[c>>2],!0):"";pb(c);return d},v(c,d){d instanceof ArrayBuffer&&
-(d=new Uint8Array(d));var f,m="string"==typeof d;if(!(m||ArrayBuffer.isView(d)&&1==d.BYTES_PER_ELEMENT))throw new O("Cannot pass non-string to std::string");var h;if(m)for(f=h=0;f<d.length;++f){var g=d.charCodeAt(f);127>=g?h++:2047>=g?h+=2:55296<=g&&57343>=g?(h+=4,++f):h+=3}else h=d.length;f=h;h=Jc(4+f+1);g=h+4;N[h>>2]=f;if(m){if(m=g,g=f+1,f=M,0<g){g=m+g-1;for(var n=0;n<d.length;++n){var r=d.codePointAt(n);if(127>=r){if(m>=g)break;f[m++]=r}else if(2047>=r){if(m+1>=g)break;f[m++]=192|r>>6;f[m++]=128|
-r&63}else if(65535>=r){if(m+2>=g)break;f[m++]=224|r>>12;f[m++]=128|r>>6&63;f[m++]=128|r&63}else{if(m+3>=g)break;f[m++]=240|r>>18;f[m++]=128|r>>12&63;f[m++]=128|r>>6&63;f[m++]=128|r&63;n++}}f[m]=0}}else M.set(d,g);null!==c&&c.push(pb,h);return h},J:Ab,H(c){pb(c)}})},_embind_register_std_wstring:(b,a,c)=>{c=U(c);if(2===a){var d=xc;var f=yc;var m=zc}else d=Ac,f=Bc,m=Cc;V(b,{name:c,j:h=>{var g=d(h+4,N[h>>2]*a,!0);pb(h);return g},v:(h,g)=>{if("string"!=typeof g)throw new O(`Cannot pass non-string to C++ string type ${c}`);
-var n=m(g),r=Jc(4+n+a);N[r>>2]=n/a;f(g,r+4,n+a);null!==h&&h.push(pb,r);return r},J:Ab,H(h){pb(h)}})},_embind_register_value_object:(b,a,c,d,f,m)=>{yb[b]={name:U(a),Ia:X(c,d),P:X(f,m),Va:[]}},_embind_register_value_object_field:(b,a,c,d,f,m,h,g,n,r)=>{yb[b].Va.push({Cb:U(a),Ib:c,Gb:X(d,f),Hb:m,Rb:h,Qb:X(g,n),Sb:r})},_embind_register_void:(b,a)=>{a=U(a);V(b,{Kb:!0,name:a,j:()=>{},v:()=>{}})},_emval_create_invoker:(b,a,c)=>{var [d,...f]=Fc(b,a),m=d.v.bind(d),h=f.map(n=>n.J.bind(n));b--;var g=Array(b);
-a=`methodCaller<(${f.map(n=>n.name)}) => ${d.name}>`;return Ec(gb(a,(n,r,A,q)=>{for(var w=0,p=0;p<b;++p)g[p]=h[p](q+w),w+=8;switch(c){case 0:var z=Q(n).apply(null,g);break;case 2:z=Reflect.construct(Q(n),g);break;case 3:z=g[0];break;case 1:z=Q(n)[Hc(r)](...g)}n=[];z=m(n,z);n.length&&(N[A>>2]=jb(n));return z}))},_emval_decref:oc,_emval_get_module_property:b=>{b=Hc(b);return jb(l[b])},_emval_get_property:(b,a)=>{b=Q(b);a=Q(a);return jb(b[a])},_emval_incref:b=>{9<b&&(ib[b+1]+=1)},_emval_invoke:(b,a,
-c,d,f)=>Dc[b](a,c,d,f),_emval_new_array:()=>jb([]),_emval_new_cstring:b=>jb(Hc(b)),_emval_new_object:()=>jb({}),_emval_run_destructors:b=>{var a=Q(b);zb(a);oc(b)},_emval_set_property:(b,a,c)=>{b=Q(b);a=Q(a);c=Q(c);b[a]=c},clock_time_get:function(b,a,c,d){if(!(0<=b&&3>=b))return 28;b=Math.round(1E6*(0===b?Date.now():performance.now()));bb=[b>>>0,(ab=b,1<=+Math.abs(ab)?0<ab?+Math.floor(ab/4294967296)>>>0:~~+Math.ceil((ab-+(~~ab>>>0))/4294967296)>>>0:0)];Oa[d>>2]=bb[0];Oa[d+4>>2]=bb[1];return 0},emscripten_resize_heap:b=>
-{var a=M.length;b>>>=0;if(2147483648<b)return!1;for(var c=1;4>=c;c*=2){var d=a*(1+.2/c);d=Math.min(d,b+100663296);a:{d=(Math.min(2147483648,65536*Math.ceil(Math.max(b,d)/65536))-Ta.buffer.byteLength+65535)/65536|0;try{Ta.grow(d);Sa();var f=1;break a}catch(m){}f=void 0}if(f)return!0}return!1},fd_close:()=>52,fd_seek:function(){return 70},fd_write:(b,a,c,d)=>{for(var f=0,m=0;m<c;m++){var h=N[a>>2],g=N[a+4>>2];a+=8;for(var n=0;n<g;n++){var r=b,A=M[h+n],q=Ic[r];0===A||10===A?((1===r?Da:Fa)(vc(q)),q.length=
-0):q.push(A)}f+=g}N[d>>2]=f;return 0}},Lc;
-Lc=await (async function(){function b(c){c=Lc=c.exports;pb=c.free;Jc=c.malloc;ob=c.__getTypeName;Xb.vij=c.dynCall_vij;Xb.iij=c.dynCall_iij;Xb.ji=c.dynCall_ji;Xb.jiji=c.dynCall_jiji;Ta=c.memory;Yb=c.__indirect_function_table;Sa();return Lc}var a={env:Kc,wasi_snapshot_preview1:Kc};if(l.instantiateWasm)return new Promise(c=>{l.instantiateWasm(a,(d,f)=>{c(b(d,f))})});Xa??=l.locateFile?l.locateFile("canvas_advanced_c2d_only.wasm",za):za+"canvas_advanced_c2d_only.wasm";return b((await $a(a)).instance)}());
-(function(){function b(){l.calledRun=!0;if(!Ia){Ra=!0;Lc.__wasm_call_ctors();Ja?.(l);l.onRuntimeInitialized?.();if(l.postRun)for("function"==typeof l.postRun&&(l.postRun=[l.postRun]);l.postRun.length;){var a=l.postRun.shift();db.push(a)}cb(db)}}if(l.preRun)for("function"==typeof l.preRun&&(l.preRun=[l.preRun]);l.preRun.length;)fb();cb(eb);l.setStatus?(l.setStatus("Running..."),setTimeout(()=>{setTimeout(()=>l.setStatus(""),1);b()},1)):b()})();Ra?moduleRtn=l:moduleRtn=new Promise((b,a)=>{Ja=b;Ka=a});
+var U=b=>{for(var a="";;){var c=N[b++];if(!c)return a;a+=String.fromCharCode(c)}},lb={},mb=(b,a)=>{if(void 0===a)throw new P("ptr should not be undefined");for(;b.C;)a=b.fa(a),b=b.C;return a},nb={},qb=b=>{b=ob(b);var a=U(b);pb(b);return a},rb=(b,a)=>{var c=nb[b];if(void 0===c)throw b=`${a} has unknown type ${qb(b)}`,new P(b);return c},vb=()=>{},wb=!1,xb=b=>{if(!globalThis.FinalizationRegistry)return xb=a=>a,b;wb=new FinalizationRegistry(a=>{a=a.g;--a.count.value;0===a.count.value&&(a.D?a.K.P(a.D):
+a.o.h.P(a.l))});xb=a=>{var c=a.g;c.D&&wb.register(a,{g:c},a);return a};vb=a=>{wb.unregister(a)};return xb(b)},yb={},zb=b=>{for(;b.length;){var a=b.pop();b.pop()(a)}};function Ab(b){return this.j(O[b>>2])}
+var Bb={},Cb={},Db=class extends Error{constructor(b){super(b);this.name="InternalError"}},W=(b,a,c)=>{function d(f){f=c(f);if(f.length!==b.length)throw new Db("Mismatched type converter count");for(var m=0;m<b.length;++m)V(b[m],f[m])}b.forEach(f=>Cb[f]=a);var g=Array(a.length),l=[],n=0;for(let [f,m]of a.entries())nb.hasOwnProperty(m)?g[f]=nb[m]:(l.push(m),Bb.hasOwnProperty(m)||(Bb[m]=[]),Bb[m].push(()=>{g[f]=nb[m];++n;n===l.length&&d(g)}));0===l.length&&d(g)};
+function Eb(b,a,c={}){var d=a.name;if(!b)throw new P(`type "${d}" must have a positive integer typeid pointer`);if(nb.hasOwnProperty(b)){if(c.Rb)return;throw new P(`Cannot register type '${d}' twice`);}nb[b]=a;delete Cb[b];Bb.hasOwnProperty(b)&&(a=Bb[b],delete Bb[b],a.forEach(g=>g()))}function V(b,a,c={}){return Eb(b,a,c)}var Fb=b=>{throw new P(b.g.o.h.name+" instance already deleted");},Gb=[];function Hb(){}
+var Ib={},Jb=(b,a,c)=>{if(void 0===b[a].A){var d=b[a];b[a]=function(...g){if(!b[a].A.hasOwnProperty(g.length))throw new P(`Function '${c}' called with an invalid number of arguments (${g.length}) - expects one of (${b[a].A})!`);return b[a].A[g.length].apply(this,g)};b[a].A=[];b[a].A[d.R]=d}},Kb=(b,a,c)=>{if(k.hasOwnProperty(b)){if(void 0===c||void 0!==k[b].A&&void 0!==k[b].A[c])throw new P(`Cannot register public name '${b}' twice`);Jb(k,b,b);if(k[b].A.hasOwnProperty(c))throw new P(`Cannot register multiple overloads of a function with the same number of arguments (${c})!`);
+k[b].A[c]=a}else k[b]=a,k[b].R=c},Lb=b=>{b=b.replace(/[^a-zA-Z0-9_]/g,"$");var a=b.charCodeAt(0);return 48<=a&&57>=a?`_${b}`:b};function Mb(b,a,c,d,g,l,n,f){this.name=b;this.constructor=a;this.O=c;this.P=d;this.C=g;this.Mb=l;this.fa=n;this.Hb=f;this.cb=[]}
+var Nb=(b,a,c)=>{for(;a!==c;){if(!a.fa)throw new P(`Expected null or instance of ${c.name}, got an instance of ${a.name}`);b=a.fa(b);a=a.C}return b},Ob=b=>{if(null===b)return"null";var a=typeof b;return"object"===a||"array"===a||"function"===a?b.toString():""+b};
+function Pb(b,a){if(null===a){if(this.Ea)throw new P(`null is not a valid ${this.name}`);return 0}if(!a.g)throw new P(`Cannot pass "${Ob(a)}" as a ${this.name}`);if(!a.g.l)throw new P(`Cannot pass deleted object as a pointer of type ${this.name}`);return Nb(a.g.l,a.g.o.h,this.h)}
+function Qb(b,a){if(null===a){if(this.Ea)throw new P(`null is not a valid ${this.name}`);if(this.ma){var c=this.Ia();null!==b&&b.push(this.P,c);return c}return 0}if(!a||!a.g)throw new P(`Cannot pass "${Ob(a)}" as a ${this.name}`);if(!a.g.l)throw new P(`Cannot pass deleted object as a pointer of type ${this.name}`);if(!this.la&&a.g.o.la)throw new P(`Cannot convert argument of type ${a.g.K?a.g.K.name:a.g.o.name} to parameter type ${this.name}`);c=Nb(a.g.l,a.g.o.h,this.h);if(this.ma){if(void 0===a.g.D)throw new P("Passing raw pointer to smart pointer is illegal");
+switch(this.ac){case 0:if(a.g.K===this)c=a.g.D;else throw new P(`Cannot convert argument of type ${a.g.K?a.g.K.name:a.g.o.name} to parameter type ${this.name}`);break;case 1:c=a.g.D;break;case 2:if(a.g.K===this)c=a.g.D;else{var d=a.clone();c=this.Wb(c,jb(()=>d["delete"]()));null!==b&&b.push(this.P,c)}break;default:throw new P("Unsupported sharing policy");}}return c}
+function Rb(b,a){if(null===a){if(this.Ea)throw new P(`null is not a valid ${this.name}`);return 0}if(!a.g)throw new P(`Cannot pass "${Ob(a)}" as a ${this.name}`);if(!a.g.l)throw new P(`Cannot pass deleted object as a pointer of type ${this.name}`);if(a.g.o.la)throw new P(`Cannot convert argument of type ${a.g.o.name} to parameter type ${this.name}`);return Nb(a.g.l,a.g.o.h,this.h)}
+var Sb=(b,a,c)=>{if(a===c)return b;if(void 0===c.C)return null;b=Sb(b,a,c.C);return null===b?null:c.Hb(b)},Tb=(b,a)=>{a=mb(b,a);return lb[a]},Ub=(b,a)=>{if(!a.o||!a.l)throw new Db("makeClassHandle requires ptr and ptrType");if(!!a.K!==!!a.D)throw new Db("Both smartPtrType and smartPtr must be specified");a.count={value:1};return xb(Object.create(b,{g:{value:a,writable:!0}}))};
+function Vb(b,a,c,d,g,l,n,f,m,q,z){this.name=b;this.h=a;this.Ea=c;this.la=d;this.ma=g;this.Vb=l;this.ac=n;this.eb=f;this.Ia=m;this.Wb=q;this.P=z;g||void 0!==a.C?this.B=Qb:(this.B=d?Pb:Rb,this.H=null)}
+var Wb=(b,a,c)=>{if(!k.hasOwnProperty(b))throw new Db("Replacing nonexistent public symbol");void 0!==k[b].A&&void 0!==c?k[b].A[c]=a:(k[b]=a,k[b].R=c)},Xb={},Zb=(b,a,c=[])=>{b.includes("j")?(b=b.replace(/p/g,"i"),a=(0,Xb[b])(a,...c)):a=Yb.get(a)(...c);return a},$b=(b,a)=>(...c)=>Zb(b,a,c),X=(b,a)=>{b=U(b);var c=b.includes("j")?$b(b,a):Yb.get(a);if("function"!=typeof c)throw new P(`unknown function pointer with signature ${b}: ${a}`);return c};class ac extends Error{}
+var ic=(b,a)=>{function c(l){g[l]||nb[l]||(Cb[l]?Cb[l].forEach(c):(d.push(l),g[l]=!0))}var d=[],g={};a.forEach(c);throw new ac(`${b}: `+d.map(qb).join([", "]));};function jc(b){for(var a=1;a<b.length;++a)if(null!==b[a]&&void 0===b[a].H)return!0;return!1}
+function kc(b,a,c,d,g){var l=a.length;if(2>l)throw new P("argTypes array size mismatch! Must at least get return value and 'this' types!");var n=null!==a[1]&&null!==c,f=jc(a),m=!a[0].Sb,q=l-2,z=Array(q),r=[],t=[];return gb(b,function(...p){t.length=0;r.length=n?2:1;r[0]=g;if(n){var y=a[1].B(t,this);r[1]=y}for(var C=0;C<q;++C)z[C]=a[C+2].B(t,p[C]),r.push(z[C]);p=d(...r);if(f)zb(t);else for(C=n?1:2;C<a.length;C++){var G=1===C?y:z[C-2];null!==a[C].H&&a[C].H(G)}y=m?a[0].j(p):void 0;return y})}
+var lc=(b,a)=>{for(var c=[],d=0;d<b;d++)c.push(O[a+4*d>>2]);return c},mc=b=>{b=b.trim();const a=b.indexOf("(");return-1===a?b:b.slice(0,a)},nc=(b,a,c)=>{if(!(b instanceof Object))throw new P(`${c} with invalid "this": ${b}`);if(!(b instanceof a.h.constructor))throw new P(`${c} incompatible with "this" of type ${b.constructor.name}`);if(!b.g.l)throw new P(`cannot call emscripten binding method ${c} on deleted object`);return Nb(b.g.l,b.g.o.h,a.h)},oc=b=>{9<b&&0===--ib[b+1]&&(ib[b]=void 0,hb.push(b))},
+pc={name:"emscripten::val",j:b=>{var a=Q(b);oc(b);return a},B:(b,a)=>jb(a),J:Ab,H:null},qc=(b,a,c)=>{switch(a){case 1:return c?function(d){return this.j(La[d])}:function(d){return this.j(N[d])};case 2:return c?function(d){return this.j(Ma[d>>1])}:function(d){return this.j(Na[d>>1])};case 4:return c?function(d){return this.j(Oa[d>>2])}:function(d){return this.j(O[d>>2])};default:throw new TypeError(`invalid integer width (${a}): ${b}`);}},rc=(b,a)=>{switch(a){case 4:return function(c){return this.j(Pa[c>>
+2])};case 8:return function(c){return this.j(Qa[c>>3])};default:throw new TypeError(`invalid float width (${a}): ${b}`);}},sc=(b,a,c)=>{switch(a){case 1:return c?d=>La[d]:d=>N[d];case 2:return c?d=>Ma[d>>1]:d=>Na[d>>1];case 4:return c?d=>Oa[d>>2]:d=>O[d>>2];default:throw new TypeError(`invalid integer width (${a}): ${b}`);}},tc=globalThis.TextDecoder&&new TextDecoder,uc=(b,a,c,d)=>{c=a+c;if(d)return c;for(;b[a]&&!(a>=c);)++a;return a},vc=(b,a=0,c,d)=>{c=uc(b,a,c,d);if(16<c-a&&b.buffer&&tc)return tc.decode(b.subarray(a,
+c));for(d="";a<c;){var g=b[a++];if(g&128){var l=b[a++]&63;if(192==(g&224))d+=String.fromCharCode((g&31)<<6|l);else{var n=b[a++]&63;g=224==(g&240)?(g&15)<<12|l<<6|n:(g&7)<<18|l<<12|n<<6|b[a++]&63;65536>g?d+=String.fromCharCode(g):(g-=65536,d+=String.fromCharCode(55296|g>>10,56320|g&1023))}}else d+=String.fromCharCode(g)}return d},wc=globalThis.TextDecoder?new TextDecoder("utf-16le"):void 0,xc=(b,a,c)=>{b>>=1;a=uc(Na,b,a/2,c);if(16<a-b&&wc)return wc.decode(Na.subarray(b,a));for(c="";b<a;++b)c+=String.fromCharCode(Na[b]);
+return c},yc=(b,a,c)=>{c??=2147483647;if(2>c)return 0;c-=2;var d=a;c=c<2*b.length?c/2:b.length;for(var g=0;g<c;++g)Ma[a>>1]=b.charCodeAt(g),a+=2;Ma[a>>1]=0;return a-d},zc=b=>2*b.length,Ac=(b,a,c)=>{var d="";b>>=2;for(var g=0;!(g>=a/4);g++){var l=O[b+g];if(!l&&!c)break;d+=String.fromCodePoint(l)}return d},Bc=(b,a,c)=>{c??=2147483647;if(4>c)return 0;var d=a;c=d+c-4;for(var g=0;g<b.length;++g){var l=b.codePointAt(g);65535<l&&g++;Oa[a>>2]=l;a+=4;if(a+4>c)break}Oa[a>>2]=0;return a-d},Cc=b=>{for(var a=
+0,c=0;c<b.length;++c)65535<b.codePointAt(c)&&c++,a+=4;return a},Dc=[],Ec=b=>{var a=Dc.length;Dc.push(b);return a},Fc=(b,a)=>{for(var c=Array(b),d=0;d<b;++d)c[d]=rb(O[a+4*d>>2],`parameter ${d}`);return c},Gc={},Hc=b=>{var a=Gc[b];return void 0===a?U(b):a},Ic=[null,[],[]];
+(()=>{let b=Hb.prototype;Object.assign(b,{isAliasOf:function(c){if(!(this instanceof Hb&&c instanceof Hb))return!1;var d=this.g.o.h,g=this.g.l;c.g=c.g;var l=c.g.o.h;for(c=c.g.l;d.C;)g=d.fa(g),d=d.C;for(;l.C;)c=l.fa(c),l=l.C;return d===l&&g===c},clone:function(){this.g.l||Fb(this);if(this.g.aa)return this.g.count.value+=1,this;var c=xb,d=Object,g=d.create,l=Object.getPrototypeOf(this),n=this.g;c=c(g.call(d,l,{g:{value:{count:n.count,da:n.da,aa:n.aa,l:n.l,o:n.o,D:n.D,K:n.K}}}));c.g.count.value+=1;c.g.da=
+!1;return c},["delete"](){this.g.l||Fb(this);if(this.g.da&&!this.g.aa)throw new P("Object already scheduled for deletion");vb(this);var c=this.g;--c.count.value;0===c.count.value&&(c.D?c.K.P(c.D):c.o.h.P(c.l));this.g.aa||(this.g.D=void 0,this.g.l=void 0)},isDeleted:function(){return!this.g.l},deleteLater:function(){this.g.l||Fb(this);if(this.g.da&&!this.g.aa)throw new P("Object already scheduled for deletion");Gb.push(this);this.g.da=!0;return this}});const a=Symbol.dispose;a&&(b[a]=b["delete"])})();
+Object.assign(Vb.prototype,{Nb(b){this.eb&&(b=this.eb(b));return b},Ta(b){this.P?.(b)},J:Ab,j:function(b){function a(){return this.ma?Ub(this.h.O,{o:this.Vb,l:c,K:this,D:b}):Ub(this.h.O,{o:this,l:b})}var c=this.Nb(b);if(!c)return this.Ta(b),null;var d=Tb(this.h,c);if(void 0!==d){if(0===d.g.count.value)return d.g.l=c,d.g.D=b,d.clone();d=d.clone();this.Ta(b);return d}d=this.h.Mb(c);d=Ib[d];if(!d)return a.call(this);d=this.la?d.Cb:d.pointerType;var g=Sb(c,this.h,d.h);return null===g?a.call(this):this.ma?
+Ub(d.h.O,{o:d,l:g,K:this,D:b}):Ub(d.h.O,{o:d,l:g})}});k.print&&(Da=k.print);k.printErr&&(Ga=k.printErr);k.wasmBinary&&(Ha=k.wasmBinary);if(k.preInit)for("function"==typeof k.preInit&&(k.preInit=[k.preInit]);0<k.preInit.length;)k.preInit.shift()();
+var pb,Jc,ob,Ta,Yb,Kc={_abort_js:()=>Ua(""),_embind_create_inheriting_constructor:(b,a,c)=>{b=U(b);a=rb(a,"wrapper");c=Q(c);var d=a.h,g=d.O,l=d.C.O,n=d.C.constructor;b=gb(b,function(...f){for(var m of d.C.cb)if(this[m]===l[m])throw new kb(`Pure virtual function ${m} must be implemented in JavaScript`);Object.defineProperty(this,"__parent",{value:g});this.__construct(...f)});g.__construct=function(...f){if(this===g)throw new P("Pass correct 'this' to __construct");f=n.implement(this,...f);vb(f);var m=
+f.g;f.notifyOnDestruction();m.aa=!0;Object.defineProperties(this,{g:{value:m}});xb(this);f=m.l;f=mb(d,f);if(lb.hasOwnProperty(f))throw new P(`Tried to register registered instance: ${f}`);lb[f]=this};g.__destruct=function(){if(this===g)throw new P("Pass correct 'this' to __destruct");vb(this);var f=this.g.l;f=mb(d,f);if(lb.hasOwnProperty(f))delete lb[f];else throw new P(`Tried to unregister unregistered instance: ${f}`);};b.prototype=Object.create(g);Object.assign(b.prototype,c);return jb(b)},_embind_finalize_value_object:b=>
+{var a=yb[b];delete yb[b];var c=a.Ia,d=a.P,g=a.Wa,l=g.map(n=>n.Qb).concat(g.map(n=>n.Zb));W([b],l,n=>{var f={},m,q;for([m,q]of g.entries()){const z=n[m],r=q.Ob,t=q.Pb,p=n[m+g.length],y=q.Yb,C=q.$b;f[q.Kb]={read:G=>z.j(r(t,G)),write:(G,E)=>{var J=[];y(C,G,p.B(J,E));zb(J)},optional:z.optional}}return[{name:a.name,j:z=>{var r={},t;for(t in f)r[t]=f[t].read(z);d(z);return r},B:(z,r)=>{for(var t in f)if(!(t in r||f[t].optional))throw new TypeError(`Missing field: "${t}"`);var p=c();for(t in f)f[t].write(p,
+r[t]);null!==z&&z.push(d,p);return p},J:Ab,H:d}]})},_embind_register_bigint:()=>{},_embind_register_bool:(b,a,c,d)=>{a=U(a);V(b,{name:a,j:function(g){return!!g},B:function(g,l){return l?c:d},J:function(g){return this.j(N[g])},H:null})},_embind_register_class:(b,a,c,d,g,l,n,f,m,q,z,r,t)=>{z=U(z);l=X(g,l);f&&=X(n,f);q&&=X(m,q);t=X(r,t);var p=Lb(z);Kb(p,function(){ic(`Cannot construct ${z} due to unbound types`,[d])});W([b,a,c],d?[d]:[],y=>{y=y[0];if(d){var C=y.h;var G=C.O}else G=Hb.prototype;y=gb(z,
+function(...R){if(Object.getPrototypeOf(this)!==E)throw new P(`Use 'new' to construct ${z}`);if(void 0===J.U)throw new P(`${z} has no accessible constructor`);var K=J.U[R.length];if(void 0===K)throw new P(`Tried to invoke ctor of ${z} with invalid number of parameters (${R.length}) - expected (${Object.keys(J.U).toString()}) parameters instead!`);return K.apply(this,R)});var E=Object.create(G,{constructor:{value:y}});y.prototype=E;var J=new Mb(z,y,E,t,C,l,f,q);if(J.C){var M;(M=J.C).ga??(M.ga=[]);
+J.C.ga.push(J)}C=new Vb(z,J,!0,!1,!1);M=new Vb(z+"*",J,!1,!1,!1);G=new Vb(z+" const*",J,!1,!0,!1);Ib[b]={pointerType:M,Cb:G};Wb(p,y);return[C,M,G]})},_embind_register_class_class_function:(b,a,c,d,g,l,n)=>{var f=lc(c,d);a=U(a);a=mc(a);l=X(g,l);W([],[b],m=>{function q(){ic(`Cannot call ${z} due to unbound types`,f)}m=m[0];var z=`${m.name}.${a}`;a.startsWith("@@")&&(a=Symbol[a.substring(2)]);var r=m.h.constructor;void 0===r[a]?(q.R=c-1,r[a]=q):(Jb(r,a,z),r[a].A[c-1]=q);W([],f,t=>{t=kc(z,[t[0],null].concat(t.slice(1)),
+null,l,n);void 0===r[a].A?(t.R=c-1,r[a]=t):r[a].A[c-1]=t;if(m.h.ga)for(const p of m.h.ga)p.constructor.hasOwnProperty(a)||(p.constructor[a]=t);return[]});return[]})},_embind_register_class_class_property:(b,a,c,d,g,l,n,f)=>{a=U(a);l=X(g,l);W([],[b],m=>{m=m[0];var q=`${m.name}.${a}`,z={get(){ic(`Cannot access ${q} due to unbound types`,[c])},enumerable:!0,configurable:!0};z.set=f?()=>{ic(`Cannot access ${q} due to unbound types`,[c])}:()=>{throw new P(`${q} is a read-only property`);};Object.defineProperty(m.h.constructor,
+a,z);W([],[c],r=>{r=r[0];var t={get(){return r.j(l(d))},enumerable:!0};f&&(f=X(n,f),t.set=p=>{var y=[];f(d,r.B(y,p));zb(y)});Object.defineProperty(m.h.constructor,a,t);return[]});return[]})},_embind_register_class_constructor:(b,a,c,d,g,l)=>{var n=lc(a,c);g=X(d,g);W([],[b],f=>{f=f[0];var m=`constructor ${f.name}`;void 0===f.h.U&&(f.h.U=[]);if(void 0!==f.h.U[a-1])throw new P(`Cannot register multiple constructors with identical number of parameters (${a-1}) for class '${f.name}'! Overload resolution is currently only performed using the parameter count, not actual type info!`);
+f.h.U[a-1]=()=>{ic(`Cannot construct ${f.name} due to unbound types`,n)};W([],n,q=>{q.splice(1,0,null);f.h.U[a-1]=kc(m,q,null,g,l);return[]});return[]})},_embind_register_class_function:(b,a,c,d,g,l,n,f)=>{var m=lc(c,d);a=U(a);a=mc(a);l=X(g,l);W([],[b],q=>{function z(){ic(`Cannot call ${r} due to unbound types`,m)}q=q[0];var r=`${q.name}.${a}`;a.startsWith("@@")&&(a=Symbol[a.substring(2)]);f&&q.h.cb.push(a);var t=q.h.O,p=t[a];void 0===p||void 0===p.A&&p.className!==q.name&&p.R===c-2?(z.R=c-2,z.className=
+q.name,t[a]=z):(Jb(t,a,r),t[a].A[c-2]=z);W([],m,y=>{y=kc(r,y,q,l,n);void 0===t[a].A?(y.R=c-2,t[a]=y):t[a].A[c-2]=y;return[]});return[]})},_embind_register_class_property:(b,a,c,d,g,l,n,f,m,q)=>{a=U(a);g=X(d,g);W([],[b],z=>{z=z[0];var r=`${z.name}.${a}`,t={get(){ic(`Cannot access ${r} due to unbound types`,[c,n])},enumerable:!0,configurable:!0};t.set=m?()=>ic(`Cannot access ${r} due to unbound types`,[c,n]):()=>{throw new P(r+" is a read-only property");};Object.defineProperty(z.h.O,a,t);W([],m?[c,
+n]:[c],p=>{var y=p[0],C={get(){var E=nc(this,z,r+" getter");return y.j(g(l,E))},enumerable:!0};if(m){m=X(f,m);var G=p[1];C.set=function(E){var J=nc(this,z,r+" setter"),M=[];m(q,J,G.B(M,E));zb(M)}}Object.defineProperty(z.h.O,a,C);return[]});return[]})},_embind_register_emval:b=>V(b,pc),_embind_register_enum:(b,a,c,d,g)=>{a=U(a);g=0===g?"object":1===g?"number":"string";switch(g){case "object":function n(){}n.values={};V(b,{name:a,constructor:n,valueType:g,j:function(f){return this.constructor.values[f]},
+B:(f,m)=>m.value,J:qc(a,c,d),H:null});Kb(a,n);break;case "number":var l={};V(b,{name:a,Fa:l,valueType:g,j:f=>f,B:(f,m)=>m,J:qc(a,c,d),H:null});Kb(a,l);delete k[a].R;break;case "string":l={},V(b,{name:a,lb:{},fb:{},Fa:l,valueType:g,j:function(f){return this.fb[f]},B:function(f,m){return this.lb[m]},J:qc(a,c,d),H:null}),Kb(a,l),delete k[a].R}},_embind_register_enum_value:(b,a,c)=>{var d=rb(b,"enum");a=U(a);switch(d.valueType){case "object":b=d.constructor;d=Object.create(d.constructor.prototype,{value:{value:c},
+constructor:{value:gb(`${d.name}_${a}`,function(){})}});b.values[c]=d;b[a]=d;break;case "number":d.Fa[a]=c;break;case "string":d.lb[a]=c,d.fb[c]=a,d.Fa[a]=a}},_embind_register_float:(b,a,c)=>{a=U(a);V(b,{name:a,j:d=>d,B:(d,g)=>g,J:rc(a,c),H:null})},_embind_register_function:(b,a,c,d,g,l)=>{var n=lc(a,c);b=U(b);b=mc(b);g=X(d,g);Kb(b,function(){ic(`Cannot call ${b} due to unbound types`,n)},a-1);W([],n,f=>{Wb(b,kc(b,[f[0],null].concat(f.slice(1)),null,g,l),a-1);return[]})},_embind_register_integer:(b,
+a,c,d,g)=>{a=U(a);let l=f=>f;if(0===d){var n=32-8*c;l=f=>f<<n>>>n;g=l(g)}V(b,{name:a,j:l,B:(f,m)=>m,J:sc(a,c,0!==d),H:null})},_embind_register_memory_view:(b,a,c)=>{function d(l){return new g(La.buffer,O[l+4>>2],O[l>>2])}var g=[Int8Array,Uint8Array,Int16Array,Uint16Array,Int32Array,Uint32Array,Float32Array,Float64Array][a];c=U(c);V(b,{name:c,j:d,J:d},{Rb:!0})},_embind_register_std_string:(b,a)=>{a=U(a);V(b,{name:a,j(c){var d=(d=c+4)?vc(N,d,O[c>>2],!0):"";pb(c);return d},B(c,d){d instanceof ArrayBuffer&&
+(d=new Uint8Array(d));var g,l="string"==typeof d;if(!(l||ArrayBuffer.isView(d)&&1==d.BYTES_PER_ELEMENT))throw new P("Cannot pass non-string to std::string");var n;if(l)for(g=n=0;g<d.length;++g){var f=d.charCodeAt(g);127>=f?n++:2047>=f?n+=2:55296<=f&&57343>=f?(n+=4,++g):n+=3}else n=d.length;g=n;n=Jc(4+g+1);f=n+4;O[n>>2]=g;if(l){if(l=f,f=g+1,g=N,0<f){f=l+f-1;for(var m=0;m<d.length;++m){var q=d.codePointAt(m);if(127>=q){if(l>=f)break;g[l++]=q}else if(2047>=q){if(l+1>=f)break;g[l++]=192|q>>6;g[l++]=128|
+q&63}else if(65535>=q){if(l+2>=f)break;g[l++]=224|q>>12;g[l++]=128|q>>6&63;g[l++]=128|q&63}else{if(l+3>=f)break;g[l++]=240|q>>18;g[l++]=128|q>>12&63;g[l++]=128|q>>6&63;g[l++]=128|q&63;m++}}g[l]=0}}else N.set(d,f);null!==c&&c.push(pb,n);return n},J:Ab,H(c){pb(c)}})},_embind_register_std_wstring:(b,a,c)=>{c=U(c);if(2===a){var d=xc;var g=yc;var l=zc}else d=Ac,g=Bc,l=Cc;V(b,{name:c,j:n=>{var f=d(n+4,O[n>>2]*a,!0);pb(n);return f},B:(n,f)=>{if("string"!=typeof f)throw new P(`Cannot pass non-string to C++ string type ${c}`);
+var m=l(f),q=Jc(4+m+a);O[q>>2]=m/a;g(f,q+4,m+a);null!==n&&n.push(pb,q);return q},J:Ab,H(n){pb(n)}})},_embind_register_value_object:(b,a,c,d,g,l)=>{yb[b]={name:U(a),Ia:X(c,d),P:X(g,l),Wa:[]}},_embind_register_value_object_field:(b,a,c,d,g,l,n,f,m,q)=>{yb[b].Wa.push({Kb:U(a),Qb:c,Ob:X(d,g),Pb:l,Zb:n,Yb:X(f,m),$b:q})},_embind_register_void:(b,a)=>{a=U(a);V(b,{Sb:!0,name:a,j:()=>{},B:()=>{}})},_emval_create_invoker:(b,a,c)=>{var [d,...g]=Fc(b,a),l=d.B.bind(d),n=g.map(m=>m.J.bind(m));b--;var f=Array(b);
+a=`methodCaller<(${g.map(m=>m.name)}) => ${d.name}>`;return Ec(gb(a,(m,q,z,r)=>{for(var t=0,p=0;p<b;++p)f[p]=n[p](r+t),t+=8;switch(c){case 0:var y=Q(m).apply(null,f);break;case 2:y=Reflect.construct(Q(m),f);break;case 3:y=f[0];break;case 1:y=Q(m)[Hc(q)](...f)}m=[];y=l(m,y);m.length&&(O[z>>2]=jb(m));return y}))},_emval_decref:oc,_emval_get_module_property:b=>{b=Hc(b);return jb(k[b])},_emval_get_property:(b,a)=>{b=Q(b);a=Q(a);return jb(b[a])},_emval_incref:b=>{9<b&&(ib[b+1]+=1)},_emval_invoke:(b,a,
+c,d,g)=>Dc[b](a,c,d,g),_emval_new_array:()=>jb([]),_emval_new_cstring:b=>jb(Hc(b)),_emval_new_object:()=>jb({}),_emval_run_destructors:b=>{var a=Q(b);zb(a);oc(b)},_emval_set_property:(b,a,c)=>{b=Q(b);a=Q(a);c=Q(c);b[a]=c},clock_time_get:function(b,a,c,d){if(!(0<=b&&3>=b))return 28;b=Math.round(1E6*(0===b?Date.now():performance.now()));bb=[b>>>0,(ab=b,1<=+Math.abs(ab)?0<ab?+Math.floor(ab/4294967296)>>>0:~~+Math.ceil((ab-+(~~ab>>>0))/4294967296)>>>0:0)];Oa[d>>2]=bb[0];Oa[d+4>>2]=bb[1];return 0},emscripten_resize_heap:b=>
+{var a=N.length;b>>>=0;if(2147483648<b)return!1;for(var c=1;4>=c;c*=2){var d=a*(1+.2/c);d=Math.min(d,b+100663296);a:{d=(Math.min(2147483648,65536*Math.ceil(Math.max(b,d)/65536))-Ta.buffer.byteLength+65535)/65536|0;try{Ta.grow(d);Sa();var g=1;break a}catch(l){}g=void 0}if(g)return!0}return!1},fd_close:()=>52,fd_seek:function(){return 70},fd_write:(b,a,c,d)=>{for(var g=0,l=0;l<c;l++){var n=O[a>>2],f=O[a+4>>2];a+=8;for(var m=0;m<f;m++){var q=b,z=N[n+m],r=Ic[q];0===z||10===z?((1===q?Da:Ga)(vc(r)),r.length=
+0):r.push(z)}g+=f}O[d>>2]=g;return 0}},Lc;
+Lc=await (async function(){function b(c){c=Lc=c.exports;pb=c.free;Jc=c.malloc;ob=c.__getTypeName;Xb.vij=c.dynCall_vij;Xb.iij=c.dynCall_iij;Xb.ji=c.dynCall_ji;Xb.jiji=c.dynCall_jiji;Ta=c.memory;Yb=c.__indirect_function_table;Sa();return Lc}var a={env:Kc,wasi_snapshot_preview1:Kc};if(k.instantiateWasm)return new Promise(c=>{k.instantiateWasm(a,(d,g)=>{c(b(d,g))})});Xa??=k.locateFile?k.locateFile("canvas_advanced_c2d_only.wasm",za):za+"canvas_advanced_c2d_only.wasm";return b((await $a(a)).instance)}());
+(function(){function b(){k.calledRun=!0;if(!Ia){Ra=!0;Lc.__wasm_call_ctors();Ja?.(k);k.onRuntimeInitialized?.();if(k.postRun)for("function"==typeof k.postRun&&(k.postRun=[k.postRun]);k.postRun.length;){var a=k.postRun.shift();db.push(a)}cb(db)}}if(k.preRun)for("function"==typeof k.preRun&&(k.preRun=[k.preRun]);k.preRun.length;)fb();cb(eb);k.setStatus?(k.setStatus("Running..."),setTimeout(()=>{setTimeout(()=>k.setStatus(""),1);b()},1)):b()})();Ra?moduleRtn=k:moduleRtn=new Promise((b,a)=>{Ja=b;Ka=a});
 ;return moduleRtn}})();
 /* harmony default export */ const __WEBPACK_DEFAULT_EXPORT__ = (Rive);
 
@@ -761,7 +935,7 @@ Lc=await (async function(){function b(c){c=Lc=c.exports;pb=c.free;Jc=c.malloc;ob
 /***/ ((module) => {
 
 "use strict";
-module.exports = /*#__PURE__*/JSON.parse('{"name":"@rive-app/canvas-lite","version":"2.50.0","description":"Rive web runtime, lite version, canvas renderer. Rive is an agent-native 2D and 3D engine for games, apps, and interactive UI.","main":"rive.js","homepage":"https://rive.app","repository":{"type":"git","url":"https://github.com/rive-app/rive-wasm/tree/master/js"},"keywords":["rive","animation","interactive","ui","game-engine","graphics"],"author":"Rive","contributors":["Luigi Rosso <luigi@rive.app> (https://rive.app)","Maxwell Talbot <max@rive.app> (https://rive.app)","Arthur Vivian <arthur@rive.app> (https://rive.app)","Umberto Sonnino <umberto@rive.app> (https://rive.app)","Matthew Sullivan <matt.j.sullivan@gmail.com> (mailto:matt.j.sullivan@gmail.com)"],"license":"MIT","files":["rive.js","rive.js.map","rive.wasm","rive_fallback.wasm","rive.d.ts","rive_advanced.mjs.d.ts","runtimeLoader.d.ts","utils","semantics"],"typings":"rive.d.ts","dependencies":{},"browser":{"fs":false,"path":false}}');
+module.exports = /*#__PURE__*/JSON.parse('{"name":"@rive-app/canvas-lite","version":"2.57.1","description":"Rive web runtime, lite version, canvas renderer. Rive is an agent-native 2D and 3D engine for games, apps, and interactive UI.","main":"rive.js","homepage":"https://rive.app","repository":{"type":"git","url":"https://github.com/rive-app/rive-wasm/tree/master/js"},"keywords":["rive","animation","interactive","ui","game-engine","graphics"],"author":"Rive","contributors":["Luigi Rosso <luigi@rive.app> (https://rive.app)","Maxwell Talbot <max@rive.app> (https://rive.app)","Arthur Vivian <arthur@rive.app> (https://rive.app)","Umberto Sonnino <umberto@rive.app> (https://rive.app)","Matthew Sullivan <matt.j.sullivan@gmail.com> (mailto:matt.j.sullivan@gmail.com)"],"license":"MIT","files":["rive.js","rive.js.map","rive.wasm","rive_fallback.wasm","rive.d.ts","rive_advanced.mjs.d.ts","runtimeLoader.d.ts","utils","semantics"],"typings":"rive.d.ts","dependencies":{},"browser":{"fs":false,"path":false}}');
 
 /***/ }),
 /* 7 */
@@ -2913,7 +3087,6 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */   ImageAssetWrapper: () => (/* reexport safe */ _finalizationRegistry__WEBPACK_IMPORTED_MODULE_4__.ImageAssetWrapper),
 /* harmony export */   ImageWrapper: () => (/* reexport safe */ _finalizationRegistry__WEBPACK_IMPORTED_MODULE_4__.ImageWrapper),
 /* harmony export */   KeyboardInteractions: () => (/* reexport safe */ _registerKeyboardInteractions__WEBPACK_IMPORTED_MODULE_1__.KeyboardInteractions),
-/* harmony export */   ReplayPacer: () => (/* reexport safe */ _replayPacer__WEBPACK_IMPORTED_MODULE_6__.ReplayPacer),
 /* harmony export */   RiveFont: () => (/* reexport safe */ _riveFont__WEBPACK_IMPORTED_MODULE_5__.RiveFont),
 /* harmony export */   createFinalization: () => (/* reexport safe */ _finalizationRegistry__WEBPACK_IMPORTED_MODULE_4__.createFinalization),
 /* harmony export */   finalizationRegistry: () => (/* reexport safe */ _finalizationRegistry__WEBPACK_IMPORTED_MODULE_4__.finalizationRegistry),
@@ -2921,13 +3094,11 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */   sanitizeUrl: () => (/* reexport safe */ _sanitizeUrl__WEBPACK_IMPORTED_MODULE_3__.sanitizeUrl)
 /* harmony export */ });
 /* harmony import */ var _registerTouchInteractions__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(14);
-/* harmony import */ var _registerKeyboardInteractions__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(15);
-/* harmony import */ var _gamepadInteractions__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(18);
-/* harmony import */ var _sanitizeUrl__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(20);
-/* harmony import */ var _finalizationRegistry__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(21);
-/* harmony import */ var _riveFont__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(22);
-/* harmony import */ var _replayPacer__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(23);
-
+/* harmony import */ var _registerKeyboardInteractions__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(16);
+/* harmony import */ var _gamepadInteractions__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(19);
+/* harmony import */ var _sanitizeUrl__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(21);
+/* harmony import */ var _finalizationRegistry__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(22);
+/* harmony import */ var _riveFont__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(23);
 
 
 
@@ -2945,16 +3116,19 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   registerTouchInteractions: () => (/* binding */ registerTouchInteractions)
 /* harmony export */ });
+/* harmony import */ var _wheelMomentum__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(15);
 var _this = undefined;
+
 // A detented wheel reports lines; the runtime wants pixels.
 var PIXELS_PER_LINE = 16;
-// ScrollPhase.update. The DOM reports no gesture phase, so every wheel event
-// is an update and the runtime closes the gesture once it goes quiet.
+// ScrollPhase.update and ScrollPhase.momentum. The DOM reports no gesture
+// phase, so the runtime closes the gesture once it goes quiet.
 var SCROLL_PHASE_UPDATE = 1;
+var SCROLL_PHASE_MOMENTUM = 3;
 /**
- * Touch state per canvas. It outlives a single registration, because Rive
+ * Pointer state per canvas. It outlives a single registration, because Rive
  * re-registers the listeners (on play and pause) while a finger can still be
- * down.
+ * down, or between a right press and its context menu event.
  */
 var touchStateByCanvas = new WeakMap();
 /**
@@ -2991,6 +3165,32 @@ var getTouchCoordinates = function (changedTouches, enableMultiTouch, primaryTou
         }
     }
     return coordinates;
+};
+/** Rive's PointerButton values, which differ from the DOM's MouseEvent.button. */
+var RivePointerButton = {
+    primary: 0,
+    secondary: 1,
+    middle: 2,
+};
+/**
+ * The runtime's PointerButton for each DOM MouseEvent.button (left 0,
+ * middle 1, right 2), which numbers middle and right the other way round.
+ */
+var DOM_TO_POINTER_BUTTON = [
+    RivePointerButton.primary, // DOM 0: left
+    RivePointerButton.middle, // DOM 1: middle
+    RivePointerButton.secondary, // DOM 2: right
+];
+/**
+ * The pointer button a press or release is for, as the runtime numbers them.
+ * Touch is always primary. Null for buttons a listener can't be bound to, such
+ * as back and forward.
+ */
+var pointerButtonOf = function (event) {
+    var _a;
+    return event instanceof MouseEvent
+        ? ((_a = DOM_TO_POINTER_BUTTON[event.button]) !== null && _a !== void 0 ? _a : null)
+        : RivePointerButton.primary;
 };
 /**
  * Returns the clientX and clientY properties from touch or mouse events. Also
@@ -3030,7 +3230,7 @@ var getClientCoordinates = function (event, isTouchScrollEnabled, enableMultiTou
  */
 var registerTouchInteractions = function (_a) {
     var _b;
-    var canvas = _a.canvas, artboard = _a.artboard, _c = _a.stateMachines, stateMachines = _c === void 0 ? [] : _c, renderer = _a.renderer, rive = _a.rive, fit = _a.fit, alignment = _a.alignment, _d = _a.isTouchScrollEnabled, isTouchScrollEnabled = _d === void 0 ? false : _d, _e = _a.dispatchPointerExit, dispatchPointerExit = _e === void 0 ? true : _e, _f = _a.enableMultiTouch, enableMultiTouch = _f === void 0 ? false : _f, _g = _a.layoutScaleFactor, layoutScaleFactor = _g === void 0 ? 1.0 : _g, advanceAndDrain = _a.advanceAndDrain, summonKeyboard = _a.summonKeyboard, isTextProxyFocused = _a.isTextProxyFocused;
+    var canvas = _a.canvas, artboard = _a.artboard, _c = _a.stateMachines, stateMachines = _c === void 0 ? [] : _c, renderer = _a.renderer, rive = _a.rive, fit = _a.fit, alignment = _a.alignment, _d = _a.isTouchScrollEnabled, isTouchScrollEnabled = _d === void 0 ? false : _d, _e = _a.dispatchPointerExit, dispatchPointerExit = _e === void 0 ? true : _e, _f = _a.enableMultiTouch, enableMultiTouch = _f === void 0 ? false : _f, _g = _a.layoutScaleFactor, layoutScaleFactor = _g === void 0 ? 1.0 : _g, advanceAndDrain = _a.advanceAndDrain, wake = _a.wake, summonKeyboard = _a.summonKeyboard, isTextProxyFocused = _a.isTextProxyFocused;
     if (!canvas ||
         !stateMachines.length ||
         !renderer ||
@@ -3077,6 +3277,7 @@ var registerTouchInteractions = function (_a) {
     var _touchState = (_b = touchStateByCanvas.get(canvas)) !== null && _b !== void 0 ? _b : {
         touches: new Map(),
         primaryTouchId: null,
+        secondaryPressTaken: false,
     };
     touchStateByCanvas.set(canvas, _touchState);
     var _activeTouches = _touchState.touches;
@@ -3197,6 +3398,7 @@ var registerTouchInteractions = function (_a) {
                 }
             });
         }
+        var button = pointerButtonOf(event);
         switch (event.type) {
             /**
              * There's a 2px buffer for a hitRadius when translating the pointer coordinates
@@ -3224,6 +3426,7 @@ var registerTouchInteractions = function (_a) {
                     var stateMachine = stateMachines_2[_i];
                     _loop_1(stateMachine);
                 }
+                wake === null || wake === void 0 ? void 0 : wake();
                 break;
             // Pointer moving/hovering on the canvas
             case "touchmove":
@@ -3238,14 +3441,28 @@ var registerTouchInteractions = function (_a) {
                     var stateMachine = stateMachines_3[_c];
                     _loop_2(stateMachine);
                 }
+                wake === null || wake === void 0 ? void 0 : wake();
                 break;
             }
             // Pointer click initiated but not released yet on the canvas
             case "touchstart":
             case "mousedown": {
+                if (button === null) {
+                    break;
+                }
+                _touchState.secondaryPressTaken = false;
                 var _loop_3 = function (stateMachine) {
-                    coordinateSets.forEach(function (coordinateSet) {
-                        stateMachine.pointerDown(coordinateSet.transformedX, coordinateSet.transformedY, coordinateSet.identifier);
+                    coordinateSets.forEach(function (_a) {
+                        var transformedX = _a.transformedX, transformedY = _a.transformedY, identifier = _a.identifier;
+                        // Another button's press goes only where something listens for
+                        // it. Elsewhere it belongs to the browser, whose context menu
+                        // can keep the release, and would hold the pointer down.
+                        if (button !== RivePointerButton.primary &&
+                            !stateMachine.listensToButtonAt(transformedX, transformedY, button)) {
+                            return;
+                        }
+                        stateMachine.pointerDown(transformedX, transformedY, identifier, button);
+                        _touchState.secondaryPressTaken || (_touchState.secondaryPressTaken = button === RivePointerButton.secondary);
                     });
                 };
                 for (var _d = 0, stateMachines_4 = stateMachines; _d < stateMachines_4.length; _d++) {
@@ -3282,9 +3499,12 @@ var registerTouchInteractions = function (_a) {
                 break;
             }
             case "mouseup": {
+                if (button === null) {
+                    break;
+                }
                 var _loop_5 = function (stateMachine) {
                     coordinateSets.forEach(function (coordinateSet) {
-                        stateMachine.pointerUp(coordinateSet.transformedX, coordinateSet.transformedY, coordinateSet.identifier);
+                        stateMachine.pointerUp(coordinateSet.transformedX, coordinateSet.transformedY, coordinateSet.identifier, button);
                     });
                 };
                 for (var _f = 0, stateMachines_6 = stateMachines; _f < stateMachines_6.length; _f++) {
@@ -3361,15 +3581,37 @@ var registerTouchInteractions = function (_a) {
         advanceAndDrain(0);
     };
     /**
+     * Keeps the browser's context menu from opening where the content listens
+     * to the secondary button, so a right click there goes to Rive alone.
+     * Elsewhere the menu opens as usual.
+     */
+    var contextMenuCallback = function (event) {
+        // The press may have moved or hidden its listener before this event, so
+        // a right press Rive took keeps the menu closed even with nothing there now.
+        if (_touchState.secondaryPressTaken) {
+            _touchState.secondaryPressTaken = false;
+            event.preventDefault();
+            return;
+        }
+        var point = mapToArtboard(event.currentTarget.getBoundingClientRect(), [event])[0];
+        if (stateMachines.some(function (stateMachine) {
+            return stateMachine.listensToButtonAt(point.x, point.y, RivePointerButton.secondary);
+        })) {
+            event.preventDefault();
+        }
+    };
+    /**
      * Forwards wheel and trackpad scrolling to the state machines. The page keeps
      * the wheel unless a scroll view actually moves, so it still scrolls when
      * Rive has nothing to scroll or a view sits at its edge.
      */
+    var wheelMomentum = new _wheelMomentum__WEBPACK_IMPORTED_MODULE_0__.WheelMomentumDetector();
     var wheelCallback = function (event) {
         // Pinch zoom arrives as a ctrl+wheel and belongs to the page. A wheel that
         // can't be cancelled is part of a sequence the page is already scrolling;
         // taking it too would move both.
         if (event.ctrlKey || !event.cancelable) {
+            wheelMomentum.reset();
             return;
         }
         // Read before the deltas: Firefox reports pixels once a delta has been
@@ -3412,11 +3654,19 @@ var registerTouchInteractions = function (_a) {
         // counts as precise either way, as it does in the browser's own scrolling.
         var precise = deltaMode === WheelEvent.DOM_DELTA_PIXEL;
         var timeStamp = event.timeStamp / 1000;
+        // Momentum bounces at the end of a scroll view; the fingers stretch it.
+        var phase = SCROLL_PHASE_UPDATE;
+        if (!precise) {
+            wheelMomentum.reset();
+        }
+        else if (wheelMomentum.isMomentum(event, deltaX, deltaY)) {
+            phase = SCROLL_PHASE_MOMENTUM;
+        }
         // A latched state machine owns the rest of its gesture, even past its edge.
         var latched = stateMachines.filter(function (sm) { return sm.hasScrollLatch(); });
         var ordered = latched.concat(stateMachines.filter(function (sm) { return latched.indexOf(sm) === -1; }));
         var consumed = ordered.some(function (stateMachine) {
-            return stateMachine.pointerScroll(position.x, position.y, moved.x - position.x, moved.y - position.y, SCROLL_PHASE_UPDATE, precise, timeStamp, 0) !== 0;
+            return stateMachine.pointerScroll(position.x, position.y, moved.x - position.x, moved.y - position.y, phase, precise, timeStamp, 0) !== 0;
         });
         if (!consumed) {
             return;
@@ -3439,6 +3689,7 @@ var registerTouchInteractions = function (_a) {
     });
     canvas.addEventListener("touchend", callback);
     canvas.addEventListener("touchcancel", touchCancelCallback);
+    canvas.addEventListener("contextmenu", contextMenuCallback);
     // Not passive, or preventDefault could not keep the page from scrolling.
     canvas.addEventListener("wheel", wheelCallback, { passive: false });
     return function () {
@@ -3451,6 +3702,7 @@ var registerTouchInteractions = function (_a) {
         canvas.removeEventListener("touchstart", callback);
         canvas.removeEventListener("touchend", callback);
         canvas.removeEventListener("touchcancel", touchCancelCallback);
+        canvas.removeEventListener("contextmenu", contextMenuCallback);
         canvas.removeEventListener("wheel", wheelCallback);
     };
 };
@@ -3463,12 +3715,103 @@ var registerTouchInteractions = function (_a) {
 "use strict";
 __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   WheelMomentumDetector: () => (/* binding */ WheelMomentumDetector)
+/* harmony export */ });
+// The runtime closes a scroll gesture after this long without events.
+var GESTURE_GAP_MS = 100;
+// Falls, and how far below the peak, before a stream counts as momentum.
+var FALLING_EVENTS = 3;
+var FALL_FROM_PEAK = 0.15;
+// Rises in a row that mean fingers. One alone is two merged events.
+var RISING_EVENTS = 2;
+// Pixel deltas arrive rounded.
+var JITTER = 1;
+// Assumed slowest share momentum loses a second; a delta held longer is fingers.
+var SLOWEST_DECAY = 0.6;
+var HOLD_MARGIN = 1.5;
+var SHORTEST_HOLD_MS = 50;
+/** Tells the platform's momentum from the fingers in pixel wheel events. */
+var WheelMomentumDetector = /** @class */ (function () {
+    function WheelMomentumDetector() {
+        this.lastTime = -Infinity;
+        this.lastX = 0;
+        this.lastY = 0;
+        // The lowest delta since the last rise, and the peak it fell from.
+        this.base = 0;
+        this.peak = 0;
+        this.falls = 0;
+        this.rises = 0;
+        this.heldSince = 0;
+        this.momentum = false;
+    }
+    WheelMomentumDetector.prototype.reset = function () {
+        this.lastTime = -Infinity;
+        this.momentum = false;
+    };
+    WheelMomentumDetector.prototype.isMomentum = function (event, deltaX, deltaY) {
+        // Browsers with WheelEvent.momentum know; the rest leave it to the deltas.
+        if ("momentum" in event) {
+            return event.momentum === true;
+        }
+        // Each axis rounds on its own, so the larger one is the size.
+        var size = Math.max(Math.abs(deltaX), Math.abs(deltaY));
+        var time = event.timeStamp;
+        var newGesture = time - this.lastTime > GESTURE_GAP_MS ||
+            deltaX * this.lastX + deltaY * this.lastY < 0;
+        this.lastTime = time;
+        this.lastX = deltaX;
+        this.lastY = deltaY;
+        if (newGesture) {
+            this.restart(size, time);
+            return false;
+        }
+        if (size > this.base + JITTER) {
+            if (++this.rises >= RISING_EVENTS) {
+                this.restart(size, time);
+            }
+            return this.momentum;
+        }
+        this.rises = 0;
+        var longestHold = (HOLD_MARGIN * 1000) / (SLOWEST_DECAY * size);
+        if (size < this.base) {
+            this.falls++;
+            this.base = size;
+            this.heldSince = time;
+        }
+        else if (time - this.heldSince >
+            Math.max(SHORTEST_HOLD_MS, longestHold)) {
+            this.restart(size, time);
+        }
+        if (this.falls >= FALLING_EVENTS &&
+            size <= this.peak - Math.max(2 * JITTER, FALL_FROM_PEAK * this.peak)) {
+            this.momentum = true;
+        }
+        return this.momentum;
+    };
+    WheelMomentumDetector.prototype.restart = function (size, time) {
+        this.base = this.peak = size;
+        this.falls = this.rises = 0;
+        this.heldSince = time;
+        this.momentum = false;
+    };
+    return WheelMomentumDetector;
+}());
+
+
+
+/***/ }),
+/* 16 */
+/***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
+
+"use strict";
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   FocusSessionState: () => (/* binding */ FocusSessionState),
 /* harmony export */   KeyboardInteractions: () => (/* binding */ KeyboardInteractions)
 /* harmony export */ });
-/* harmony import */ var _keyMap__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(16);
+/* harmony import */ var _keyMap__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(17);
 /* harmony import */ var _semantics_claimedKeyEvents__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(11);
-/* harmony import */ var _textInputProxy__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(17);
+/* harmony import */ var _textInputProxy__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(18);
 
 
 
@@ -3539,7 +3882,7 @@ var FocusSessionState;
  */
 var KeyboardInteractions = /** @class */ (function () {
     function KeyboardInteractions(_a) {
-        var canvas = _a.canvas, stateMachine = _a.stateMachine, hasFocusNodes = _a.hasFocusNodes, getOverlayElement = _a.getOverlayElement;
+        var canvas = _a.canvas, stateMachine = _a.stateMachine, hasFocusNodes = _a.hasFocusNodes, getOverlayElement = _a.getOverlayElement, onInput = _a.onInput;
         var _this = this;
         var _b, _c;
         this.focusSessionState = FocusSessionState.NotFocused;
@@ -3574,6 +3917,7 @@ var KeyboardInteractions = /** @class */ (function () {
          * gates this so a click doesn't yank Rive focus to the first node on the focus event itself.
          */
         this.onCanvasFocus = function (event) {
+            _this.onInput();
             _this.syncOverlayListener();
             _this.canvasHasFocus = true;
             _this.focusDomainReleased = false;
@@ -3600,6 +3944,7 @@ var KeyboardInteractions = /** @class */ (function () {
          * When we're not in either of those buckets, it's safe to call `clearFocus()` on the SMI.
          */
         this.onCanvasBlur = function (event) {
+            _this.onInput();
             // Must stay before the state reset because beginTextInputSession sets the session state and
             // then focuses the proxy, which synchronously blurs the canvas.
             if (_this.inputProxy.owns(event.relatedTarget))
@@ -3619,6 +3964,7 @@ var KeyboardInteractions = /** @class */ (function () {
         this.onOverlayFocusIn = function (event) {
             if (!_this.isInOverlay(event.target))
                 return;
+            _this.onInput();
             _this.focusDomainReleased = false;
             if (!_this.hasFocusNodes)
                 return;
@@ -3651,6 +3997,7 @@ var KeyboardInteractions = /** @class */ (function () {
          * @returns void
          */
         this.onKeyDown = function (event) {
+            _this.onInput();
             _this.syncOverlayListener();
             // Keys that are part of an IME composition belong to the IME (candidate
             // navigation, commit). Safari reports the first one as keyCode 229 with
@@ -3739,6 +4086,7 @@ var KeyboardInteractions = /** @class */ (function () {
             }
         };
         this.onKeyUp = function (event) {
+            _this.onInput();
             if (event.isComposing || event.keyCode === 229)
                 return;
             if (_this.claimedKeyCodes.delete(event.code))
@@ -3751,6 +4099,7 @@ var KeyboardInteractions = /** @class */ (function () {
             _this.mainSm.keyInput(key, (0,_keyMap__WEBPACK_IMPORTED_MODULE_0__.modifiersFromEvent)(event), false, false);
         };
         this.canvas = canvas;
+        this.onInput = onInput !== null && onInput !== void 0 ? onInput : (function () { });
         this.mainSm = stateMachine;
         this.hasFocusNodes = hasFocusNodes;
         this.getOverlayElement = getOverlayElement;
@@ -3764,7 +4113,10 @@ var KeyboardInteractions = /** @class */ (function () {
         this.inputProxy = new _textInputProxy__WEBPACK_IMPORTED_MODULE_2__.TextInputProxy({
             container: (_c = canvas.parentElement) !== null && _c !== void 0 ? _c : document.body,
             canvas: canvas,
-            textInput: function (text) { return _this.mainSm.textInput(text); },
+            textInput: function (text) {
+                _this.onInput();
+                return _this.mainSm.textInput(text);
+            },
             // Proxy keystrokes go through the same handlers as the canvas.
             onKeyDown: this.onKeyDown,
             onKeyUp: this.onKeyUp,
@@ -3815,6 +4167,7 @@ var KeyboardInteractions = /** @class */ (function () {
         configurable: true
     });
     KeyboardInteractions.prototype.handleProxyBlur = function (relatedTarget) {
+        this.onInput();
         // Teardown already in progress (endTextInputSession blurred the proxy).
         if (!this.textInputSessionActive)
             return;
@@ -3958,7 +4311,7 @@ var KeyboardInteractions = /** @class */ (function () {
 
 
 /***/ }),
-/* 16 */
+/* 17 */
 /***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
 
 "use strict";
@@ -4322,7 +4675,7 @@ function modifiersFromEvent(event) {
 
 
 /***/ }),
-/* 17 */
+/* 18 */
 /***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
 
 "use strict";
@@ -4545,7 +4898,7 @@ function clamp(v, min, max) {
 
 
 /***/ }),
-/* 18 */
+/* 19 */
 /***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
 
 "use strict";
@@ -4553,7 +4906,7 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   GamepadInteractions: () => (/* binding */ GamepadInteractions)
 /* harmony export */ });
-/* harmony import */ var _gamepadBatchEncoder__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(19);
+/* harmony import */ var _gamepadBatchEncoder__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(20);
 
 // Standard mapping: 17 buttons, 4 stick axes, plus triggers mirrored onto axes 4/5.
 var STANDARD_BUTTON_COUNT = 17;
@@ -4622,7 +4975,8 @@ function toPadState(deviceId, pad) {
 var GamepadSource = /** @class */ (function () {
     function GamepadSource() {
         var _this = this;
-        this.subscribers = 0;
+        // One per subscribed instance; the window listener lives while any remain.
+        this.connectListeners = new Set();
         this.hasPads = false;
         this.nextDeviceId = 1;
         this.slots = {};
@@ -4630,18 +4984,21 @@ var GamepadSource = /** @class */ (function () {
         this.cached = [];
         this.onConnected = function () {
             _this.hasPads = true;
+            _this.connectListeners.forEach(function (listener) { return listener(); });
         };
     }
-    GamepadSource.prototype.subscribe = function () {
-        if (this.subscribers++ > 0 || typeof window === "undefined") {
+    GamepadSource.prototype.subscribe = function (onConnected) {
+        this.connectListeners.add(onConnected);
+        if (this.connectListeners.size > 1 || typeof window === "undefined") {
             return;
         }
         window.addEventListener("gamepadconnected", this.onConnected);
         // The event doesn't re-fire for pads exposed before we started listening.
         this.hasPads = readNavigatorGamepads().some(function (pad) { return !!pad; });
     };
-    GamepadSource.prototype.unsubscribe = function () {
-        if (--this.subscribers > 0 || typeof window === "undefined") {
+    GamepadSource.prototype.unsubscribe = function (onConnected) {
+        this.connectListeners.delete(onConnected);
+        if (this.connectListeners.size > 0 || typeof window === "undefined") {
             return;
         }
         window.removeEventListener("gamepadconnected", this.onConnected);
@@ -4649,6 +5006,14 @@ var GamepadSource = /** @class */ (function () {
         this.cachedTime = NaN;
         this.cached = [];
     };
+    Object.defineProperty(GamepadSource.prototype, "hasConnectedPads", {
+        /** A pad was connected at the last read, or has connected since. */
+        get: function () {
+            return this.hasPads;
+        },
+        enumerable: false,
+        configurable: true
+    });
     /** Current pads; cached per rAF timestamp so instances share one read. */
     GamepadSource.prototype.read = function (time) {
         if (!this.hasPads) {
@@ -4694,12 +5059,24 @@ var GamepadInteractions = /** @class */ (function () {
         // deviceId -> values last sent to `stateMachine`.
         this.lastSentPads = new Map();
         this.submitFailures = 0;
-        gamepadSource.subscribe();
+        gamepadSource.subscribe(params.onPadConnected);
     }
-    /** Poll, diff and submit one batch. Call once per frame before advancing. */
+    Object.defineProperty(GamepadInteractions.prototype, "isPolling", {
+        /** Whether pads need reading each frame: one is connected, or one still has to be disconnected. */
+        get: function () {
+            return (this.submitFailures < MAX_SUBMIT_FAILURES &&
+                (gamepadSource.hasConnectedPads || this.lastSentPads.size > 0));
+        },
+        enumerable: false,
+        configurable: true
+    });
+    /**
+     * Poll, diff and submit one batch. Call once per frame before advancing.
+     * @returns true when a batch was sent to the state machine
+     */
     GamepadInteractions.prototype.handleGamepadInputs = function (time, stateMachine) {
         if (!stateMachine) {
-            return;
+            return false;
         }
         if (stateMachine !== this.stateMachine) {
             // A new state machine knows no devices yet; resend connected records.
@@ -4707,14 +5084,10 @@ var GamepadInteractions = /** @class */ (function () {
             this.lastSentPads.clear();
             this.submitFailures = 0;
         }
-        if (this.submitFailures >= MAX_SUBMIT_FAILURES) {
-            return;
+        if (!this.isPolling) {
+            return false;
         }
         var pads = gamepadSource.read(time);
-        // Nothing connected and nothing left to disconnect.
-        if (pads.length === 0 && this.lastSentPads.size === 0) {
-            return;
-        }
         if (this.params.requireFocus && !this.params.isFocusWithin()) {
             // Keep devices connected but release everything they hold.
             pads = pads.map(restState);
@@ -4722,11 +5095,11 @@ var GamepadInteractions = /** @class */ (function () {
         this.encoder.begin();
         this.encodeDiff(pads);
         if (this.encoder.isEmpty) {
-            return;
+            return false;
         }
         if (stateMachine.submitGamepadsFromBuffer(this.encoder.end())) {
             this.submitFailures = 0;
-            return;
+            return true;
         }
         // The core stops at the first bad record, so resend connected records next
         // frame rather than updates for devices it may never have seen.
@@ -4735,11 +5108,12 @@ var GamepadInteractions = /** @class */ (function () {
             console.error("[Rive] Gamepad input was rejected by the state machine " +
                 "".concat(MAX_SUBMIT_FAILURES, " times in a row; gamepad input is disabled for it."));
         }
+        return false;
     };
     GamepadInteractions.prototype.dispose = function () {
         this.stateMachine = undefined;
         this.lastSentPads.clear();
-        gamepadSource.unsubscribe();
+        gamepadSource.unsubscribe(this.params.onPadConnected);
     };
     /** Writes records that bring `lastSentPads` up to `pads`, updating it as it goes. */
     GamepadInteractions.prototype.encodeDiff = function (pads) {
@@ -4780,7 +5154,7 @@ var GamepadInteractions = /** @class */ (function () {
 
 
 /***/ }),
-/* 19 */
+/* 20 */
 /***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
 
 "use strict";
@@ -4934,7 +5308,7 @@ var GamepadBatchEncoder = /** @class */ (function () {
 
 
 /***/ }),
-/* 20 */
+/* 21 */
 /***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
 
 "use strict";
@@ -4988,7 +5362,7 @@ function sanitizeUrl(url) {
 
 
 /***/ }),
-/* 21 */
+/* 22 */
 /***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
 
 "use strict";
@@ -5289,7 +5663,7 @@ var createFinalization = function (target, finalizable) {
 
 
 /***/ }),
-/* 22 */
+/* 23 */
 /***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
 
 "use strict";
@@ -5312,6 +5686,17 @@ var RiveFont = /** @class */ (function () {
     RiveFont.setFallbackFontCallback = function (fontCallback) {
         RiveFont._fallbackFontCallback = fontCallback !== null && fontCallback !== void 0 ? fontCallback : null;
         RiveFont._wireFallbackProc();
+    };
+    /**
+     * Set the preferred languages (BCP 47 tags, most preferred first) that text
+     * without a `language` of its own shapes and falls back with, like
+     * `navigator.languages` is for a page. Pass nothing to follow
+     * `navigator.languages`, which is also what happens until this is called,
+     * including when the browser's languages change.
+     * @param languages The languages to use, or nothing for the browser's.
+     */
+    RiveFont.setSystemLanguages = function (languages) {
+        _runtimeLoader__WEBPACK_IMPORTED_MODULE_0__.RuntimeLoader.setSystemLanguages(languages !== null && languages !== void 0 ? languages : null);
     };
     // Get the pointer value to the Embind Font object from FontWrapper
     RiveFont._fontToPtr = function (fontWrapper) {
@@ -5338,8 +5723,8 @@ var RiveFont = /** @class */ (function () {
         _runtimeLoader__WEBPACK_IMPORTED_MODULE_0__.RuntimeLoader.getInstance(function (rive) {
             var cb = RiveFont._fallbackFontCallback;
             if (cb) {
-                rive.setFallbackFontCallback((function (missingGlyph, fallbackFontIndex, weight) {
-                    var fontsReturned = cb(missingGlyph, weight);
+                rive.setFallbackFontCallback((function (missingGlyph, fallbackFontIndex, weight, languages) {
+                    var fontsReturned = cb(missingGlyph, weight, languages !== null && languages !== void 0 ? languages : []);
                     if (fontsReturned) {
                         if (Array.isArray(fontsReturned)) {
                             return RiveFont._getFallbackPtr(fontsReturned, fallbackFontIndex);
@@ -5358,138 +5743,6 @@ var RiveFont = /** @class */ (function () {
     };
     RiveFont._fallbackFontCallback = null;
     return RiveFont;
-}());
-
-
-
-/***/ }),
-/* 23 */
-/***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
-
-"use strict";
-__webpack_require__.r(__webpack_exports__);
-/* harmony export */ __webpack_require__.d(__webpack_exports__, {
-/* harmony export */   ReplayPacer: () => (/* binding */ ReplayPacer)
-/* harmony export */ });
-var kRefreshSamples = 15;
-// The frames the worker's replay time averages over, plus the three still in
-// flight when the cadence changes.
-var kSettleFrames = 12;
-var kProbeAfterMs = 1000;
-var kMaxProbeAfterMs = 16000;
-// A worker only slightly slower than its cadence fills its queue now and then,
-// a worker that keeps up almost never.
-var kBackupWindow = 60;
-var kSaturatedBackups = 3;
-var median = function (values) {
-    var sorted = values.slice().sort(function (a, b) { return a - b; });
-    return sorted[sorted.length >> 1];
-};
-/**
- * Paces recording to a replay worker slower than the display. Recording as
- * soon as its queue frees sends frames in bursts, so instead they go out every
- * N refreshes, with N following the worker's recent replay time.
- */
-var ReplayPacer = /** @class */ (function () {
-    function ReplayPacer() {
-        this.lastTime = 0;
-        this.lastRecord = 0;
-        this.intervals = [];
-        this.divisor = 1;
-        // Frames recorded since the divisor changed, which the replay time still
-        // averages in.
-        this.settle = 0;
-        this.nextProbe = 0;
-        this.probing = false;
-        // Failed probes back off, since each one costs a few uneven frames.
-        this.probeAfter = kProbeAfterMs;
-        // Whether the worker's queue filled since the last decision.
-        this.backedUp = false;
-        this.recentBackups = [];
-    }
-    /**
-     * Called on every animation frame. Returns whether this one should record,
-     * given the worker's replay time and whether its queue has room.
-     */
-    ReplayPacer.prototype.shouldRecord = function (time, replayMs, accepts) {
-        if (this.lastTime && time > this.lastTime) {
-            this.intervals.push(time - this.lastTime);
-            if (this.intervals.length > kRefreshSamples) {
-                this.intervals.shift();
-            }
-        }
-        this.lastTime = time;
-        if (!accepts) {
-            // A canvas the worker has yet to take refuses frames too.
-            if (replayMs > 0) {
-                this.backedUp = true;
-            }
-            return false;
-        }
-        if (replayMs > 0 && this.intervals.length > 0) {
-            var refresh = median(this.intervals);
-            if (this.settle === 0) {
-                this.adapt(time, replayMs / refresh);
-            }
-            if (this.divisor > 1 &&
-                time - this.lastRecord < (this.divisor - 0.5) * refresh) {
-                return false;
-            }
-        }
-        this.lastRecord = time;
-        this.settle = Math.max(0, this.settle - 1);
-        return true;
-    };
-    ReplayPacer.prototype.adapt = function (time, ratio) {
-        var divisor = this.divisor;
-        var backedUp = this.backedUp;
-        this.backedUp = false;
-        this.recentBackups.push(backedUp);
-        if (this.recentBackups.length > kBackupWindow) {
-            this.recentBackups.shift();
-        }
-        var saturated = this.recentBackups.filter(Boolean).length >= kSaturatedBackups;
-        var lagging = ratio > divisor * 1.1;
-        // A worker that keeps up never fills its queue, however long each frame
-        // takes to finish, so only a lag with a full queue slows the cadence. A
-        // probe fails on either, since it settled at the new cadence.
-        if (this.probing
-            ? lagging || backedUp
-            : (lagging && backedUp) || (ratio > divisor && saturated)) {
-            this.probeAfter = this.probing
-                ? Math.min(this.probeAfter * 2, kMaxProbeAfterMs)
-                : kProbeAfterMs;
-            this.setDivisor(time, Math.max(divisor + 1, Math.ceil(ratio)));
-        }
-        else if (ratio < (divisor - 1) * 0.9) {
-            // Paced frames no longer overlap, so their replay time is a ceiling
-            // and a faster cadence under it is safe.
-            this.probeAfter = kProbeAfterMs;
-            this.setDivisor(time, Math.max(1, Math.ceil(ratio / 0.9)));
-        }
-        else if (this.probing) {
-            // A worker only slightly too slow takes a while to fill its queue.
-            if (this.recentBackups.length >= kBackupWindow) {
-                this.probing = false;
-                this.probeAfter = kProbeAfterMs;
-            }
-        }
-        else if (divisor > 1 && time >= this.nextProbe) {
-            // Frames that overlap on the GPU can keep up with a cadence shorter
-            // than one frame's replay, which only trying it shows.
-            this.setDivisor(time, divisor - 1);
-            this.probing = true;
-        }
-    };
-    ReplayPacer.prototype.setDivisor = function (time, divisor) {
-        this.divisor = divisor;
-        this.settle = kSettleFrames;
-        this.probing = false;
-        this.backedUp = false;
-        this.recentBackups = [];
-        this.nextProbe = time + this.probeAfter;
-    };
-    return ReplayPacer;
 }());
 
 
@@ -5843,9 +6096,10 @@ var StateMachineInputType;
  * for how to migrate.
  */
 var StateMachineInput = /** @class */ (function () {
-    function StateMachineInput(type, runtimeInput) {
+    function StateMachineInput(type, runtimeInput, onChange) {
         this.type = type;
         this.runtimeInput = runtimeInput;
+        this.onChange = onChange;
     }
     Object.defineProperty(StateMachineInput.prototype, "name", {
         /**
@@ -5868,7 +6122,9 @@ var StateMachineInput = /** @class */ (function () {
          * Sets the value of the input
          */
         set: function (value) {
+            var _a;
             this.runtimeInput.value = value;
+            (_a = this.onChange) === null || _a === void 0 ? void 0 : _a.call(this);
         },
         enumerable: false,
         configurable: true
@@ -5877,8 +6133,10 @@ var StateMachineInput = /** @class */ (function () {
      * Fires a trigger; does nothing on Number or Boolean input types
      */
     StateMachineInput.prototype.fire = function () {
+        var _a;
         if (this.type === StateMachineInputType.Trigger) {
             this.runtimeInput.fire();
+            (_a = this.onChange) === null || _a === void 0 ? void 0 : _a.call(this);
         }
     };
     /**
@@ -5947,10 +6205,11 @@ var StateMachine = /** @class */ (function () {
      * @param stateMachine runtime state machine object
      * @param instance runtime state machine instance object
      */
-    function StateMachine(stateMachine, runtime, playing, artboard) {
+    function StateMachine(stateMachine, runtime, playing, artboard, onInputChange) {
         this.stateMachine = stateMachine;
         this.playing = playing;
         this.artboard = artboard;
+        this.onInputChange = onInputChange;
         /**
          * Caches the inputs from the runtime
          */
@@ -5999,9 +6258,10 @@ var StateMachine = /** @class */ (function () {
     /**
      * Advances the state machine instance by a given time and apply changes to artboard.
      * @param time - the time to advance the animation by in seconds
+     * @returns false once the state machine has nothing left to animate
      */
     StateMachine.prototype.advanceAndApply = function (time) {
-        this.instance.advanceAndApply(time);
+        return this.instance.advanceAndApply(time);
     };
     /**
      * Enables semantic tree tracking for this state machine instance.
@@ -6022,6 +6282,8 @@ var StateMachine = /** @class */ (function () {
      * @param actionType - 0 = tap, 1 = increase, 2 = decrease
      */
     StateMachine.prototype.fireSemanticAction = function (nodeId, actionType) {
+        var _a;
+        (_a = this.onInputChange) === null || _a === void 0 ? void 0 : _a.call(this);
         this.instance.fireSemanticAction(nodeId, actionType);
     };
     /**
@@ -6032,6 +6294,8 @@ var StateMachine = /** @class */ (function () {
      * @returns boolean - True if focus was set, false otherwise
      */
     StateMachine.prototype.focusSemanticNode = function (nodeId) {
+        var _a;
+        (_a = this.onInputChange) === null || _a === void 0 ? void 0 : _a.call(this);
         return this.instance.focusSemanticNode(nodeId);
     };
     /**
@@ -6068,13 +6332,13 @@ var StateMachine = /** @class */ (function () {
      */
     StateMachine.prototype.mapRuntimeInput = function (input, runtime) {
         if (input.type === runtime.SMIInput.bool) {
-            return new StateMachineInput(StateMachineInputType.Boolean, input.asBool());
+            return new StateMachineInput(StateMachineInputType.Boolean, input.asBool(), this.onInputChange);
         }
         else if (input.type === runtime.SMIInput.number) {
-            return new StateMachineInput(StateMachineInputType.Number, input.asNumber());
+            return new StateMachineInput(StateMachineInputType.Number, input.asNumber(), this.onInputChange);
         }
         else if (input.type === runtime.SMIInput.trigger) {
-            return new StateMachineInput(StateMachineInputType.Trigger, input.asTrigger());
+            return new StateMachineInput(StateMachineInputType.Trigger, input.asTrigger(), this.onInputChange);
         }
     };
     /**
@@ -6104,6 +6368,8 @@ var StateMachine = /** @class */ (function () {
      * Clear focus from the Rive focus node tree.
      */
     StateMachine.prototype.clearFocus = function () {
+        var _a;
+        (_a = this.onInputChange) === null || _a === void 0 ? void 0 : _a.call(this);
         this.instance.clearFocus();
     };
     return StateMachine;
@@ -6178,7 +6444,7 @@ var Animator = /** @class */ (function () {
                         // Try to create a new state machine instance
                         var sm = this.artboard.stateMachineByName(animatables[i]);
                         if (sm) {
-                            var newStateMachine = new StateMachine(sm, this.runtime, playing, this.artboard);
+                            var newStateMachine = new StateMachine(sm, this.runtime, playing, this.artboard, this.onInputChange);
                             if (semanticsActive) {
                                 newStateMachine.enableSemantics();
                             }
@@ -6262,7 +6528,7 @@ var Animator = /** @class */ (function () {
                 // Try to create a new state machine instance
                 var sm = this.artboard.stateMachineByName(animatables[i]);
                 if (sm) {
-                    var newStateMachine = new StateMachine(sm, this.runtime, playing, this.artboard);
+                    var newStateMachine = new StateMachine(sm, this.runtime, playing, this.artboard, this.onInputChange);
                     if (semanticsActive) {
                         newStateMachine.enableSemantics();
                     }
@@ -6930,7 +7196,8 @@ var ObjectObservers = /** @class */ (function () {
          */
         this._onObservedEntry = function (entry) {
             var observed = _this._elementsMap.get(entry.target);
-            if (observed !== null) {
+            // An entry queued before remove() can still arrive after it.
+            if (observed) {
                 observed.onResize(entry.target.clientWidth == 0 || entry.target.clientHeight == 0);
             }
             else {
@@ -6963,6 +7230,13 @@ var observers = new ObjectObservers();
 // #endregion
 // #region Rive
 var nextRiveInstanceId = 0;
+// Instances whose requestAnimationFrame stopped because they settled.
+var settledInstances = new Set();
+// Live instances created with enableSettling.
+var settlingEnabledInstanceCount = 0;
+// Bumped by every asset change. The change has no owning instance to wake, so
+// draw() compares this to its frame-start value and doesn't settle if it moved.
+var assetGeneration = 0;
 /**
  * Resolves which animation/state machine names playback should start with.
  * The `stateMachine` parameter takes priority; the deprecated plural
@@ -6992,6 +7266,8 @@ var RiveFile = /** @class */ (function () {
     function RiveFile(params) {
         // Allow the runtime to automatically load assets hosted in Rive's runtime.
         this.enableRiveAssetCDN = true;
+        // Decode parts of the file on first use instead of at import.
+        this.deferDecoding = false;
         // When true, emits performance.mark/measure entries during RiveFile load.
         this.enablePerfMarks = false;
         this.referenceCount = 0;
@@ -7021,6 +7297,8 @@ var RiveFile = /** @class */ (function () {
             typeof params.enableRiveAssetCDN == "boolean"
                 ? params.enableRiveAssetCDN
                 : true;
+        this.deferDecoding = !!params.deferDecoding;
+        this.cloud = params.cloud && (0,_runtimeLoader__WEBPACK_IMPORTED_MODULE_1__.cloudOptions)(params.cloud);
         this.enablePerfMarks = !!params.enablePerfMarks;
         if (this.enablePerfMarks)
             _runtimeLoader__WEBPACK_IMPORTED_MODULE_1__.RuntimeLoader.enablePerfMarks = true;
@@ -7058,20 +7336,21 @@ var RiveFile = /** @class */ (function () {
     RiveFile.prototype.initData = function () {
         return __awaiter(this, void 0, void 0, function () {
             var _a, error_1, loader, loaderWrapper, _b, error_2, fileFinalizer;
-            return __generator(this, function (_c) {
-                switch (_c.label) {
+            var _c;
+            return __generator(this, function (_d) {
+                switch (_d.label) {
                     case 0:
                         if (!(this.src && !this.buffer)) return [3 /*break*/, 4];
-                        _c.label = 1;
+                        _d.label = 1;
                     case 1:
-                        _c.trys.push([1, 3, , 4]);
+                        _d.trys.push([1, 3, , 4]);
                         _a = this;
                         return [4 /*yield*/, loadRiveFile(this.src)];
                     case 2:
-                        _a.buffer = _c.sent();
+                        _a.buffer = _d.sent();
                         return [3 /*break*/, 4];
                     case 3:
-                        error_1 = _c.sent();
+                        error_1 = _d.sent();
                         if (error_1 instanceof Error) {
                             throw error_1;
                         }
@@ -7090,16 +7369,16 @@ var RiveFile = /** @class */ (function () {
                         // Load the Rive file
                         if (this.enablePerfMarks)
                             performance.mark('rive:file-load:start');
-                        _c.label = 5;
+                        _d.label = 5;
                     case 5:
-                        _c.trys.push([5, 7, , 8]);
+                        _d.trys.push([5, 7, , 8]);
                         _b = this;
-                        return [4 /*yield*/, this.runtime.load(new Uint8Array(this.buffer), loader, this.enableRiveAssetCDN, this.session)];
+                        return [4 /*yield*/, this.runtime.load(new Uint8Array(this.buffer), loader, this.enableRiveAssetCDN, this.session, this.deferDecoding, _runtimeLoader__WEBPACK_IMPORTED_MODULE_1__.RuntimeLoader.addFileCloud(this.runtime, (_c = this.cloud) !== null && _c !== void 0 ? _c : null))];
                     case 6:
-                        _b.file = _c.sent();
+                        _b.file = _d.sent();
                         return [3 /*break*/, 8];
                     case 7:
-                        error_2 = _c.sent();
+                        error_2 = _d.sent();
                         // The finalizer that would reclaim the session is only registered once
                         // the import succeeds, so a failed load has to release it here.
                         this.releaseSession();
@@ -7329,6 +7608,8 @@ var RiveFile = /** @class */ (function () {
                             buffer: this.buffer,
                             assetLoader: this.assetLoader,
                             enableRiveAssetCDN: this.enableRiveAssetCDN,
+                            deferDecoding: this.deferDecoding,
+                            cloud: this.cloud,
                             enablePerfMarks: this.enablePerfMarks,
                             enableGPUCanvas: deferred,
                         });
@@ -7464,6 +7745,8 @@ var Rive = /** @class */ (function () {
         this.enableMultiTouch = false;
         // Allow the runtime to automatically load assets hosted in Rive's runtime.
         this.enableRiveAssetCDN = true;
+        // Forwarded to the file this instance imports itself.
+        this.deferDecoding = false;
         this.semanticsMode = _semantics__WEBPACK_IMPORTED_MODULE_2__.SemanticMode.Disabled;
         this.semanticsOptions = {
             riveCanvasLabel: "Rive animation",
@@ -7478,6 +7761,8 @@ var Rive = /** @class */ (function () {
         this._artboardHeight = undefined;
         // Keep a local value of the device pixel ratio used in rendering and canvas/artboard resizing
         this._devicePixelRatioUsed = 1;
+        // The canvas size the renderer shrank the canvas to, and by how much.
+        this._sizeLimitedCanvas = null;
         // Whether the canvas element's size is 0
         this._hasZeroSize = false;
         // Whether a draw operation needs to be forced
@@ -7497,6 +7782,13 @@ var Rive = /** @class */ (function () {
         // Set by stopRendering(), cleared by startRendering(). Prevents the
         // visibilitychange handler from restarting a rendering loop the caller intentionally stopped.
         this._explicitlyStoppedRendering = false;
+        this._enableSettling = false;
+        // Bumped by every wake. draw() compares it to its frame-start value and
+        // doesn't settle if a wake happened mid-frame (e.g. from a callback), since
+        // that change wasn't advanced.
+        this._wakeGeneration = 0;
+        // Registered on bound view model instances so their writes restart this instance's loop.
+        this._wakeFromViewModel = function () { return _this.wake(); };
         this._viewModelInstance = null;
         // User-provided global view model instances, keyed by their global view
         // model's name. Globals not present here are still driven by the default
@@ -7573,7 +7865,6 @@ var Rive = /** @class */ (function () {
         this.lastRenderTime = 0;
         // Tracks the current animation frame request
         this.frameRequestId = null;
-        this.replayPacer = new _utils__WEBPACK_IMPORTED_MODULE_3__.ReplayPacer();
         /**
          * Used be draw to track when a second of active rendering time has passed.
          * Used for debugging purposes
@@ -7609,10 +7900,16 @@ var Rive = /** @class */ (function () {
                 : this.dispatchPointerExit;
         this.enableMultiTouch = !!params.enableMultiTouch;
         this.drawOptimization = (_c = params.drawingOptions) !== null && _c !== void 0 ? _c : this.drawOptimization;
+        this._enableSettling = !!params.enableSettling;
+        if (this._enableSettling) {
+            settlingEnabledInstanceCount++;
+        }
         this.enableRiveAssetCDN =
             params.enableRiveAssetCDN === undefined
                 ? true
                 : params.enableRiveAssetCDN;
+        this.deferDecoding = !!params.deferDecoding;
+        this.cloud = params.cloud && (0,_runtimeLoader__WEBPACK_IMPORTED_MODULE_1__.cloudOptions)(params.cloud);
         this.enablePerfMarks = !!params.enablePerfMarks;
         if (this.enablePerfMarks)
             _runtimeLoader__WEBPACK_IMPORTED_MODULE_1__.RuntimeLoader.enablePerfMarks = true;
@@ -7702,6 +7999,22 @@ var Rive = /** @class */ (function () {
         enumerable: false,
         configurable: true
     });
+    Object.defineProperty(Rive.prototype, "canvasPixelRatio", {
+        // Canvas pixels per CSS pixel: the device pixel ratio, times the renderer's
+        // shrink while the canvas keeps the size it was shrunk to.
+        get: function () {
+            var _a, _b;
+            var limited = this._sizeLimitedCanvas;
+            var scale = limited &&
+                limited.width === ((_a = this.canvas) === null || _a === void 0 ? void 0 : _a.width) &&
+                limited.height === ((_b = this.canvas) === null || _b === void 0 ? void 0 : _b.height)
+                ? limited.scale
+                : 1;
+            return this._devicePixelRatioUsed * scale;
+        },
+        enumerable: false,
+        configurable: true
+    });
     Object.defineProperty(Rive.prototype, "viewModelCount", {
         get: function () {
             return this.file.viewModelCount();
@@ -7721,6 +8034,7 @@ var Rive = /** @class */ (function () {
      * default {@link SemanticMode.Disabled}.
      */
     Rive.prototype.enableSemantics = function () {
+        this.wake();
         this.semanticsMode = _semantics__WEBPACK_IMPORTED_MODULE_2__.SemanticMode.Enabled;
         this.activateSemantics();
     };
@@ -7809,19 +8123,30 @@ var Rive = /** @class */ (function () {
         this.loaded = false;
         this.readyForPlaying = false;
         this.lastRenderTime = 0;
-        // Ensure the runtime is loaded
+        // Ensure the runtime is loaded. On WebGPU, also wait for a device, which
+        // is replaced asynchronously after the last one was lost; a failure
+        // surfaces when the renderer is made.
         _runtimeLoader__WEBPACK_IMPORTED_MODULE_1__.RuntimeLoader.awaitInstance()
+            .then(function (runtime) {
+            return runtime.initWebGPU
+                ? runtime.initWebGPU().then(function () { return runtime; }, function () { return runtime; })
+                : runtime;
+        })
             .then(function (runtime) {
             var _a, _b;
             if (_this.destroyed) {
                 return;
             }
             _this.runtime = runtime;
+            runtime.onAssetChange = Rive.wakeSettledInstances;
             _this.removeRiveListeners();
             // load() reinitializes without cleanupInstances(); drop any stale overlay
             // bound to the previous file's state machines (no-op on first construct).
             _this.cleanupSemantics();
             _this.deleteRiveRenderer();
+            // Read before making the renderer: a WebGPU canvas with no size comes
+            // back from it 1x1.
+            var unsized = !(_this.canvas.width || _this.canvas.height);
             // Get the canvas where you want to render the animation and create a renderer
             if (_this.enablePerfMarks)
                 performance.mark('rive:make-renderer:start');
@@ -7832,10 +8157,14 @@ var Rive = /** @class */ (function () {
                     inkbleed: _this._inkbleedCapable,
                     // An immediate file would only re-import for the worker.
                     replayWorker: _this.deferredRenderer &&
-                        _this.useReplayWorker &&
-                        ((_b = (_a = _this.riveFile) === null || _a === void 0 ? void 0 : _a.deferredRequested) !== null && _b !== void 0 ? _b : true),
+                        ((_b = (_a = _this.riveFile) === null || _a === void 0 ? void 0 : _a.deferredRequested) !== null && _b !== void 0 ? _b : true) &&
+                        _this.useReplayWorker,
+                    onCanvasSizeLimited: function (width, height) {
+                        return _this.followRendererResize(width, height);
+                    },
                     // Draws notice a restored context, so one has to be scheduled.
                     onContextRestored: function () {
+                        _this.removeFromSettledInstances();
                         if (!_this._explicitlyStoppedRendering) {
                             _this.scheduleRendering();
                         }
@@ -7847,7 +8176,9 @@ var Rive = /** @class */ (function () {
             }
             catch (e) {
                 console.error(e);
-                throw new RiveError("Unable to create the renderer, your environment may not support WebGL. Try the @rive-app/canvas runtime as an alternative.");
+                throw new RiveError(_this.runtime.initWebGPU
+                    ? "Unable to create the renderer, your environment may not support WebGPU. Try the @rive-app/webgl2 runtime as an alternative."
+                    : "Unable to create the renderer, your environment may not support WebGL. Try the @rive-app/canvas runtime as an alternative.");
             }
             if (_this._inkbleedCapable) {
                 _this.applyInkbleed();
@@ -7858,7 +8189,7 @@ var Rive = /** @class */ (function () {
             }
             // Initial size adjustment based on devicePixelRatio if no width/height are
             // specified explicitly
-            if (!(_this.canvas.width || _this.canvas.height)) {
+            if (unsized) {
                 _this.resizeDrawingSurfaceToCanvas();
             }
             // Load Rive data from a source uri or a data buffer
@@ -7915,6 +8246,7 @@ var Rive = /** @class */ (function () {
                 enableMultiTouch: enableMultiTouch,
                 layoutScaleFactor: this._layout.layoutScaleFactor,
                 advanceAndDrain: this.advanceAndDrainForPointer.bind(this),
+                wake: this.wake.bind(this),
                 summonKeyboard: this.summonKeyboardForGesture.bind(this),
                 isTextProxyFocused: this.isEditingHostFocused,
             });
@@ -7955,6 +8287,7 @@ var Rive = /** @class */ (function () {
             stateMachine: smWithFocusNodes.instance,
             hasFocusNodes: true,
             getOverlayElement: function () { var _a, _b; return (_b = (_a = _this._accessibilityOverlay) === null || _a === void 0 ? void 0 : _a.getSemanticOverlayContainer()) !== null && _b !== void 0 ? _b : null; },
+            onInput: function () { return _this.wake(); },
         });
     };
     /** Runs inside touchend/mouseup so focusing the proxy raises the mobile keyboard. */
@@ -7977,6 +8310,7 @@ var Rive = /** @class */ (function () {
         return node === undefined || node.role === _semantics__WEBPACK_IMPORTED_MODULE_2__.SemanticRole.textField;
     };
     Rive.prototype.advanceAndDrainForPointer = function (elapsedTime, options) {
+        this.wake();
         if (!(options === null || options === void 0 ? void 0 : options.pointerDown)) {
             this.advanceAndReportChanges(elapsedTime);
             return;
@@ -8000,6 +8334,7 @@ var Rive = /** @class */ (function () {
     };
     // Survives play/pause/stop so the state machine only receives missed changes on resume.
     Rive.prototype.ensureGamepadInteractions = function () {
+        var _this = this;
         if (this._gamepadInteractions ||
             this.shouldDisableGamepad ||
             this.shouldDisableRiveListeners) {
@@ -8008,6 +8343,7 @@ var Rive = /** @class */ (function () {
         this._gamepadInteractions = new _utils__WEBPACK_IMPORTED_MODULE_3__.GamepadInteractions({
             requireFocus: !!this._gamepadOptions.requireFocus,
             isFocusWithin: this.isFocusWithinCanvas,
+            onPadConnected: function () { return _this.wake(); },
         });
     };
     Rive.prototype.cleanupGamepadInteractions = function () {
@@ -8072,6 +8408,8 @@ var Rive = /** @class */ (function () {
                             src: this.src,
                             buffer: this.buffer,
                             enableRiveAssetCDN: this.enableRiveAssetCDN,
+                            deferDecoding: this.deferDecoding,
+                            cloud: this.cloud,
                             assetLoader: this.assetLoader,
                             enablePerfMarks: this.enablePerfMarks,
                             // The instance owns this file, so its flag is the file's flag.
@@ -8328,6 +8666,7 @@ var Rive = /** @class */ (function () {
     };
     // Initialize for playback
     Rive.prototype.initArtboard = function (artboardName, animationNames, stateMachineNames, autoplay, autoBind) {
+        var _this = this;
         if (!this.file) {
             return;
         }
@@ -8341,8 +8680,11 @@ var Rive = /** @class */ (function () {
         }
         this.artboard = rootArtboard;
         rootArtboard.volume = this._volume * audioManager.systemVolume;
+        // A new artboard has to be drawn, so a settled loop restarts.
+        this.wake();
         // Initialize the animator
         this.animator = new Animator(this.runtime, this.artboard, this.eventManager);
+        this.animator.onInputChange = function () { return _this.wake(); };
         // Initialize the animations; as loaded hasn't happened yet, we need to
         // suppress firing the play/pause events until the load event has fired. To
         // do this we tell the animator to suppress firing events, and add event
@@ -8392,6 +8734,10 @@ var Rive = /** @class */ (function () {
     // Draws the current artboard frame
     Rive.prototype.drawFrame = function () {
         var _a, _b;
+        // A settled instance resumes its loop from this frame, and a frame that
+        // called this from a callback doesn't settle.
+        this.removeFromSettledInstances();
+        this._wakeGeneration++;
         if ((_a = document === null || document === void 0 ? void 0 : document.timeline) === null || _a === void 0 ? void 0 : _a.currentTime) {
             if (this.loaded && this.artboard && !this.frameRequestId) {
                 this.draw(null);
@@ -8400,6 +8746,30 @@ var Rive = /** @class */ (function () {
         }
         else {
             this.scheduleRendering();
+        }
+    };
+    // The renderer shrank the canvas from width x height because it can't draw
+    // it at that size (WebGPU, past the device's texture limit). Bounds taken
+    // from the canvas follow, so the artboard is laid out for the size drawn.
+    Rive.prototype.followRendererResize = function (width, height) {
+        // Measured against the size asked for, so repeated shrinks don't compound,
+        // and along the longer side, where the fit's rounding matters least.
+        this._sizeLimitedCanvas = {
+            width: this.canvas.width,
+            height: this.canvas.height,
+            scale: Math.max(this.canvas.width, this.canvas.height) /
+                Math.max(width, height),
+        };
+        this._overlayTransformDirty = true;
+        this.reportDisplayScale();
+        if (!this._layout) {
+            return;
+        }
+        var _a = this._layout, minX = _a.minX, minY = _a.minY, maxX = _a.maxX, maxY = _a.maxY;
+        if (minX === 0 && minY === 0 && maxX === width && maxY === height) {
+            this.resizeToCanvas();
+            this._currentCanvasWidth = this.canvas.width;
+            this._currentCanvasHeight = this.canvas.height;
         }
     };
     Rive.prototype._canvasSizeChanged = function () {
@@ -8495,6 +8865,7 @@ var Rive = /** @class */ (function () {
      *
      * @param elapsedTime time to advance the state machine by
      * @param frameTime the rAF timestamp; omitted by pointer drains, which skip gamepad polling.
+     * @returns false when only state machines are playing and none has anything left to animate
      */
     Rive.prototype.advanceAndReportChanges = function (elapsedTime, frameTime) {
         var _a, _b, _c, _d;
@@ -8517,10 +8888,11 @@ var Rive = /** @class */ (function () {
         // - Advance non-paused state machines by the elapsed number of seconds
         // - Advance to the first frame even when autoplay is false
         var activeStateMachines = this.animator.stateMachines.filter(function (a) { return a.playing; });
+        var needsAdvance = activeAnimations.length > 0 || activeStateMachines.length === 0;
         // Gamepad input lands before this frame's advance.
         // Also, frameTime is not passed for other places this function is called (i.e. after pointer events)
         if (frameTime !== undefined) {
-            (_a = this._gamepadInteractions) === null || _a === void 0 ? void 0 : _a.handleGamepadInputs(frameTime, (_b = activeStateMachines[0]) === null || _b === void 0 ? void 0 : _b.instance);
+            (_a = this._gamepadInteractions) === null || _a === void 0 ? void 0 : _a.handleGamepadInputs(frameTime, (_b = this.gamepadStateMachine) === null || _b === void 0 ? void 0 : _b.instance);
         }
         // Instrument the first 3 frames so the Performance timeline shows precise
         // per-call latency for advance, draw, and flush without polluting the trace.
@@ -8561,7 +8933,9 @@ var Rive = /** @class */ (function () {
             }
             if (_perfFrame >= 0)
                 performance.mark("rive:sm-advance:start:f".concat(_perfFrame));
-            stateMachine.advanceAndApply(elapsedTime);
+            if (stateMachine.advanceAndApply(elapsedTime) !== false) {
+                needsAdvance = true;
+            }
             if (_perfFrame >= 0) {
                 performance.mark("rive:sm-advance:end:f".concat(_perfFrame));
                 performance.measure("rive:sm-advance:f".concat(_perfFrame), "rive:sm-advance:start:f".concat(_perfFrame), "rive:sm-advance:end:f".concat(_perfFrame));
@@ -8597,7 +8971,7 @@ var Rive = /** @class */ (function () {
                         return mainSm_1.focusSemanticNode(nodeId);
                     },
                     clearFocus: function () {
-                        return mainSm_1.instance.clearFocus();
+                        return mainSm_1.clearFocus();
                     },
                 });
             }
@@ -8616,10 +8990,10 @@ var Rive = /** @class */ (function () {
                         minY: this._layout.minY,
                         maxX: this._layout.maxX,
                         maxY: this._layout.maxY,
-                    }, this.artboard.bounds, this._devicePixelRatioUsed * this._layout.layoutScaleFactor);
+                    }, this.artboard.bounds, this.canvasPixelRatio * this._layout.layoutScaleFactor);
                     this._overlayTransformDirty = false;
                 }
-                this._accessibilityOverlay.update(this._semanticTree, forwardMat, this._devicePixelRatioUsed, this.artboard.bounds, overlayChange);
+                this._accessibilityOverlay.update(this._semanticTree, forwardMat, this.canvasPixelRatio, this.artboard.bounds, overlayChange);
                 forwardMat === null || forwardMat === void 0 ? void 0 : forwardMat.delete();
             }
         }
@@ -8647,6 +9021,7 @@ var Rive = /** @class */ (function () {
                 instance.handleCallbacks();
             }
         });
+        return needsAdvance;
     };
     /**
      * Draw rendering loop; renders animation frames at the correct time interval.
@@ -8661,21 +9036,29 @@ var Rive = /** @class */ (function () {
         if (!this.artboard) {
             return;
         }
+        // While settled, a timed frame only polls gamepads; pad input or an
+        // out-of-frame draw wakes.
+        if (this.isInSettledInstances) {
+            var padInput = time !== null &&
+                !!((_a = this._gamepadInteractions) === null || _a === void 0 ? void 0 : _a.handleGamepadInputs(time, (_b = this.gamepadStateMachine) === null || _b === void 0 ? void 0 : _b.instance));
+            if (time !== null && !padInput) {
+                if (this.needsNextFrame) {
+                    this.scheduleRendering();
+                }
+                return;
+            }
+            this.removeFromSettledInstances();
+        }
         // The replay worker's context came back empty, so everything it held has
         // to be recorded again through a fresh renderer and session.
-        if (((_b = (_a = this.renderer) === null || _a === void 0 ? void 0 : _a.contextRestored) === null || _b === void 0 ? void 0 : _b.call(_a)) === true) {
+        if (((_d = (_c = this.renderer) === null || _c === void 0 ? void 0 : _c.contextRestored) === null || _d === void 0 ? void 0 : _d.call(_c)) === true) {
             this.reloadForRestoredContext();
             return;
         }
-        // The replay worker has yet to take the canvas, is still on earlier
-        // frames, or is slower than the display and this frame falls between its
-        // paced ones. Waiting keeps its queue bounded, and the frame that follows
+        // The replay worker has yet to take the canvas or is still on earlier
+        // frames. Waiting keeps its queue bounded, and the frame that follows
         // advances by the whole wait, so playback keeps time.
-        var accepts = ((_d = (_c = this.renderer) === null || _c === void 0 ? void 0 : _c.acceptsFrame) === null || _d === void 0 ? void 0 : _d.call(_c)) !== false;
-        var replayMs = (_f = (_e = this.renderer) === null || _e === void 0 ? void 0 : _e.replayMs) === null || _f === void 0 ? void 0 : _f.call(_e);
-        if (time !== null && replayMs !== undefined
-            ? !this.replayPacer.shouldRecord(time, replayMs, accepts)
-            : !accepts) {
+        if (((_f = (_e = this.renderer) === null || _e === void 0 ? void 0 : _e.acceptsFrame) === null || _f === void 0 ? void 0 : _f.call(_e)) === false) {
             this.scheduleRendering();
             return;
         }
@@ -8707,11 +9090,24 @@ var Rive = /** @class */ (function () {
         // Calculate the elapsed time between frames in seconds
         var elapsedTime = (frameTime - this.lastRenderTime) / 1000;
         this.lastRenderTime = frameTime;
-        this.advanceAndReportChanges(elapsedTime, time);
+        var wakeGenerationAtFrameStart = this._wakeGeneration;
+        var assetGenerationAtFrameStart = assetGeneration;
+        var needsAdvance = this.advanceAndReportChanges(elapsedTime, time);
         var renderer = this.renderer;
         // Don't draw on a 0-size canvas; redraw once it has area. The observer
         // flags zero size late, so also check the surface itself.
         var hasSurface = this.canvas.width > 0 && this.canvas.height > 0;
+        // A 0-second advance always reports work, so only a timed frame can settle.
+        // A frame that can't draw, or that saw a wake during its callbacks, keeps going.
+        // Deferred work must be read before the renderer clears below.
+        var settles = this._enableSettling &&
+            time !== null &&
+            elapsedTime > 0 &&
+            hasSurface &&
+            !needsAdvance &&
+            this._wakeGeneration === wakeGenerationAtFrameStart &&
+            assetGeneration === assetGenerationAtFrameStart &&
+            !this._deferredWorkPending();
         if (!hasSurface) {
             this._needsRedraw = true;
         }
@@ -8766,8 +9162,15 @@ var Rive = /** @class */ (function () {
         // Calling requestAnimationFrame will rerun draw() at the correct rate:
         // https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API/Tutorial/Basic_animations
         if (this.animator.isPlaying) {
-            // Request a new rendering frame
-            this.scheduleRendering();
+            if (settles) {
+                this.addToSettledInstances();
+                // A wake restarts from elapsedTime 0 instead of the time spent settled.
+                this.lastRenderTime = 0;
+            }
+            if (this.needsNextFrame) {
+                // Request a new rendering frame
+                this.scheduleRendering();
+            }
         }
         else if (this.animator.isPaused) {
             // Reset the end time so on playback it starts at the correct frame
@@ -8792,7 +9195,7 @@ var Rive = /** @class */ (function () {
             minY: _layout.minY,
             maxX: _layout.maxX,
             maxY: _layout.maxY,
-        }, artboard.bounds, this._devicePixelRatioUsed * _layout.layoutScaleFactor);
+        }, artboard.bounds, this.canvasPixelRatio * _layout.layoutScaleFactor);
     };
     Object.defineProperty(Rive.prototype, "fps", {
         get: function () {
@@ -8820,8 +9223,13 @@ var Rive = /** @class */ (function () {
      * Rive class
      */
     Rive.prototype.cleanup = function () {
-        var _a, _b, _c, _d, _e;
+        var _this = this;
+        var _a, _b, _c, _d;
+        if (this._enableSettling && !this.destroyed) {
+            settlingEnabledInstanceCount--;
+        }
         this.destroyed = true;
+        this.removeFromSettledInstances();
         // Stop the renderer if it hasn't already been stopped.
         this.stopRendering();
         // Make the GL context backing this renderer current before any WASM teardown
@@ -8854,9 +9262,11 @@ var Rive = /** @class */ (function () {
             document.removeEventListener('visibilitychange', this._pageVisibilityHandler);
             this._pageVisibilityHandler = null;
         }
-        (_e = this._viewModelInstance) === null || _e === void 0 ? void 0 : _e.cleanup();
+        this.releaseViewModelInstance(this._viewModelInstance);
         this._viewModelInstance = null;
-        this._globalViewModelInstances.forEach(function (instance) { return instance.cleanup(); });
+        this._globalViewModelInstances.forEach(function (instance) {
+            return _this.releaseViewModelInstance(instance);
+        });
         this._globalViewModelInstances.clear();
         this._dataEnums = null;
     };
@@ -8986,6 +9396,7 @@ var Rive = /** @class */ (function () {
      * @param textRunValue - String value to set on the text run node
      */
     Rive.prototype.setTextRunValue = function (textRunName, textRunValue) {
+        this.wake();
         warnOnce(DeprecationKeys.textRuns, textRunsDeprecationWarning);
         var textRun = this.retrieveTextRun(textRunName);
         if (textRun) {
@@ -9059,6 +9470,7 @@ var Rive = /** @class */ (function () {
         }
         this.cleanupKeyboardInteractions();
         this.animator.pause(names);
+        this.removeFromSettledInstancesIfNotPlaying();
         this.warnIfLinearAnimationNames(names, "pause");
     };
     /**
@@ -9114,6 +9526,7 @@ var Rive = /** @class */ (function () {
         }
         this.cleanupKeyboardInteractions();
         this.cleanupSemantics();
+        this.removeFromSettledInstancesIfNotPlaying();
     };
     /**
      * Resets the animation
@@ -9165,6 +9578,7 @@ var Rive = /** @class */ (function () {
         },
         // Sets a new layout
         set: function (layout) {
+            this.wake();
             this._layout = layout;
             this.reportDisplayScale();
             // Fit/alignment/bounds feed the overlay transform.
@@ -9185,6 +9599,7 @@ var Rive = /** @class */ (function () {
      * when the canvas is resized
      */
     Rive.prototype.resizeToCanvas = function () {
+        this.wake();
         this._layout = this.layout.copyWith({
             minX: 0,
             minY: 0,
@@ -9209,9 +9624,10 @@ var Rive = /** @class */ (function () {
         if (this.canvas instanceof HTMLCanvasElement && !!window) {
             var _a = this.canvas.getBoundingClientRect(), width = _a.width, height = _a.height;
             var dpr = customDevicePixelRatio || window.devicePixelRatio || 1;
-            this.devicePixelRatioUsed = dpr;
             this.canvas.width = dpr * width;
             this.canvas.height = dpr * height;
+            // After sizing, so the scale it reports reads the canvas's new size.
+            this.devicePixelRatioUsed = dpr;
             this._needsRedraw = true;
             this.resizeToCanvas();
             if (this.layout.fit === Fit.Layout && this.artboard) {
@@ -9347,6 +9763,7 @@ var Rive = /** @class */ (function () {
      * @param path the path the input is located at an artboard level
      */
     Rive.prototype.setBooleanStateAtPath = function (inputName, value, path) {
+        this.wake();
         warnOnce(DeprecationKeys.stateMachineInputs, stateMachineInputsDeprecationWarning);
         var input = this.retrieveInputAtPath(inputName, path);
         if (!input)
@@ -9369,6 +9786,7 @@ var Rive = /** @class */ (function () {
      * @param path the path the input is located at an artboard level
      */
     Rive.prototype.setNumberStateAtPath = function (inputName, value, path) {
+        this.wake();
         warnOnce(DeprecationKeys.stateMachineInputs, stateMachineInputsDeprecationWarning);
         var input = this.retrieveInputAtPath(inputName, path);
         if (!input)
@@ -9390,6 +9808,7 @@ var Rive = /** @class */ (function () {
      * @param path the path the input is located at an artboard level
      */
     Rive.prototype.fireStateAtPath = function (inputName, path) {
+        this.wake();
         warnOnce(DeprecationKeys.stateMachineInputs, stateMachineInputsDeprecationWarning);
         var input = this.retrieveInputAtPath(inputName, path);
         if (!input)
@@ -9475,6 +9894,7 @@ var Rive = /** @class */ (function () {
      * for how to migrate.
      */
     Rive.prototype.setTextRunValueAtPath = function (textName, value, path) {
+        this.wake();
         warnOnce(DeprecationKeys.textRuns, textRunsDeprecationWarning);
         var run = this.retrieveTextAtPath(textName, path);
         if (!run) {
@@ -9678,10 +10098,74 @@ var Rive = /** @class */ (function () {
         this._explicitlyStoppedRendering = false;
         this.drawFrame();
     };
+    Object.defineProperty(Rive.prototype, "isSettled", {
+        /**
+         * True while `enableSettling` has stopped the render loop because every
+         * playing state machine has nothing left to animate. Not set by `pause()`
+         * or `stopRendering()`.
+         */
+        get: function () {
+            var _a;
+            return this.isInSettledInstances && !!((_a = this.animator) === null || _a === void 0 ? void 0 : _a.isPlaying);
+        },
+        enumerable: false,
+        configurable: true
+    });
+    Object.defineProperty(Rive.prototype, "isInSettledInstances", {
+        get: function () {
+            return settledInstances.has(this);
+        },
+        enumerable: false,
+        configurable: true
+    });
+    Rive.prototype.addToSettledInstances = function () {
+        settledInstances.add(this);
+    };
+    Rive.prototype.removeFromSettledInstances = function () {
+        settledInstances.delete(this);
+    };
+    // A paused or stopped loop isn't settled: wakes leave it alone until play()
+    // starts rendering again, as they do when settling is off.
+    Rive.prototype.removeFromSettledInstancesIfNotPlaying = function () {
+        var _a;
+        if (!((_a = this.animator) === null || _a === void 0 ? void 0 : _a.isPlaying)) {
+            this.removeFromSettledInstances();
+        }
+    };
+    Object.defineProperty(Rive.prototype, "needsNextFrame", {
+        /** Whether the loop needs another frame: always, unless settled with no gamepad to poll. */
+        get: function () {
+            var _a, _b;
+            return (!this.isInSettledInstances ||
+                (!!((_a = this.animator) === null || _a === void 0 ? void 0 : _a.isPlaying) && !!((_b = this._gamepadInteractions) === null || _b === void 0 ? void 0 : _b.isPolling)));
+        },
+        enumerable: false,
+        configurable: true
+    });
+    Object.defineProperty(Rive.prototype, "gamepadStateMachine", {
+        /** The state machine that receives gamepad input. */
+        get: function () {
+            return this.animator.stateMachines.find(function (sm) { return sm.playing; });
+        },
+        enumerable: false,
+        configurable: true
+    });
+    /** Records a change, and restarts the loop if it stopped because it settled. */
+    Rive.prototype.wake = function () {
+        this._wakeGeneration++;
+        if (!this.isInSettledInstances) {
+            return;
+        }
+        this.removeFromSettledInstances();
+        if (!this._explicitlyStoppedRendering) {
+            this.scheduleRendering();
+        }
+    };
     Rive.prototype.scheduleRendering = function () {
+        var _a, _b;
         if (this.loaded && this.artboard && !this.frameRequestId) {
             if (this.runtime.requestAnimationFrame) {
-                this.frameRequestId = this.runtime.requestAnimationFrame(this._boundDraw);
+                this.frameRequestId = this.runtime.requestAnimationFrame(this._boundDraw, ((_b = (_a = this.renderer) === null || _a === void 0 ? void 0 : _a.replaysOnWorker) === null || _b === void 0 ? void 0 : _b.call(_a)) === true);
             }
             else {
                 this.frameRequestId = requestAnimationFrame(this._boundDraw);
@@ -9709,7 +10193,9 @@ var Rive = /** @class */ (function () {
             // Reset so the first resumed frame starts with elapsedTime === 0.
             this.lastRenderTime = 0;
         }
-        else if (((_b = this.animator) === null || _b === void 0 ? void 0 : _b.isPlaying) && !this._explicitlyStoppedRendering) {
+        else if (((_b = this.animator) === null || _b === void 0 ? void 0 : _b.isPlaying) &&
+            !this._explicitlyStoppedRendering &&
+            this.needsNextFrame) {
             this.scheduleRendering();
         }
     };
@@ -9809,6 +10295,7 @@ var Rive = /** @class */ (function () {
             return (_a = this._artboardWidth) !== null && _a !== void 0 ? _a : 0;
         },
         set: function (value) {
+            this.wake();
             this._artboardWidth = value;
             if (this.artboard) {
                 this.artboard.width = value;
@@ -9836,6 +10323,7 @@ var Rive = /** @class */ (function () {
             return (_a = this._artboardHeight) !== null && _a !== void 0 ? _a : 0;
         },
         set: function (value) {
+            this.wake();
             this._artboardHeight = value;
             if (this.artboard) {
                 this.artboard.height = value;
@@ -9848,6 +10336,7 @@ var Rive = /** @class */ (function () {
      * Reset the artboard size to its original values.
      */
     Rive.prototype.resetArtboardSize = function () {
+        this.wake();
         if (this.artboard) {
             this.artboard.resetArtboardSize();
             this._artboardWidth = this.artboard.width;
@@ -9870,6 +10359,7 @@ var Rive = /** @class */ (function () {
             return this._devicePixelRatioUsed;
         },
         set: function (value) {
+            this.wake();
             if (value !== this._devicePixelRatioUsed) {
                 this._overlayTransformDirty = true;
             }
@@ -9881,7 +10371,7 @@ var Rive = /** @class */ (function () {
     });
     Object.defineProperty(Rive.prototype, "inkbleed", {
         /**
-         * @experimental (WebGL2 only) Whether inkbleed antialiasing is in effect. Can only be
+         * @experimental (WebGL2 and WebGPU) Whether inkbleed antialiasing is in effect. Can only be
          * turned on if `enableInkbleed: true` was passed at construction.
          */
         get: function () {
@@ -9923,13 +10413,14 @@ var Rive = /** @class */ (function () {
     // it every frame.
     Rive.prototype.reportDisplayScale = function () {
         var _a;
-        (_a = this.file) === null || _a === void 0 ? void 0 : _a.displayScale(this._devicePixelRatioUsed * this._layout.layoutScaleFactor);
+        (_a = this.file) === null || _a === void 0 ? void 0 : _a.displayScale(this.canvasPixelRatio * this._layout.layoutScaleFactor);
     };
     /**
      * Sets the main view model instance and applies it (rebinds). Equivalent to
      * `setViewModelInstance(vmi)` followed by `bind()`.
      */
     Rive.prototype.bindViewModelInstance = function (viewModelInstance) {
+        this.wake();
         if (!viewModelInstance) {
             return;
         }
@@ -9942,7 +10433,7 @@ var Rive = /** @class */ (function () {
      * to batch multiple changes into a single rebind.
      */
     Rive.prototype.setViewModelInstance = function (viewModelInstance) {
-        var _a;
+        this.wake();
         var runtimeInstance = viewModelInstance === null || viewModelInstance === void 0 ? void 0 : viewModelInstance.runtimeInstance;
         if (!this.artboard ||
             this.destroyed ||
@@ -9950,8 +10441,7 @@ var Rive = /** @class */ (function () {
             !runtimeInstance) {
             return;
         }
-        viewModelInstance.internalIncrementReferenceCount();
-        (_a = this._viewModelInstance) === null || _a === void 0 ? void 0 : _a.cleanup();
+        this.holdViewModelInstance(viewModelInstance, this._viewModelInstance);
         this._viewModelInstance = viewModelInstance;
         if (this.animator.stateMachines.length > 0) {
             this.animator.stateMachines.forEach(function (stateMachine) {
@@ -9962,12 +10452,25 @@ var Rive = /** @class */ (function () {
             this.artboard.setViewModelInstance(runtimeInstance);
         }
     };
+    /** Takes a reference to `next` in place of `previous`; with settling on, writes to `next` wake this instance. */
+    Rive.prototype.holdViewModelInstance = function (next, previous) {
+        next.internalIncrementReferenceCount();
+        this.releaseViewModelInstance(previous);
+        if (this._enableSettling) {
+            next.internalAddWakeCallback(this._wakeFromViewModel);
+        }
+    };
+    Rive.prototype.releaseViewModelInstance = function (instance) {
+        instance === null || instance === void 0 ? void 0 : instance.internalRemoveWakeCallback(this._wakeFromViewModel);
+        instance === null || instance === void 0 ? void 0 : instance.cleanup();
+    };
     /**
      * Applies any pending `set*` view model instance changes by rebinding the
      * data binds once.
      * Implicitly creates and binds any view models that have not been set.
      */
     Rive.prototype.bind = function () {
+        this.wake();
         if (!this.artboard || this.destroyed) {
             return;
         }
@@ -9998,7 +10501,7 @@ var Rive = /** @class */ (function () {
      * global view model in the file)
      */
     Rive.prototype.setGlobalViewModelInstance = function (name, viewModelInstance) {
-        var _a;
+        this.wake();
         var runtimeInstance = viewModelInstance === null || viewModelInstance === void 0 ? void 0 : viewModelInstance.runtimeInstance;
         if (!this.artboard || this.destroyed || !runtimeInstance) {
             return false;
@@ -10015,8 +10518,7 @@ var Rive = /** @class */ (function () {
             bound = this.artboard.setGlobalViewModelInstance(name, runtimeInstance);
         }
         if (bound) {
-            viewModelInstance.internalIncrementReferenceCount();
-            (_a = this._globalViewModelInstances.get(name)) === null || _a === void 0 ? void 0 : _a.cleanup();
+            this.holdViewModelInstance(viewModelInstance, this._globalViewModelInstances.get(name));
             this._globalViewModelInstances.set(name, viewModelInstance);
         }
         return bound;
@@ -10047,7 +10549,7 @@ var Rive = /** @class */ (function () {
         }
         var viewModelInstance = new ViewModelInstance(runtimeInstance, null);
         (0,_utils__WEBPACK_IMPORTED_MODULE_3__.createFinalization)(viewModelInstance, runtimeInstance);
-        viewModelInstance.internalIncrementReferenceCount();
+        this.holdViewModelInstance(viewModelInstance, undefined);
         this._globalViewModelInstances.set(name, viewModelInstance);
         return viewModelInstance;
     };
@@ -10121,6 +10623,13 @@ var Rive = /** @class */ (function () {
     Rive.missingErrorMessage = "Rive source file or data buffer required";
     // Error message for removed rive file
     Rive.cleanupErrorMessage = "Attempt to use file after calling cleanup.";
+    // Asset changes have no owning instance, so they wake every settled one;
+    // a frame running now sees assetGeneration move.
+    Rive.wakeSettledInstances = function () {
+        assetGeneration++;
+        // Waking removes the instance from the set.
+        Array.from(settledInstances).forEach(function (rive) { return rive.wake(); });
+    };
     // performance.now() at the current rAF batch's start; first frames seed from it.
     Rive.batchStart = { time: -1, now: 0 };
     return Rive;
@@ -10254,6 +10763,9 @@ var ViewModelInstance = /** @class */ (function () {
         this._viewModelInstances = new Map();
         this._propertiesWithCallbacks = [];
         this._referenceCount = 0;
+        // One per Rive instance this is bound to as its main or a global instance,
+        // with how many of that instance's slots hold this.
+        this._wakeCallbacks = null;
         this.selfUnref = false;
         this._runtimeInstance = runtimeInstance;
         if (parent !== null) {
@@ -10284,6 +10796,53 @@ var ViewModelInstance = /** @class */ (function () {
             });
         }
         this._children.forEach(function (child) { return child.handleCallbacks(); });
+    };
+    /*
+     * method for internal use, it shouldn't be called externally
+     */
+    ViewModelInstance.prototype.internalAddWakeCallback = function (callback) {
+        var _a;
+        if (!this._wakeCallbacks) {
+            this._wakeCallbacks = new Map();
+        }
+        this._wakeCallbacks.set(callback, ((_a = this._wakeCallbacks.get(callback)) !== null && _a !== void 0 ? _a : 0) + 1);
+    };
+    /*
+     * method for internal use, it shouldn't be called externally
+     */
+    ViewModelInstance.prototype.internalRemoveWakeCallback = function (callback) {
+        var _a;
+        var count = (_a = this._wakeCallbacks) === null || _a === void 0 ? void 0 : _a.get(callback);
+        if (count === undefined) {
+            return;
+        }
+        if (count > 1) {
+            this._wakeCallbacks.set(callback, count - 1);
+        }
+        else {
+            this._wakeCallbacks.delete(callback);
+        }
+    };
+    /*
+     * method for internal use, it shouldn't be called externally.
+     * Wakes every Rive instance this is bound to, directly or through any parent.
+     */
+    ViewModelInstance.prototype.internalWake = function () {
+        // Only an instance with settling on has anything to wake, including one
+        // mid-frame that hasn't settled yet.
+        if (settlingEnabledInstanceCount > 0) {
+            this.wakeOwners(new Set());
+        }
+    };
+    ViewModelInstance.prototype.wakeOwners = function (visited) {
+        var _a;
+        if (visited.has(this)) {
+            return;
+        }
+        visited.add(this);
+        (_a = this._wakeCallbacks) === null || _a === void 0 ? void 0 : _a.forEach(function (_count, callback) { return callback(); });
+        // Walks the parent chain and wakes all Rive instance owners of that instance
+        this._parents.forEach(function (parent) { return parent.wakeOwners(visited); });
     };
     ViewModelInstance.prototype.addParent = function (parent) {
         if (!this._parents.includes(parent)) {
@@ -10604,6 +11163,7 @@ var ViewModelInstance = /** @class */ (function () {
      */
     ViewModelInstance.prototype.replaceViewModel = function (path, value) {
         var _a;
+        this.internalWake();
         var pathSegments = path.split("/");
         var viewModelInstance = pathSegments.length > 1
             ? this.viewModelFromPathSegments(pathSegments.slice(0, pathSegments.length - 1), 0)
@@ -10709,6 +11269,10 @@ var ViewModelInstanceValue = /** @class */ (function () {
         }
     };
     ViewModelInstanceValue.prototype.internalHandleCallback = function (callback) { };
+    /** Wakes every Rive instance the owning view model instance is bound to. */
+    ViewModelInstanceValue.prototype.wakeOwners = function () {
+        this._parentViewModel.internalWake();
+    };
     ViewModelInstanceValue.prototype.handleCallbacks = function () {
         var _this = this;
         if (this._viewModelInstanceValue.hasChanged) {
@@ -10743,6 +11307,7 @@ var ViewModelInstanceString = /** @class */ (function (_super) {
             return this._viewModelInstanceValue.value;
         },
         set: function (val) {
+            this.wakeOwners();
             this._viewModelInstanceValue.value = val;
         },
         enumerable: false,
@@ -10764,6 +11329,7 @@ var ViewModelInstanceNumber = /** @class */ (function (_super) {
             return this._viewModelInstanceValue.value;
         },
         set: function (val) {
+            this.wakeOwners();
             this._viewModelInstanceValue.value = val;
         },
         enumerable: false,
@@ -10785,6 +11351,7 @@ var ViewModelInstanceBoolean = /** @class */ (function (_super) {
             return this._viewModelInstanceValue.value;
         },
         set: function (val) {
+            this.wakeOwners();
             this._viewModelInstanceValue.value = val;
         },
         enumerable: false,
@@ -10802,6 +11369,7 @@ var ViewModelInstanceTrigger = /** @class */ (function (_super) {
         return _super.call(this, instance, parent) || this;
     }
     ViewModelInstanceTrigger.prototype.trigger = function () {
+        this.wakeOwners();
         return this._viewModelInstanceValue.trigger();
     };
     ViewModelInstanceTrigger.prototype.internalHandleCallback = function (callback) {
@@ -10820,6 +11388,7 @@ var ViewModelInstanceEnum = /** @class */ (function (_super) {
             return this._viewModelInstanceValue.value;
         },
         set: function (val) {
+            this.wakeOwners();
             this._viewModelInstanceValue.value = val;
         },
         enumerable: false,
@@ -10831,6 +11400,7 @@ var ViewModelInstanceEnum = /** @class */ (function (_super) {
                 .valueIndex;
         },
         set: function (val) {
+            this.wakeOwners();
             this._viewModelInstanceValue.valueIndex = val;
         },
         enumerable: false,
@@ -10862,12 +11432,14 @@ var ViewModelInstanceList = /** @class */ (function (_super) {
         configurable: true
     });
     ViewModelInstanceList.prototype.addInstance = function (instance) {
+        this.wakeOwners();
         if (instance.runtimeInstance != null) {
             this._viewModelInstanceValue.addInstance(instance.runtimeInstance);
             instance.addParent(this._parentViewModel);
         }
     };
     ViewModelInstanceList.prototype.addInstanceAt = function (instance, index) {
+        this.wakeOwners();
         if (instance.runtimeInstance != null) {
             if (this._viewModelInstanceValue.addInstanceAt(instance.runtimeInstance, index)) {
                 instance.addParent(this._parentViewModel);
@@ -10877,12 +11449,14 @@ var ViewModelInstanceList = /** @class */ (function (_super) {
         return false;
     };
     ViewModelInstanceList.prototype.removeInstance = function (instance) {
+        this.wakeOwners();
         if (instance.runtimeInstance != null) {
             this._viewModelInstanceValue.removeInstance(instance.runtimeInstance);
             instance.removeParent(this._parentViewModel);
         }
     };
     ViewModelInstanceList.prototype.removeInstanceAt = function (index) {
+        this.wakeOwners();
         this._viewModelInstanceValue.removeInstanceAt(index);
     };
     ViewModelInstanceList.prototype.instanceAt = function (index) {
@@ -10895,6 +11469,7 @@ var ViewModelInstanceList = /** @class */ (function (_super) {
         return null;
     };
     ViewModelInstanceList.prototype.swap = function (a, b) {
+        this.wakeOwners();
         this._viewModelInstanceValue.swap(a, b);
     };
     ViewModelInstanceList.prototype.internalHandleCallback = function (callback) {
@@ -10913,26 +11488,32 @@ var ViewModelInstanceColor = /** @class */ (function (_super) {
             return this._viewModelInstanceValue.value;
         },
         set: function (val) {
+            this.wakeOwners();
             this._viewModelInstanceValue.value = val;
         },
         enumerable: false,
         configurable: true
     });
     ViewModelInstanceColor.prototype.rgb = function (r, g, b) {
+        this.wakeOwners();
         this._viewModelInstanceValue.rgb(r, g, b);
     };
     ViewModelInstanceColor.prototype.rgba = function (r, g, b, a) {
+        this.wakeOwners();
         this._viewModelInstanceValue.argb(a, r, g, b);
     };
     ViewModelInstanceColor.prototype.argb = function (a, r, g, b) {
+        this.wakeOwners();
         this._viewModelInstanceValue.argb(a, r, g, b);
     };
     // Value 0 to 255
     ViewModelInstanceColor.prototype.alpha = function (a) {
+        this.wakeOwners();
         this._viewModelInstanceValue.alpha(a);
     };
     // Value 0 to 1
     ViewModelInstanceColor.prototype.opacity = function (o) {
+        this.wakeOwners();
         this._viewModelInstanceValue.alpha(Math.round(Math.max(0, Math.min(1, o)) * 255));
     };
     ViewModelInstanceColor.prototype.internalHandleCallback = function (callback) {
@@ -10949,6 +11530,7 @@ var ViewModelInstanceAssetImage = /** @class */ (function (_super) {
     Object.defineProperty(ViewModelInstanceAssetImage.prototype, "value", {
         set: function (image) {
             var _a;
+            this.wakeOwners();
             this._viewModelInstanceValue.value((_a = image === null || image === void 0 ? void 0 : image.nativeImage) !== null && _a !== void 0 ? _a : null);
         },
         enumerable: false,
@@ -10968,6 +11550,7 @@ var ViewModelInstanceAssetFont = /** @class */ (function (_super) {
     Object.defineProperty(ViewModelInstanceAssetFont.prototype, "value", {
         set: function (font) {
             var _a;
+            this.wakeOwners();
             this._viewModelInstanceValue.value((_a = font === null || font === void 0 ? void 0 : font.nativeFont) !== null && _a !== void 0 ? _a : null);
         },
         enumerable: false,
@@ -10987,6 +11570,7 @@ var ViewModelInstanceArtboard = /** @class */ (function (_super) {
     Object.defineProperty(ViewModelInstanceArtboard.prototype, "value", {
         set: function (artboard) {
             var _a, _b;
+            this.wakeOwners();
             var bindableArtboard;
             if (artboard.isBindableArtboard) {
                 bindableArtboard = artboard;

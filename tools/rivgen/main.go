@@ -22,7 +22,9 @@
 //     false.
 //
 // Files: cards/movie-watcher.riv (a popcorn-eating movie fan, for a
-// Movies or Jellyfin card) and cards/ghost.riv.
+// Movies or Jellyfin card), cards/ghost.riv and cards/robot2.riv (a
+// card-sized cousin of HyperNova's robot1 that rises from behind the
+// card and waves).
 //
 // Custom .riv files uploaded in Edit mode can use the same state machine
 // and input names to get the same behaviour.
@@ -68,6 +70,7 @@ func Files() map[string][]byte {
 		"outpost-halloween.riv":   Badge(halloweenBadge),
 		"cards/movie-watcher.riv": MovieWatcher(),
 		"cards/ghost.riv":         Ghost(),
+		"cards/robot2.riv":        Robot2(),
 	}
 }
 
@@ -240,6 +243,67 @@ func Ghost() []byte {
 		keyed{pY, []kf{{0, shownY - 1}, {80, shownY - 3}, {160, shownY - 1}}},
 		keyed{pRotation, []kf{{0, 0}, {40, 0.08}, {120, -0.08}, {160, 0}}})
 	f.keys(eyes, -1, keyed{pScaleY, []kf{{0, 1}, {100, 1}, {105, 0.1}, {110, 1}}})
+
+	cardMachine(f)
+	return f.bytes()
+}
+
+// Robot2 is a card-sized hover-bot in the style of HyperNova's robot1
+// (github.com/Novapixel1010/hypernova-rive): a white egg shell, a black
+// glass visor with mint eyes, an orange belt and antenna beacon, and fin
+// arms. It rises from behind the card, waves, then bobs and blinks.
+func Robot2() []byte {
+	const (
+		shell   = 0xFFF4F6FA
+		shade   = 0xFFC9D0DC // the shell's outline and joints
+		visor   = 0xFF141821
+		mint    = 0xFF5CF2E0
+		orange  = 0xFFFF8A2A
+		antenna = 0xFF9AA3B5
+	)
+	f := newFile()
+	f.artboard("Robot2", cardSize, cardSize, true)
+	bot := f.node("robot", 0, 32, hiddenY)
+
+	// The head floats over the shell.
+	head := f.node("head", bot, 0, -6)
+	beacon, _ := f.shape("beacon", head, 0, -17.5, tEllipse, 5, 5, 0, orange)
+	f.shape("antenna", head, 0, -13.5, tRectangle, 1.6, 6, 0.8, antenna)
+	eyes := f.node("eyes", head, 0, 1)
+	f.shape("eyeL", eyes, -5, 0, tEllipse, 4.5, 5.5, 0, mint)
+	f.shape("eyeR", eyes, 5, 0, tEllipse, 4.5, 5.5, 0, mint)
+	f.shape("visor", head, 0, 1, tRectangle, 22, 12, 6, visor)
+	f.shape("headShell", head, 0, 0, tEllipse, 30, 24, 0, shell)
+	f.shape("headRim", head, 0, 0.6, tEllipse, 31.5, 25.5, 0, shade)
+
+	// Fin arms, pivoting at the shoulders; the right one waves.
+	armR := f.node("armR", bot, 14.5, 13)
+	tiltR := f.comp(tNode, p(pName, "armRTilt"), p(pParentID, armR), p(pRotation, -0.25))
+	f.shape("finR", tiltR, 2, 8, tEllipse, 7, 17, 0, shell)
+	f.shape("finRRim", tiltR, 2, 8, tEllipse, 8.5, 18.5, 0, shade)
+	armL := f.node("armL", bot, -14.5, 13)
+	tiltL := f.comp(tNode, p(pName, "armLTilt"), p(pParentID, armL), p(pRotation, 0.25))
+	f.shape("finL", tiltL, -2, 8, tEllipse, 7, 17, 0, shell)
+	f.shape("finLRim", tiltL, -2, 8, tEllipse, 8.5, 18.5, 0, shade)
+
+	// The shell, running past the bottom edge, with its belt.
+	f.shape("belt", bot, 0, 27, tRectangle, 27, 4.5, 2, orange)
+	f.shape("body", bot, 0, 26, tEllipse, 28, 36, 0, shell)
+	f.shape("bodyRim", bot, 0, 26.5, tEllipse, 29.5, 37.5, 0, shade)
+	ease := f.ease()
+
+	// 0 hidden.
+	f.anim("hidden", 1, 0)
+	f.keys(bot, -1, keyed{pY, []kf{{0, hiddenY}}})
+	// 1 hello: a wave on arrival, then a hover bob, blinks and a pulsing
+	// beacon.
+	f.anim("hello", 240, 1)
+	f.keys(bot, ease, keyed{pY, []kf{{0, shownY}, {120, shownY - 2}, {240, shownY}}})
+	f.keys(head, ease, keyed{pY, []kf{{0, -6}, {60, -7}, {150, -5.5}, {240, -6}}},
+		keyed{pRotation, []kf{{0, 0}, {14, 0.1}, {60, 0.1}, {80, 0}, {240, 0}}})
+	f.keys(armR, ease, keyed{pRotation, []kf{{0, 0}, {14, -2.3}, {26, -1.8}, {38, -2.4}, {50, -1.8}, {62, -2.3}, {82, 0}, {240, 0}}})
+	f.keys(eyes, -1, keyed{pScaleY, []kf{{0, 1}, {150, 1}, {154, 0.1}, {158, 1}, {200, 1}, {204, 0.1}, {208, 1}}})
+	f.keys(beacon, ease, keyed{pOpacity, []kf{{0, 1}, {60, 0.35}, {120, 1}, {180, 0.35}, {240, 1}}})
 
 	cardMachine(f)
 	return f.bytes()

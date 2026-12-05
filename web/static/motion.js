@@ -13,6 +13,11 @@
 //   - card characters: li.card[data-rive], state machine "card" with the
 //     bool input "active", set while the card is hovered or focused (per
 //     its data-rive-trigger: hover, focus or always).
+// Files driven by data binding instead of state machine inputs (such as
+// HyperNova's robot1) work too: each file's default view model instance is
+// bound, and a value is set on the input of that name if there is one,
+// else on the view model property of that name. On a card, "active" and
+// "happy" follow the card and a "wave" trigger fires when it activates.
 // Until an animation is drawing, and whenever it isn't, the page looks as
 // it would without Rive.
 //
@@ -101,6 +106,7 @@
     this.liveEl = opts.liveEl || null; // gets .is-live while drawing
     this.trigger = opts.trigger || "always";
     this.inputs = {};
+    this.vm = null; // the bound view model instance, if the file has one
     this.wanted = {}; // input values to apply once the state machine plays
     this.anim = null;
     this.canvas = null;
@@ -130,6 +136,7 @@
         onLoad: function () {
           if (my !== self.gen) return;
           try { self.play(); } catch (e) { self.stop(); return; }
+          self.bindViewModel();
           // Show the canvas once it has drawn a frame.
           requestAnimationFrame(function () {
             requestAnimationFrame(function () { if (my === self.gen) self.drawn(); });
@@ -166,6 +173,45 @@
     Object.keys(this.wanted).forEach(function (k) { self.applyInput(k); });
   };
 
+  Instance.prototype.bindViewModel = function () {
+    var self = this;
+    var a = this.anim;
+    this.vm = null;
+    // Only files with a view model: asking others logs a runtime warning.
+    try {
+      if (a.viewModelCount > 0) {
+        var model = a.defaultViewModel();
+        var inst = model && model.defaultInstance();
+        if (inst) {
+          a.bindViewModelInstance(inst);
+          this.vm = inst;
+        }
+      }
+    } catch (e) { this.vm = null; }
+    if (this.vm) Object.keys(this.wanted).forEach(function (k) { self.applyInput(k); });
+  };
+
+  // vmProp returns the view model property name of the given kind
+  // ("boolean" or "trigger"), or null.
+  Instance.prototype.vmProp = function (kind, name) {
+    if (!this.vm) return null;
+    try { return this.vm[kind](name) || null; } catch (e) { return null; }
+  };
+
+  // has tells whether the file has a bool input or property called name.
+  Instance.prototype.has = function (name) {
+    return !!(this.inputs[name] || this.vmProp("boolean", name));
+  };
+
+  // fire fires a trigger input or view model trigger called name, if any.
+  Instance.prototype.fire = function (name) {
+    var input = this.inputs[name];
+    try {
+      if (input && input.fire) input.fire();
+      else { var t = this.vmProp("trigger", name); if (t) t.trigger(); }
+    } catch (e) {}
+  };
+
   Instance.prototype.set = function (name, value) {
     this.wanted[name] = value;
     this.applyInput(name);
@@ -173,9 +219,10 @@
 
   Instance.prototype.applyInput = function (name) {
     var input = this.inputs[name];
-    if (input) {
-      try { input.value = this.wanted[name]; } catch (e) {}
-    }
+    try {
+      if (input) input.value = this.wanted[name];
+      else { var prop = this.vmProp("boolean", name); if (prop) prop.value = this.wanted[name]; }
+    } catch (e) {}
   };
 
   Instance.prototype.drawn = function () {
@@ -194,6 +241,7 @@
       this.anim = null;
     }
     this.inputs = {};
+    this.vm = null;
     this.machine = null;
     if (this.canvas) {
       this.canvas.remove();
@@ -238,19 +286,21 @@
       inst.drawn = function () {
         // With an "active" input the hidden pose is blank, so the canvas
         // can stay visible; otherwise it shows only while active.
-        if (this.canvas && (this.inputs.active || this.wanted.active)) this.canvas.classList.add("is-live");
+        if (this.canvas && (this.has("active") || this.wanted.active)) this.canvas.classList.add("is-live");
       };
       inst.activate = function (on) {
         if (!!this.wanted.active === on) return;
         this.set("active", on);
+        this.set("happy", on);
         var self = this;
         clearTimeout(this.pauseTimer);
         if (!this.anim) return;
         if (on) {
           try { this.anim.play(this.machine || undefined); } catch (e) {}
+          this.fire("wave");
           if (this.canvas) this.canvas.classList.add("is-live");
         } else {
-          if (!this.inputs.active && this.canvas) this.canvas.classList.remove("is-live");
+          if (!this.has("active") && this.canvas) this.canvas.classList.remove("is-live");
           // Let it sink out of sight, then stop drawing frames.
           this.pauseTimer = setTimeout(function () {
             if (!self.wanted.active && self.anim) { try { self.anim.pause(); } catch (e) {} }

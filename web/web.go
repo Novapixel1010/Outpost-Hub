@@ -23,7 +23,7 @@ var Static = mustSub("static")
 var Rive = mustSub("rive")
 
 // RiveRuntimeVersion is the vendored @rive-app/canvas-lite version.
-const RiveRuntimeVersion = "2.50.0"
+const RiveRuntimeVersion = "2.57.1"
 
 func mustSub(dir string) fs.FS {
 	sub, err := fs.Sub(embedded, dir)
