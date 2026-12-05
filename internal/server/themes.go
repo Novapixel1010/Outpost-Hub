@@ -4,7 +4,9 @@ package server
 //
 //	theme.css   required: CSS custom properties (and any extra rules),
 //	            linked after static/style.css
-//	theme.json  optional: {"name", "description", "snow", "swatch"}
+//	theme.json  optional: {"name", "description", "snow", "swatch",
+//	            "rive_loop"} (rive_loop: the default card animation
+//	            playback, see config.RiveLoops)
 //	*.png …     optional images and fonts the CSS refers to
 //
 // The built-in themes (web/themes) are copied there on startup where a
@@ -89,18 +91,24 @@ type themeMeta struct {
 	Description string   `json:"description"`
 	Snow        bool     `json:"snow"`
 	Swatch      []string `json:"swatch"`
+	// RiveLoop is the theme's default card animation playback mode (see
+	// config.RiveLoops), used until one is chosen in the Admin panel.
+	RiveLoop string `json:"rive_loop"`
 }
 
 // themeInfo describes an installed theme.
 type themeInfo struct {
-	Slug        string   `json:"slug"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Builtin     bool     `json:"builtin"`
-	Snow        bool     `json:"snow"` // snow by default
-	Swatch      []string `json:"swatch,omitempty"`
-	URL         string   `json:"url"` // theme.css, with ?v= so a change gets a new URL
-	Version     string   `json:"-"`
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Builtin     bool   `json:"builtin"`
+	Snow        bool   `json:"snow"` // snow by default
+	// RiveLoop is the theme's default animation playback mode, "" for
+	// none (then config.DefaultRiveLoop).
+	RiveLoop string   `json:"rive_loop,omitempty"`
+	Swatch   []string `json:"swatch,omitempty"`
+	URL      string   `json:"url"` // theme.css, with ?v= so a change gets a new URL
+	Version  string   `json:"-"`
 }
 
 func (s *Server) themesRoot() string { return filepath.Join(s.db.Dir(), themesDir) }
@@ -259,6 +267,9 @@ func (s *Server) readTheme(slug string) (themeInfo, bool) {
 			}
 			info.Description = cleanText(m.Description, maxThemeDescLen)
 			info.Snow = m.Snow
+			if config.ValidRiveLoop(m.RiveLoop) {
+				info.RiveLoop = m.RiveLoop
+			}
 			for _, c := range m.Swatch {
 				if len(info.Swatch) < 4 && validCSSColor(c) {
 					info.Swatch = append(info.Swatch, c)
@@ -388,12 +399,14 @@ func (s *Server) handleListThemes(w http.ResponseWriter, r *http.Request) {
 	active, _ := s.activeTheme(cfg.Theme)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"themes":       s.listThemes(),
-		"active":       active.Slug,
-		"saved":        firstNonEmpty(cfg.Theme, config.DefaultTheme),
-		"snow_enabled": cfg.SnowEnabled,
-		"folder":       s.themesRoot(),
-		"max_size":     MaxThemeUpload,
+		"themes":              s.listThemes(),
+		"active":              active.Slug,
+		"saved":               firstNonEmpty(cfg.Theme, config.DefaultTheme),
+		"snow_enabled":        cfg.SnowEnabled,
+		"rive_loop":           cfg.RiveLoop, // "" = the theme's default
+		"rive_loop_in_effect": riveLoopOf(cfg, active),
+		"folder":              s.themesRoot(),
+		"max_size":            MaxThemeUpload,
 	})
 }
 

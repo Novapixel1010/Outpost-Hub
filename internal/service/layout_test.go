@@ -253,17 +253,17 @@ func TestApplyLayoutCardAnimations(t *testing.T) {
 	cfg := layoutCfg()
 	exists := func(ref string) bool { return ref == "movie-watcher.riv" || ref == "custom:mine.riv" }
 	l := Layout{Rive: map[string]CardRive{
-		"jelly.lan": {Asset: "movie-watcher.riv"}, // trigger defaults to hover
-		"ha.lan":    {Asset: " custom:mine.riv ", Trigger: "always"},
-		"new.lan":   {Asset: ""}, // removing from a card without one adds nothing
+		"jelly.lan": {Asset: "movie-watcher.riv"},                    // follows the theme
+		"ha.lan":    {Asset: " custom:mine.riv ", Trigger: "always"}, // the older name of loop
+		"new.lan":   {Asset: ""},                                     // removing from a card without one adds nothing
 	}}
 	if err := ApplyLayout(&cfg, l, knownIn(&cfg), nil, exists); err != nil {
 		t.Fatal(err)
 	}
-	if s := cfg.Services["jelly.lan"]; s.RiveAsset != "movie-watcher.riv" || s.RiveTrigger != "hover" {
+	if s := cfg.Services["jelly.lan"]; s.RiveAsset != "movie-watcher.riv" || s.RiveLoop != "" || s.RiveDisabled {
 		t.Errorf("jelly: %+v", s)
 	}
-	if s := cfg.Services["ha.lan"]; s.RiveAsset != "custom:mine.riv" || s.RiveTrigger != "always" {
+	if s := cfg.Services["ha.lan"]; s.RiveAsset != "custom:mine.riv" || s.RiveLoop != "always" {
 		t.Errorf("ha: %+v", s)
 	}
 	if _, ok := cfg.Services["new.lan"]; ok {
@@ -275,7 +275,7 @@ func TestApplyLayoutCardAnimations(t *testing.T) {
 	for _, g := range d.Groups {
 		for _, it := range g.Services {
 			if it.Host == "jelly.lan" {
-				found = it.RiveAsset == "movie-watcher.riv" && it.RiveTrigger == "hover"
+				found = it.RiveAsset == "movie-watcher.riv" && it.RiveLoop == "" && it.RiveEnabled
 			}
 		}
 	}
@@ -286,7 +286,7 @@ func TestApplyLayoutCardAnimations(t *testing.T) {
 	if err := ApplyLayout(&cfg, Layout{Rive: map[string]CardRive{"jelly.lan": {}}}, knownIn(&cfg), nil, exists); err != nil {
 		t.Fatal(err)
 	}
-	if s := cfg.Services["jelly.lan"]; s.RiveAsset != "" || s.RiveTrigger != "" {
+	if s := cfg.Services["jelly.lan"]; s.RiveAsset != "" || s.RiveLoop != "" || s.RiveState != "" {
 		t.Errorf("removed: %+v", s)
 	}
 
@@ -295,6 +295,8 @@ func TestApplyLayoutCardAnimations(t *testing.T) {
 		"path":          {"jelly.lan": {Asset: "../../etc/passwd"}},
 		"not .riv":      {"jelly.lan": {Asset: "custom:x.png"}},
 		"trigger":       {"jelly.lan": {Asset: "movie-watcher.riv", Trigger: "click"}},
+		"loop":          {"jelly.lan": {Asset: "movie-watcher.riv", Loop: "disabled"}},
+		"state":         {"jelly.lan": {Asset: "movie-watcher.riv", State: "../x"}},
 		"unknown host":  {"ghost.lan": {Asset: "movie-watcher.riv"}},
 		"empty host":    {" ": {Asset: "movie-watcher.riv"}},
 		"no checker ok": nil,

@@ -43,8 +43,10 @@ const (
 	// themes (settings) and per-card Rive animations (services), version 5
 	// the theme slug and the snow setting (base_theme, from version 4, is
 	// left unused in upgraded databases), version 6 the Add-ons settings,
-	// version 7 the Donetick add-on, version 8 the custom_cards table.
-	schemaVersion = 8
+	// version 7 the Donetick add-on, version 8 the custom_cards table,
+	// version 9 animation playback modes (settings.rive_loop and per-card
+	// rive_loop, rive_enabled, rive_state, also on custom cards).
+	schemaVersion = 9
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -70,7 +72,8 @@ var schema = []string{
 		addon_clock_format  TEXT    NOT NULL DEFAULT 'auto',
 		addon_donetick_enabled INTEGER NOT NULL DEFAULT 0,
 		addon_donetick_url     TEXT    NOT NULL DEFAULT '',
-		addon_donetick_token   TEXT    NOT NULL DEFAULT ''
+		addon_donetick_token   TEXT    NOT NULL DEFAULT '',
+		rive_loop         TEXT    NOT NULL DEFAULT ''
 	) STRICT`,
 	`CREATE TABLE IF NOT EXISTS services (
 		host        TEXT    PRIMARY KEY,
@@ -82,7 +85,10 @@ var schema = []string{
 		url         TEXT    NOT NULL DEFAULT '',
 		hidden      INTEGER NOT NULL DEFAULT 0,
 		rive_asset  TEXT    NOT NULL DEFAULT '',
-		rive_trigger TEXT   NOT NULL DEFAULT 'hover'
+		rive_trigger TEXT   NOT NULL DEFAULT 'hover',
+		rive_loop   TEXT    NOT NULL DEFAULT '',
+		rive_enabled INTEGER NOT NULL DEFAULT 1,
+		rive_state  TEXT    NOT NULL DEFAULT ''
 	) STRICT`,
 	`CREATE INDEX IF NOT EXISTS services_group_order ON services (group_name, sort_order)`,
 	// Link cards added in Edit mode. STRICT tables have no BOOLEAN type;
@@ -95,7 +101,11 @@ var schema = []string{
 		icon        TEXT    NOT NULL DEFAULT '',
 		description TEXT    NOT NULL DEFAULT '',
 		sort_order  INTEGER NOT NULL DEFAULT 0,
-		hidden      INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1))
+		hidden      INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+		rive_asset  TEXT    NOT NULL DEFAULT '',
+		rive_loop   TEXT    NOT NULL DEFAULT '',
+		rive_enabled INTEGER NOT NULL DEFAULT 1,
+		rive_state  TEXT    NOT NULL DEFAULT ''
 	) STRICT`,
 	adminSchema,
 }
@@ -122,10 +132,13 @@ type State struct {
 	Addons config.Addons
 	// CustomCards are the link cards added in Edit mode, keyed by id.
 	CustomCards map[string]config.CustomCard
+	// RiveLoop is the theme-level card animation playback mode; "" follows
+	// the theme.
+	RiveLoop string
 	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
 	// state read from a database made before those columns existed (an
 	// old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards bool
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop bool
 }
 
 func stateOf(c config.Config) State {
@@ -143,6 +156,7 @@ func stateOf(c config.Config) State {
 		SnowEnabled:      c.SnowEnabled,
 		Addons:           c.Addons,
 		CustomCards:      c.CustomCards,
+		RiveLoop:         c.RiveLoop,
 		hasRive:          true,
 		hasTheme:         true,
 		hasCardRive:      true,
@@ -150,6 +164,7 @@ func stateOf(c config.Config) State {
 		hasAddons:        true,
 		hasDonetick:      true,
 		hasCustomCards:   true,
+		hasRiveLoop:      true,
 	}
 }
 
@@ -173,6 +188,7 @@ func (st State) apply(c config.Config) config.Config {
 		c.RiveTheme = st.RiveTheme
 	}
 	c.Addons = st.Addons
+	c.RiveLoop = st.RiveLoop
 	if c.Addons.ClockFormat == "" {
 		c.Addons.ClockFormat = config.ClockAuto
 	}
@@ -334,6 +350,14 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		{"settings", "addon_donetick_token", "TEXT NOT NULL DEFAULT ''"},     // version 7
 		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},               // version 4
 		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},        // version 4
+		{"settings", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                // version 9
+		{"services", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                // version 9
+		{"services", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},           // version 9
+		{"services", "rive_state", "TEXT NOT NULL DEFAULT ''"},               // version 9
+		{"custom_cards", "rive_asset", "TEXT NOT NULL DEFAULT ''"},           // version 9
+		{"custom_cards", "rive_loop", "TEXT NOT NULL DEFAULT ''"},            // version 9
+		{"custom_cards", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},       // version 9
+		{"custom_cards", "rive_state", "TEXT NOT NULL DEFAULT ''"},           // version 9
 	} {
 		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
@@ -342,6 +366,14 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		if !has {
 			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+col.table+" ADD COLUMN "+col.name+" "+col.def); err != nil {
 				return fmt.Errorf("upgrade schema: %w", err)
+			}
+			if col.table == "services" && col.name == "rive_loop" {
+				// Animated cards keep how they played: their trigger
+				// becomes their own playback mode.
+				if _, err := tx.ExecContext(ctx, `UPDATE services SET rive_loop = rive_trigger
+					WHERE rive_asset != '' AND rive_trigger IN ('hover', 'focus', 'always')`); err != nil {
+					return fmt.Errorf("upgrade schema: %w", err)
+				}
 			}
 			if col.name == "theme" {
 				// Version 4 kept the CSS theme in base_theme, where the
@@ -449,6 +481,12 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 		err = q.QueryRowContext(ctx, `SELECT addon_clock_enabled, addon_clock_format FROM settings WHERE id = 1`).
 			Scan(&st.Addons.ClockEnabled, &st.Addons.ClockFormat)
 	}
+	if err == nil {
+		st.hasRiveLoop, err = hasColumn(ctx, q, "settings", "rive_loop")
+	}
+	if err == nil && st.hasRiveLoop {
+		err = q.QueryRowContext(ctx, `SELECT rive_loop FROM settings WHERE id = 1`).Scan(&st.RiveLoop)
+	}
 	if err == nil && st.hasDonetick {
 		err = q.QueryRowContext(ctx, `SELECT addon_donetick_enabled, addon_donetick_url, addon_donetick_token FROM settings WHERE id = 1`).
 			Scan(&st.Addons.DonetickEnabled, &st.Addons.DonetickURL, &st.Addons.DonetickToken)
@@ -467,8 +505,20 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	if st.hasCardRive {
 		cardRiveCols = "rive_asset, rive_trigger"
 	}
+	hasCardLoop, err := hasColumn(ctx, q, "services", "rive_loop")
+	if err != nil {
+		return State{}, 0, err
+	}
+	// Before version 9, an animated card's trigger was its playback mode.
+	loopCols := "CASE WHEN rive_asset != '' AND rive_trigger IN ('hover', 'focus', 'always') THEN rive_trigger ELSE '' END, 1, ''"
+	switch {
+	case hasCardLoop:
+		loopCols = "rive_loop, rive_enabled, rive_state"
+	case !st.hasCardRive:
+		loopCols = "'', 1, ''"
+	}
 	rows, err := q.QueryContext(ctx,
-		`SELECT host, name, group_name, sort_order, icon, description, url, hidden, `+cardRiveCols+` FROM services`)
+		`SELECT host, name, group_name, sort_order, icon, description, url, hidden, `+cardRiveCols+`, `+loopCols+` FROM services`)
 	if err != nil {
 		return State{}, 0, fmt.Errorf("read services: %w", err)
 	}
@@ -477,9 +527,12 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	for rows.Next() {
 		var host string
 		var sv config.Service
-		if err := rows.Scan(&host, &sv.Name, &sv.Group, &sv.Order, &sv.Icon, &sv.Description, &sv.URL, &sv.Hidden, &sv.RiveAsset, &sv.RiveTrigger); err != nil {
+		var enabled bool
+		if err := rows.Scan(&host, &sv.Name, &sv.Group, &sv.Order, &sv.Icon, &sv.Description, &sv.URL, &sv.Hidden, &sv.RiveAsset, &sv.RiveTrigger,
+			&sv.RiveLoop, &enabled, &sv.RiveState); err != nil {
 			return State{}, 0, fmt.Errorf("read services: %w", err)
 		}
+		sv.RiveDisabled = !enabled
 		st.Services[host] = sv
 	}
 	if err := rows.Err(); err != nil {
@@ -502,7 +555,13 @@ func loadCustomCards(ctx context.Context, q querier) (cards map[string]config.Cu
 	if n == 0 {
 		return cards, false, nil
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id, title, url, group_name, icon, description, sort_order, hidden FROM custom_cards`)
+	riveCols := "'', '', 1, ''"
+	if has, err := hasColumn(ctx, q, "custom_cards", "rive_asset"); err != nil {
+		return nil, false, err
+	} else if has {
+		riveCols = "rive_asset, rive_loop, rive_enabled, rive_state"
+	}
+	rows, err := q.QueryContext(ctx, `SELECT id, title, url, group_name, icon, description, sort_order, hidden, `+riveCols+` FROM custom_cards`)
 	if err != nil {
 		return nil, false, fmt.Errorf("read custom cards: %w", err)
 	}
@@ -510,9 +569,12 @@ func loadCustomCards(ctx context.Context, q querier) (cards map[string]config.Cu
 	for rows.Next() {
 		var id string
 		var c config.CustomCard
-		if err := rows.Scan(&id, &c.Title, &c.URL, &c.Group, &c.Icon, &c.Description, &c.Order, &c.Hidden); err != nil {
+		var enabled bool
+		if err := rows.Scan(&id, &c.Title, &c.URL, &c.Group, &c.Icon, &c.Description, &c.Order, &c.Hidden,
+			&c.RiveAsset, &c.RiveLoop, &enabled, &c.RiveState); err != nil {
 			return nil, false, fmt.Errorf("read custom cards: %w", err)
 		}
+		c.RiveDisabled = !enabled
 		cards[id] = c
 	}
 	if err := rows.Err(); err != nil {
@@ -534,8 +596,8 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive, theme, rive_theme, snow_enabled,
-			addon_clock_enabled, addon_clock_format, addon_donetick_enabled, addon_donetick_url, addon_donetick_token)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			addon_clock_enabled, addon_clock_format, addon_donetick_enabled, addon_donetick_url, addon_donetick_token, rive_loop)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			title = excluded.title, group_order = excluded.group_order,
 			default_group = excluded.default_group,
@@ -545,11 +607,11 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 			snow_enabled = excluded.snow_enabled,
 			addon_clock_enabled = excluded.addon_clock_enabled, addon_clock_format = excluded.addon_clock_format,
 			addon_donetick_enabled = excluded.addon_donetick_enabled, addon_donetick_url = excluded.addon_donetick_url,
-			addon_donetick_token = excluded.addon_donetick_token`,
+			addon_donetick_token = excluded.addon_donetick_token, rive_loop = excluded.rive_loop`,
 		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL, next.EnableRive,
 		orDefault(next.Theme, config.DefaultTheme), orDefault(next.RiveTheme, config.DefaultRiveTheme), next.SnowEnabled,
 		next.Addons.ClockEnabled, orDefault(next.Addons.ClockFormat, config.ClockAuto),
-		next.Addons.DonetickEnabled, next.Addons.DonetickURL, next.Addons.DonetickToken,
+		next.Addons.DonetickEnabled, next.Addons.DonetickURL, next.Addons.DonetickToken, next.RiveLoop,
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
 	}
@@ -567,15 +629,18 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO services (host, name, group_name, sort_order, icon, description, url, hidden, rive_asset, rive_trigger)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO services (host, name, group_name, sort_order, icon, description, url, hidden, rive_asset, rive_trigger,
+				rive_loop, rive_enabled, rive_state)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (host) DO UPDATE SET
 				name = excluded.name, group_name = excluded.group_name,
 				sort_order = excluded.sort_order, icon = excluded.icon,
 				description = excluded.description, url = excluded.url, hidden = excluded.hidden,
-				rive_asset = excluded.rive_asset, rive_trigger = excluded.rive_trigger`,
+				rive_asset = excluded.rive_asset, rive_trigger = excluded.rive_trigger,
+				rive_loop = excluded.rive_loop, rive_enabled = excluded.rive_enabled, rive_state = excluded.rive_state`,
 			h, sv.Name, sv.Group, sv.Order, sv.Icon, sv.Description, sv.URL, sv.Hidden,
 			sv.RiveAsset, orDefault(sv.RiveTrigger, config.DefaultRiveTrigger),
+			sv.Rive().Loop, !sv.RiveDisabled, sv.RiveState,
 		); err != nil {
 			return fmt.Errorf("save service %q: %w", h, err)
 		}
@@ -605,13 +670,17 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO custom_cards (id, title, url, group_name, icon, description, sort_order, hidden)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO custom_cards (id, title, url, group_name, icon, description, sort_order, hidden,
+				rive_asset, rive_loop, rive_enabled, rive_state)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				title = excluded.title, url = excluded.url, group_name = excluded.group_name,
 				icon = excluded.icon, description = excluded.description,
-				sort_order = excluded.sort_order, hidden = excluded.hidden`,
+				sort_order = excluded.sort_order, hidden = excluded.hidden,
+				rive_asset = excluded.rive_asset, rive_loop = excluded.rive_loop,
+				rive_enabled = excluded.rive_enabled, rive_state = excluded.rive_state`,
 			id, c.Title, c.URL, c.Group, c.Icon, c.Description, c.Order, c.Hidden,
+			c.RiveAsset, c.RiveLoop, !c.RiveDisabled, c.RiveState,
 		); err != nil {
 			return fmt.Errorf("save custom card %q: %w", id, err)
 		}

@@ -308,7 +308,11 @@ refresh_seconds = 30
 # # only while Rive is enabled (Admin panel → Theme). A built-in file, or
 # # "custom:<file>.riv" for one uploaded to the data folder's rive/ folder:
 # rive_asset = "movie-watcher.riv"
-# rive_trigger = "hover"   # hover, focus or always
+# # How it plays: leave out to follow Admin panel → Theme → Card animation
+# # playback, or visible (while on screen), hover, focus or always:
+# rive_loop = "visible"
+# # rive_disabled = true   # keep the settings but don't play it
+# # rive_state = "card"    # the state machine to play
 #
 # Hide a host from the dashboard:
 # [services."caddy-internal.home.arpa"]

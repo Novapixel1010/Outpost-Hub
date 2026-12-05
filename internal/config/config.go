@@ -41,6 +41,10 @@ type Config struct {
 	// RiveTheme picks the Rive pack for the header badge (see RiveThemes).
 	// It only matters while EnableRive is on.
 	RiveTheme string `toml:"-"`
+	// RiveLoop is the theme-level playback mode for card animations (see
+	// RiveLoops); "" follows the theme's theme.json, else DefaultRiveLoop.
+	// Kept in dashboard.db.
+	RiveLoop string `toml:"-"`
 	// Addons are the optional header widgets set in the Admin panel's
 	// Add-ons tab; kept in dashboard.db, not config.toml.
 	Addons Addons `toml:"-"`
@@ -110,6 +114,13 @@ type Service struct {
 	// RiveTrigger is when the card animation plays (see RiveTriggers);
 	// "" means "hover".
 	RiveTrigger string `toml:"rive_trigger,omitempty"`
+	// RiveLoop is the card's playback mode (see CardRiveLoops); ""
+	// follows the theme-level setting. It replaces RiveTrigger.
+	RiveLoop string `toml:"rive_loop,omitempty"`
+	// RiveDisabled turns the card's animation off (rive_enabled = 0).
+	RiveDisabled bool `toml:"rive_disabled,omitempty"`
+	// RiveState names the state machine to play; "" = "card".
+	RiveState string `toml:"rive_state,omitempty"`
 }
 
 // Default returns the configuration used when no file exists and as the
@@ -295,8 +306,8 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("services.%q.url %q must be an absolute URL", host, s.URL)
 			}
 		}
-		if _, err := CleanRiveAsset(s.RiveAsset); err != nil {
-			return fmt.Errorf("services.%q.rive_asset: %w", host, err)
+		if err := s.Rive().validate(fmt.Sprintf("services.%q.", host)); err != nil {
+			return err
 		}
 		if s.RiveTrigger != "" && !ValidRiveTrigger(s.RiveTrigger) {
 			return fmt.Errorf("services.%q.rive_trigger %q must be one of %s", host, s.RiveTrigger, strings.Join(RiveTriggers, ", "))
@@ -309,6 +320,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Theme != "" && !ValidThemeSlug(c.Theme) {
 		return fmt.Errorf("theme %q must be lower-case letters, digits, - and _", c.Theme)
+	}
+	if c.RiveLoop != "" && !ValidRiveLoop(c.RiveLoop) {
+		return fmt.Errorf("rive_loop %q must be one of %s", c.RiveLoop, strings.Join(RiveLoops, ", "))
 	}
 	if c.RiveTheme != "" && !ValidRiveTheme(c.RiveTheme) {
 		return fmt.Errorf("unknown Rive theme %q", c.RiveTheme)

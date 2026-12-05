@@ -465,10 +465,31 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 // base_theme, with "classic" for the default, and no snow setting), v3
 // before themes and card animations, v2 before enable_rive, v1 before the
 // Caddy address.
+// v8 turns a current database into a schema version 8 one (no playback
+// modes).
+func v8(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`ALTER TABLE settings DROP COLUMN rive_loop`,
+		`ALTER TABLE services DROP COLUMN rive_loop`,
+		`ALTER TABLE services DROP COLUMN rive_enabled`,
+		`ALTER TABLE services DROP COLUMN rive_state`,
+		`ALTER TABLE custom_cards DROP COLUMN rive_asset`,
+		`ALTER TABLE custom_cards DROP COLUMN rive_loop`,
+		`ALTER TABLE custom_cards DROP COLUMN rive_enabled`,
+		`ALTER TABLE custom_cards DROP COLUMN rive_state`,
+		`PRAGMA user_version = 8`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 // v7 turns a current database into a schema version 7 one (no custom
 // cards).
 func v7(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = v8(t, data)
 	for _, stmt := range []string{`DROP TABLE custom_cards`, `PRAGMA user_version = 7`} {
 		data = withSQL(t, data, stmt)
 	}
@@ -1172,5 +1193,96 @@ func TestUpgradeFromSchema7(t *testing.T) {
 	db = openTest(t, dir, seedBase())
 	if got := db.Get().CustomCards["blog"]; got != card {
 		t.Fatalf("save after upgrade: %+v", got)
+	}
+}
+
+func TestRivePlayback(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	if db.Get().RiveLoop != "" {
+		t.Fatal("new database should follow the theme")
+	}
+	blog := config.CustomCard{Title: "Blog", URL: "https://blog.example", RiveAsset: "custom:blog.riv", RiveLoop: "always", RiveState: "Main"}
+	err := db.Update(context.Background(), "", func(c *config.Config) error {
+		c.RiveLoop = config.RiveLoopHover
+		p := c.Services["plex.home.arpa"]
+		p.SetRive(config.CardRive{Asset: "movie-watcher.riv", Loop: "focus", Disabled: true, State: "card 2"})
+		c.Services["plex.home.arpa"] = p
+		c.CustomCards = map[string]config.CustomCard{"blog": blog}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enabled int
+	var loop, state string
+	db.db.QueryRow(`SELECT rive_loop, rive_enabled, rive_state FROM services WHERE host = 'plex.home.arpa'`).Scan(&loop, &enabled, &state)
+	if loop != "focus" || enabled != 0 || state != "card 2" {
+		t.Fatalf("services row: %q %d %q", loop, enabled, state)
+	}
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	cfg := db.Get()
+	if r := cfg.Services["plex.home.arpa"].Rive(); cfg.RiveLoop != "hover" || r.Loop != "focus" || !r.Disabled || r.State != "card 2" {
+		t.Fatalf("after reopen: %q %+v", cfg.RiveLoop, r)
+	}
+	if cfg.CustomCards["blog"] != blog {
+		t.Fatalf("custom card: %+v", cfg.CustomCards["blog"])
+	}
+
+	// A version 8 backup has no playback settings: the theme-level one
+	// stays as it is now, and cards take their old trigger.
+	old := v8(t, backupBytes(t, db))
+	err = db.Update(context.Background(), "", func(c *config.Config) error {
+		c.RiveLoop = config.RiveLoopDisabled
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Restore(context.Background(), bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	cfg = db.Get()
+	if r := cfg.Services["plex.home.arpa"].Rive(); cfg.RiveLoop != "disabled" || r.Disabled || r.Loop != "hover" || r.State != "" {
+		t.Fatalf("v8 restore: %q %+v", cfg.RiveLoop, r)
+	}
+	if c := cfg.CustomCards["blog"]; c.RiveAsset != "" || c.Title != "Blog" {
+		t.Fatalf("v8 restore card: %+v", c)
+	}
+}
+
+func TestUpgradeFromSchema8(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	err := db.Update(context.Background(), "", func(c *config.Config) error {
+		c.Services["a.lan"] = config.Service{RiveAsset: "movie-watcher.riv", RiveTrigger: "always"}
+		c.Services["b.lan"] = config.Service{RiveAsset: "movie-watcher.riv", RiveTrigger: "hover"}
+		c.Services["c.lan"] = config.Service{RiveTrigger: "focus"} // no animation
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := v8(t, backupBytes(t, db))
+	// The v8 helper drops rive_loop; put the pre-v9 trigger values back.
+	old = withSQL(t, old, `UPDATE services SET rive_trigger = 'always' WHERE host = 'a.lan'`)
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	got := map[string]string{}
+	rows, _ := db.db.Query(`SELECT host, rive_loop FROM services WHERE host IN ('a.lan', 'b.lan', 'c.lan')`)
+	for rows.Next() {
+		var h, l string
+		rows.Scan(&h, &l)
+		got[h] = l
+	}
+	rows.Close()
+	if ver != schemaVersion || got["a.lan"] != "always" || got["b.lan"] != "hover" || got["c.lan"] != "" || db.Get().RiveLoop != "" {
+		t.Fatalf("after upgrade: v%d %v", ver, got)
 	}
 }
