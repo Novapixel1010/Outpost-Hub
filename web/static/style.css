@@ -113,6 +113,65 @@ body {
 .addon-clock:not(.is-ready) { visibility: hidden; } /* until addons.js fills it in */
 .addon-clock-time { font-weight: 650; }
 .addon-clock-date { color: var(--muted); }
+
+/* Calendar sync: the pill becomes a button opening a month calendar. All
+   colours come from the theme's variables, so Default, Christmas and
+   uploaded themes all fit. */
+.addon-calendar-anchor { position: relative; display: inline-flex; }
+button.addon-clock { font: inherit; font-size: .85rem; cursor: pointer; align-items: center; }
+button.addon-clock:hover, button.addon-clock.is-open { background: var(--surface-hover); border-color: var(--accent); }
+button.addon-clock:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.addon-clock-caret { flex: none; display: block; align-self: center; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+button.addon-clock.is-open .addon-clock-caret { transform: rotate(180deg); }
+.addon-calendar {
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 40;
+  width: 340px; max-width: min(92vw, 340px); max-height: 70vh; overflow: auto; overscroll-behavior: contain;
+  box-sizing: border-box; padding: 12px;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--modal-shadow);
+  font-size: .9rem; white-space: normal;
+}
+.addon-calendar[hidden] { display: none; }
+.cal-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.cal-title { flex: 1; margin: 0; text-align: center; font-size: 1rem; font-weight: 650; }
+.cal-nav {
+  width: 32px; height: 32px; flex: none; border-radius: 8px; border: 1px solid var(--border);
+  background: transparent; color: var(--text); font: inherit; font-size: 1.2rem; line-height: 1; cursor: pointer;
+}
+.cal-nav:hover { background: var(--surface-hover); }
+.cal-nav:focus-visible, .cal-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cal-grid { display: grid; gap: 2px; }
+.cal-row { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.cal-wd { text-align: center; font-size: .75rem; font-weight: 600; color: var(--muted); padding: 2px 0 4px; }
+.cal-cell { display: block; min-width: 0; }
+.cal-day {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  width: 100%; aspect-ratio: 1; max-height: 44px; min-height: 34px; padding: 0;
+  border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text);
+  font: inherit; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.cal-day.is-outside { cursor: default; }
+button.cal-day:hover { background: var(--surface-hover); }
+.cal-day.is-today { border-color: var(--accent); font-weight: 700; }
+button.cal-day.is-selected, button.cal-day.is-selected:hover { background: var(--accent); color: var(--badge-text); }
+.cal-day.is-selected .cal-dot { background: var(--badge-text); }
+.cal-num { line-height: 1; }
+.cal-dots { display: flex; gap: 2px; height: 5px; }
+.cal-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.cal-note { margin: 8px 0 0; font-size: .8rem; color: var(--muted); }
+/* Subtle: the month still shows, just without dots. */
+.cal-note.is-bad { display: flex; gap: 6px; align-items: baseline; }
+.cal-note.is-bad::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--danger-border); transform: translateY(-1px); }
+.cal-details { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.cal-details[hidden] { display: none; }
+.cal-details-title { margin: 0 0 6px; font-size: .9rem; font-weight: 650; }
+.cal-empty { margin: 0; color: var(--muted); font-size: .85rem; }
+.cal-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cal-event { display: grid; grid-template-columns: minmax(64px, auto) 1fr; gap: 8px; align-items: baseline; }
+.cal-event-time { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cal-event-title { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .addon-clock-caret { transition: none; } }
 .tools { display: flex; gap: 8px; align-items: center; flex: 1 1 260px; justify-content: flex-end; }
 .search { flex: 1 1 auto; max-width: 320px; }
 .search input {
@@ -645,6 +704,9 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 .addon-option.is-off { opacity: .5; }
 .addon-card.is-soon { border-style: dashed; background: transparent; }
 .addon-option .field + .field { margin-top: 10px; }
+.addon-sub { margin: 12px 0 0; padding: 10px 0 0 12px; border-left: 2px solid var(--border); }
+.addon-sub.is-off { opacity: .5; }
+.addon-sub .addon-option.is-off { opacity: .6; }
 .addon-check { margin: 10px 0 0; font-size: .85rem; color: var(--muted); }
 .addon-check.is-bad { color: var(--text); padding: 8px 10px; border-radius: 8px; background: var(--danger-bg); border: 1px solid var(--danger-border); }
 .addon-name { margin: 0; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 8px; }

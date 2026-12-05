@@ -74,6 +74,12 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 			s.state.Addons.DonetickEnabled, s.state.Addons.DonetickURL, s.state.Addons.DonetickToken
 		st.hasDonetick = true
 	}
+	if !st.hasCalendar {
+		// Backups from before calendar sync keep the current settings.
+		st.Addons.CalendarSyncEnabled, st.Addons.CalendarURL, st.Addons.CalendarAPIKey =
+			s.state.Addons.CalendarSyncEnabled, s.state.Addons.CalendarURL, s.state.Addons.CalendarAPIKey
+		st.hasCalendar = true
+	}
 	if !st.hasRiveLoop {
 		st.RiveLoop, st.hasRiveLoop = s.state.RiveLoop, true
 	}

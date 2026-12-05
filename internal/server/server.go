@@ -25,6 +25,7 @@ import (
 
 	"github.com/novapixel1010/outpost-hub/internal/addons"
 	"github.com/novapixel1010/outpost-hub/internal/auth"
+	"github.com/novapixel1010/outpost-hub/internal/beaconcal"
 	"github.com/novapixel1010/outpost-hub/internal/caddy"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/donetick"
@@ -71,6 +72,8 @@ type Server struct {
 	weather addons.WeatherProvider
 	// donetick caches the Donetick add-on's top tasks.
 	donetick *donetick.Cache
+	// calendar caches the months the Time & Date calendar shows.
+	calendar *beaconcal.Cache
 }
 
 // New wires routes and parses the embedded templates. db holds the
@@ -82,6 +85,10 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.donetick = donetick.NewCache(&http.Client{Timeout: donetick.Timeout})
 	s.donetick.OnError = func(base string, err error) {
 		s.log.Warn("donetick: couldn't load tasks", "url", base, "err", err)
+	}
+	s.calendar = beaconcal.NewCache(&http.Client{Timeout: beaconcal.Timeout})
+	s.calendar.OnError = func(base string, err error) {
+		s.log.Warn("beaconcal: couldn't load events", "url", base, "err", err)
 	}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"iconURL":        s.iconURL,
@@ -133,6 +140,7 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.Handle("GET /api/addons", protected(s.handleGetAddons))
 	s.mux.Handle("PUT /api/addons", protected(s.handleSaveAddons))
 	s.mux.Handle("POST /api/addons", protected(s.handleSaveAddons))
+	s.mux.HandleFunc("GET /api/addons/calendar", s.handleCalendar)
 	s.mux.HandleFunc("GET "+themesPath+"{slug}/{file}", s.handleThemeFile)
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)

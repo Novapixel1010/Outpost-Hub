@@ -81,7 +81,19 @@ over the config file.
   `clock_format`: `auto`, `12h` or `24h`; `donetick_enabled`;
   `donetick_url`; `donetick_token`, where leaving it out keeps the saved
   one and `""` removes it). With Donetick on, the answer includes
-  `donetick_check`, the result of asking Donetick right away
+  `donetick_check`, the result of asking Donetick right away. Calendar
+  sync uses `calendar_sync_enabled`, `calendar_url` and `calendar_api_key`
+  (kept or removed like the Donetick token; `GET` only says
+  `calendar_api_key_set`), and with it on the answer includes
+  `calendar_check`
+- `GET /api/addons/calendar?month=YYYY-MM&tz=Area/City`: one month of
+  events from BeaconCal by local date, for the Time & Date calendar (see
+  [Add-ons](#admin-panel)); `month` defaults to the current one, and
+  `offset` (minutes east of UTC) can stand in for `tz`. The answer is
+  `{"month", "tz", "days": {"2026-12-05": [{"title", "time", "all_day",
+  "start", "end", "part"}]}, "status": "ok"|"error", "error"}`. It's public
+  like the dashboard, but `404` while calendar sync is off, and it never
+  contains the API key
 - `GET /api/themes`: lists the installed themes and the saved choice;
   `POST /api/themes`: uploads one (multipart field `file`, a `.css` or
   `.zip`, with optional `slug` and `name`; see [Themes](#themes))
@@ -126,7 +138,9 @@ Two files in the same folder (`/data` in Docker):
     `addon_donetick_token` (the Donetick API token, so treat
     `dashboard.db` and its backups as secrets when it's set), `rive_loop`
     (card animation playback; default empty = the theme's default, else
-    `visible`).
+    `visible`), `addon_calendar_sync_enabled` (default `0`),
+    `addon_calendar_url`, `addon_calendar_api_key` (the BeaconCal API key,
+    a secret too; schema version 10).
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`,
     `rive_asset` (default empty), `rive_trigger` (default `hover`; replaced
@@ -295,6 +309,37 @@ the panel. These settings are in `dashboard.db`, and backups include them
   to the server; the script is only downloaded while it's on. On narrow
   screens or with a long title it wraps under the title. Its colours come
   from the theme (`--surface`, `--text`, `--muted`, `--border`).
+  - **Calendar sync**, under Time format: clicking (or pressing Enter or
+    Space on) the time opens a month calendar below it, with dots on the
+    days that have events in a [BeaconCal](https://github.com/Novapixel1010/BeaconCal)
+    server. **‹** and **›** change the month, arrow keys move between
+    days, clicking a day lists its events, and Escape or a click outside
+    closes it. Enter BeaconCal's **API URL** (for example
+    `https://cal.example.com`) and an **API Key** (in BeaconCal: Admin →
+    API Keys; it only needs to read the calendars you want shown). Saving
+    asks BeaconCal straight away and says on how many days this month it
+    found events. Details:
+    - Outpost Hub reads `GET <API URL>/api/v1/events?start=…&end=…` with
+      `Authorization: Bearer <key>`, on the server: the key never appears
+      in the page, in any API answer or in the log, and the key field
+      shows *Saved* once it is (**Remove saved key** deletes it).
+    - The browser sends its time zone, so events land on the visitor's
+      local dates: a 03:30 UTC call is on the 4th in New York and the 5th
+      in Tokyo. All-day events keep their dates in every time zone, and
+      events that span days get a dot on each day (*From 18:00*, *All
+      day*, *Until 10:00*). Times are shown in the chosen time format.
+    - Each month is cached for 45 seconds (failures for 15), with one
+      request to BeaconCal at a time per month however many people look.
+      Requests time out after 4 seconds and answers over 4 MB are refused.
+    - If BeaconCal can't be reached, refuses the key or answers with
+      something unexpected, the calendar still opens, without dots, and
+      shows a short note (the reason only when you're signed in).
+    - The popover is about 340 pixels wide on computers, and on phones at
+      most 92% of the screen wide and 70% high, kept inside the screen.
+      Its colours come from the theme (`--surface`, `--accent`,
+      `--badge-text`, `--border`, `--muted`).
+    - With calendar sync off (or Time & Date off), the time is plain text
+      again and the calendar endpoint answers `404`.
 - **Donetick**: the top 3 tasks from a [Donetick](https://donetick.com)
   server, in a short list titled *Important tasks that need to get done*
   right above the first group, with a link to open Donetick. Enter
@@ -703,6 +748,7 @@ internal/config/   TOML schema, thread-safe store, default file, atomic writes
 internal/store/    SQLite dashboard database: schema, import, backup, restore
 internal/addons/   header add-ons: the list, and the weather provider interface
 internal/donetick/ Donetick API client: fetch, top-3 order, cache
+internal/beaconcal/ BeaconCal API client: fetch, events by local date, cache
 internal/caddy/    admin API client, cached host discovery
 internal/service/  merges discovered hosts with overrides, groups and sorts
 internal/server/   net/http routes, templates, JSON API, health check

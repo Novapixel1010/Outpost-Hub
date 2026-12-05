@@ -465,10 +465,26 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 // base_theme, with "classic" for the default, and no snow setting), v3
 // before themes and card animations, v2 before enable_rive, v1 before the
 // Caddy address.
+// v9 turns a current database into a schema version 9 one (no calendar
+// sync).
+func v9(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`ALTER TABLE settings DROP COLUMN addon_calendar_sync_enabled`,
+		`ALTER TABLE settings DROP COLUMN addon_calendar_url`,
+		`ALTER TABLE settings DROP COLUMN addon_calendar_api_key`,
+		`PRAGMA user_version = 9`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 // v8 turns a current database into a schema version 8 one (no playback
 // modes).
 func v8(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = v9(t, data)
 	for _, stmt := range []string{
 		`ALTER TABLE settings DROP COLUMN rive_loop`,
 		`ALTER TABLE services DROP COLUMN rive_loop`,
@@ -1054,6 +1070,60 @@ func TestDonetickSettings(t *testing.T) {
 	want.ClockEnabled, want.ClockFormat = true, config.Clock24h
 	if a := db.Get().Addons; a != want {
 		t.Fatalf("after v6 restore: %v", a)
+	}
+}
+
+func TestCalendarSettings(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if a := db.Get().Addons; a.CalendarSyncEnabled || a.CalendarURL != "" || a.CalendarAPIKey != "" {
+		t.Fatalf("defaults: %v", a)
+	}
+	cal := config.Addons{ClockEnabled: true, ClockFormat: config.ClockAuto, CalendarSyncEnabled: true,
+		CalendarURL: "https://cal.example", CalendarAPIKey: "bcal_ro_secret"}
+	setAddons(t, db, cal)
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if a := db.Get().Addons; a != cal {
+		t.Fatalf("after restart: %v", a)
+	}
+	if s := fmt.Sprintf("%v %+v %#v", cal, cal, cal); strings.Contains(s, "bcal_ro_secret") {
+		t.Fatalf("key printed: %s", s)
+	}
+
+	snap := backupBytes(t, db)
+	setAddons(t, db, config.Addons{ClockFormat: config.ClockAuto})
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if a := db.Get().Addons; a != cal {
+		t.Fatalf("after restore: %v", a)
+	}
+
+	// A version 9 backup has no calendar settings: the current ones stay.
+	setAddons(t, db, config.Addons{ClockFormat: config.Clock24h})
+	old := v9(t, backupBytes(t, db))
+	setAddons(t, db, cal)
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	want := cal
+	want.ClockEnabled, want.ClockFormat = false, config.Clock24h
+	if a := db.Get().Addons; a != want {
+		t.Fatalf("after v9 restore: %v", a)
+	}
+
+	// Upgrading a version 9 file adds the columns, off.
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	if a := db.Get().Addons; ver != schemaVersion || a.CalendarSyncEnabled || a.CalendarURL != "" || a.ClockFormat != config.Clock24h {
+		t.Fatalf("after upgrade: v%d %v", ver, a)
 	}
 }
 

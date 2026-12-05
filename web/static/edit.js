@@ -1359,6 +1359,13 @@
     var dtOptions = form.querySelector('[data-role="donetick-options"]');
     var dtClear = form.querySelector('[data-role="donetick-clear"]');
     var dtCheck = form.querySelector('[data-role="donetick-check"]');
+    var calSection = form.querySelector('[data-role="calendar-section"]');
+    var calOn = form.elements.calendar_sync_enabled;
+    var calURL = form.elements.calendar_url;
+    var calKey = form.elements.calendar_api_key;
+    var calOptions = form.querySelector('[data-role="calendar-options"]');
+    var calClear = form.querySelector('[data-role="calendar-clear"]');
+    var calCheck = form.querySelector('[data-role="calendar-check"]');
     var submit = form.querySelector('[data-role="submit"]');
     var status = form.querySelector('[data-role="status"]');
     var error = form.querySelector('[data-role="error"]');
@@ -1366,7 +1373,8 @@
     var shown = { clock: clock.checked, format: format.value };
     // Donetick's settings come from GET /api/addons (they're not in the
     // page markup, which everyone can see).
-    var saved = { clock: clock.checked, format: format.value, dtOn: false, dtURL: "", dtTokenSet: false };
+    var saved = { clock: clock.checked, format: format.value, dtOn: false, dtURL: "", dtTokenSet: false,
+      calOn: false, calURL: "", calKeySet: false };
 
     function say(msg) { status.textContent = msg; }
     function fail(msg) { error.textContent = msg; error.hidden = !msg; }
@@ -1375,6 +1383,15 @@
       options.classList.toggle("is-off", !clock.checked);
       format.disabled = !clock.checked;
       dtOptions.classList.toggle("is-off", !dtOn.checked);
+      // Calendar sync lives in the Time & Date pill: only with the clock on.
+      calSection.classList.toggle("is-off", !clock.checked);
+      calOn.disabled = !clock.checked;
+      calOptions.classList.toggle("is-off", !clock.checked || !calOn.checked);
+    }
+    function showCalCheck(msg, bad) {
+      calCheck.textContent = msg || "";
+      calCheck.hidden = !msg;
+      calCheck.classList.toggle("is-bad", !!bad);
     }
     function showCheck(msg, bad) {
       dtCheck.textContent = msg || "";
@@ -1389,12 +1406,18 @@
       dtToken.value = ""; // never shown again once saved
       dtToken.placeholder = saved.dtTokenSet ? "Saved — leave blank to keep it" : "Paste the API token";
       dtClear.hidden = !saved.dtTokenSet;
+      calOn.checked = saved.calOn;
+      calURL.value = saved.calURL;
+      calKey.value = ""; // never shown again once saved
+      calKey.placeholder = saved.calKeySet ? "Saved — leave blank to keep it" : "Paste the BeaconCal API key";
+      calClear.hidden = !saved.calKeySet;
       sync();
     }
     function take(d) {
       saved = {
         clock: !!d.clock_enabled, format: d.clock_format || "auto",
-        dtOn: !!d.donetick_enabled, dtURL: d.donetick_url || "", dtTokenSet: !!d.donetick_token_set
+        dtOn: !!d.donetick_enabled, dtURL: d.donetick_url || "", dtTokenSet: !!d.donetick_token_set,
+        calOn: !!d.calendar_sync_enabled, calURL: d.calendar_url || "", calKeySet: !!d.calendar_api_key_set
       };
     }
     function reportCheck(c) {
@@ -1404,6 +1427,15 @@
           : "Connected to Donetick: " + c.tasks + " open task" + (c.tasks === 1 ? "" : "s") + ", showing the top " + c.shown + ".");
       } else {
         showCheck("Saved, but Donetick didn’t work: " + c.error + ". The dashboard leaves the tasks out until it does.", true);
+      }
+    }
+    function reportCalCheck(c) {
+      if (!c) { showCalCheck(""); return; }
+      if (c.ok) {
+        showCalCheck(c.days === 0 ? "Connected to BeaconCal. No events this month."
+          : "Connected to BeaconCal: events on " + c.days + " day" + (c.days === 1 ? "" : "s") + " this month.");
+      } else {
+        showCalCheck("Saved, but BeaconCal didn’t work: " + c.error + ". The calendar opens without event dots until it does.", true);
       }
     }
     // put saves body and refreshes the form from the answer.
@@ -1424,8 +1456,11 @@
             take(d);
             reset();
             reportCheck(d.donetick_check);
+            reportCalCheck(d.calendar_check);
             var clockChanged = saved.clock !== shown.clock || (saved.clock && saved.format !== shown.format);
             var dtChanged = saved.dtOn !== before.dtOn || (saved.dtOn && (saved.dtURL !== before.dtURL || "donetick_token" in body));
+            var calChanged = saved.calOn !== before.calOn || (saved.calOn && (saved.calURL !== before.calURL || "calendar_api_key" in body));
+            if (calChanged) clockChanged = true;
             if (clockChanged || dtChanged) reloadOnClose = true;
             if (state && state.version === d.previous_version) state.version = d.version;
             say("Saved." + (clockChanged || dtChanged
@@ -1461,6 +1496,12 @@
       if (!window.confirm("Remove the saved Donetick token? The tasks stop showing until you add one again.")) return;
       put({ donetick_enabled: false, donetick_token: "" });
     });
+    calOn.addEventListener("change", function () { sync(); say(""); fail(""); showCalCheck(""); });
+    [calURL, calKey].forEach(function (el) { el.addEventListener("input", function () { say(""); fail(""); }); });
+    calClear.addEventListener("click", function () {
+      if (!window.confirm("Remove the saved BeaconCal API key? The calendar turns off until you add one again.")) return;
+      put({ calendar_sync_enabled: false, calendar_api_key: "" });
+    });
     format.addEventListener("change", function () { say(""); fail(""); });
     sync();
 
@@ -1469,12 +1510,22 @@
       var body = { clock_enabled: clock.checked, clock_format: format.value, donetick_enabled: dtOn.checked, donetick_url: dtURL.value.trim() };
       var token = dtToken.value.trim();
       if (token) body.donetick_token = token;
+      body.calendar_sync_enabled = calOn.checked;
+      body.calendar_url = calURL.value.trim();
+      var key = calKey.value.trim();
+      if (key) body.calendar_api_key = key;
+      if (calOn.checked && clock.checked) {
+        if (!body.calendar_url) { fail("Enter BeaconCal’s API URL to turn calendar sync on."); calURL.focus(); return; }
+        if (!/^https?:\/\//i.test(body.calendar_url)) { fail("BeaconCal’s API URL must start with http:// or https://."); calURL.focus(); return; }
+        if (!key && !saved.calKeySet) { fail("Paste a BeaconCal API key to turn calendar sync on."); calKey.focus(); return; }
+      }
       if (dtOn.checked) {
         if (!body.donetick_url) { fail("Enter Donetick’s address to turn it on."); dtURL.focus(); return; }
         if (!/^https?:\/\//i.test(body.donetick_url)) { fail("Donetick’s address must start with http:// or https://."); dtURL.focus(); return; }
         if (!token && !saved.dtTokenSet) { fail("Paste a Donetick API token to turn it on."); dtToken.focus(); return; }
       }
       if (dtOn.checked) showCheck("Checking Donetick…");
+      if (calOn.checked) showCalCheck("Checking BeaconCal…");
       put(body);
     });
 
@@ -1483,6 +1534,7 @@
       say("");
       fail("");
       showCheck("");
+      showCalCheck("");
     });
   }
 
