@@ -10,9 +10,10 @@
 // Instances:
 //   - the header badge: #brand-mark[data-badge], state machine "status"
 //     with bool inputs "hover" and "warning" (Caddy can't be reached);
-//   - card characters: li.card[data-rive], state machine "card" with the
-//     bool input "active", set while the card is hovered or focused (per
-//     its data-rive-trigger: hover, focus or always).
+//   - card characters: li.card[data-rive], state machine "card" (or the
+//     card's data-rive-state) with the bool input "active", set per the
+//     card's data-rive-loop: while on screen (visible), hovered or focused
+//     (hover), focused (focus) or always. Off-screen cards stop drawing.
 // Files driven by data binding instead of state machine inputs (such as
 // HyperNova's robot1) work too: each file's default view model instance is
 // bound, and a value is set on the input of that name if there is one,
@@ -267,32 +268,78 @@
   // RIVE CARD ANIMATION HOOK: Attach per-card .riv animation here (e.g., Movies/Jellyfin character pop-up)
   //
   // Every card the server marked with data-rive (a URL under /rive/cards/
-  // or /rive/custom/, set per card in Edit mode) gets one instance. Its
-  // canvas sits above the card's top edge (see .card-rive in style.css)
-  // and ignores the pointer, so clicking the card opens the service as
-  // usual. The "active" input is true while the card is hovered or
-  // focused (data-rive-trigger "hover"), only focused ("focus"), or
-  // always ("always"). A custom .riv without a "card" state machine or an
-  // "active" input still works: its first animation shows while active.
+  // or /rive/custom/, set per card in Edit mode, on services and custom
+  // cards alike) gets one instance. Its canvas sits above the card's top
+  // edge (see .card-rive in style.css) and ignores the pointer, so clicking
+  // the card opens its link as usual and search still hides it.
+  //
+  // data-rive-loop is the card's playback mode, already resolved on the
+  // server (the card's own choice, else the theme-level one):
+  //   visible  the "active" input is on while the card is on screen;
+  //   hover    on while the card is pointed at or focused;
+  //   focus    on only while it has keyboard focus;
+  //   always   on all the time, also off screen.
+  // Except for "always", a card's animation isn't even downloaded until
+  // the card comes near the viewport, and it stops drawing frames as soon
+  // as the card scrolls out of view (IntersectionObserver), so long pages
+  // don't burn a phone's battery. data-rive-state names the state machine
+  // ("card" by default). A .riv without it, or without an "active" input,
+  // still works: its first animation shows while active.
+  var NEAR = "120px 0px"; // start loading a little before a card scrolls in
+
   function setupCards() {
     var cards = document.querySelectorAll("li.card[data-rive]");
+    var io = null;
+    if ("IntersectionObserver" in window) {
+      io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (e) {
+          var inst = e.target.riveInstance;
+          if (inst) inst.setOnScreen(e.isIntersecting);
+        });
+      }, { rootMargin: NEAR });
+    }
     Array.prototype.forEach.call(cards, function (card) {
+      var loop = card.dataset.riveLoop || "visible";
       var inst = new Instance(card, {
         url: card.dataset.rive,
-        machine: "card",
+        machine: card.dataset.riveState || "card",
         canvasClass: "card-rive",
-        trigger: card.dataset.riveTrigger || "hover"
+        trigger: loop
       });
+      // Without IntersectionObserver every card counts as on screen.
+      inst.onScreen = !io || loop === "always";
+      inst.seen = inst.onScreen; // came near the viewport at least once
+      inst.interacting = false; // hovered or focused, per the mode
+
+      var baseStart = inst.start;
+      inst.start = function () {
+        if (!this.seen) return; // loads once it comes near the viewport
+        baseStart.call(this);
+      };
       inst.drawn = function () {
         // With an "active" input the hidden pose is blank, so the canvas
         // can stay visible; otherwise it shows only while active.
         if (this.canvas && (this.has("active") || this.wanted.active)) this.canvas.classList.add("is-live");
+        if (!this.drawing()) this.pauseSoon(100);
       };
-      inst.activate = function (on) {
+      // drawing tells whether frames should be drawn now.
+      inst.drawing = function () {
+        if (this.trigger === "always") return true;
+        if (!this.onScreen) return false;
+        return this.trigger === "visible" || this.interacting;
+      };
+      inst.pauseSoon = function (ms) {
+        var self = this;
+        clearTimeout(this.pauseTimer);
+        this.pauseTimer = setTimeout(function () {
+          if (!self.drawing() && self.anim) { try { self.anim.pause(); } catch (e) {} }
+        }, ms);
+      };
+      inst.refresh = function () {
+        var on = this.drawing();
         if (!!this.wanted.active === on) return;
         this.set("active", on);
         this.set("happy", on);
-        var self = this;
         clearTimeout(this.pauseTimer);
         if (!this.anim) return;
         if (on) {
@@ -301,34 +348,42 @@
           if (this.canvas) this.canvas.classList.add("is-live");
         } else {
           if (!this.has("active") && this.canvas) this.canvas.classList.remove("is-live");
-          // Let it sink out of sight, then stop drawing frames.
-          this.pauseTimer = setTimeout(function () {
-            if (!self.wanted.active && self.anim) { try { self.anim.pause(); } catch (e) {} }
-          }, HIDE_PAUSE_MS);
+          // On screen, let it sink out of sight first; off screen nobody
+          // sees it, so stop drawing frames right away.
+          if (this.onScreen) this.pauseSoon(HIDE_PAUSE_MS);
+          else { try { this.anim.pause(); } catch (e) {} }
         }
+      };
+      inst.setOnScreen = function (v) {
+        if (this.trigger === "always") return;
+        this.onScreen = v;
+        if (v && !this.seen) {
+          this.seen = true;
+          if (allowed()) this.start();
+        }
+        this.refresh();
       };
       var baseBind = inst.bindInputs;
       inst.bindInputs = function () {
         baseBind.call(this);
-        if (!this.wanted.active) {
-          var self = this;
-          // Nothing to show yet: pause after the hidden pose has drawn.
-          clearTimeout(this.pauseTimer);
-          this.pauseTimer = setTimeout(function () {
-            if (!self.wanted.active && self.anim) { try { self.anim.pause(); } catch (e) {} }
-          }, 100);
-        }
+        // Nothing to show yet: pause after the hidden pose has drawn.
+        if (!this.drawing()) this.pauseSoon(100);
       };
-      inst.wanted.active = inst.trigger === "always";
+      inst.wanted.active = inst.drawing();
       bindTrigger(card, inst);
+      card.riveInstance = inst;
+      if (io && loop !== "always") io.observe(card);
       instances.push(inst);
     });
   }
 
   function bindTrigger(card, inst) {
-    if (inst.trigger === "always") return;
+    if (inst.trigger !== "hover" && inst.trigger !== "focus") return;
     var hovered = false, focused = false;
-    function update() { inst.activate(focused || (inst.trigger === "hover" && hovered)); }
+    function update() {
+      inst.interacting = focused || (inst.trigger === "hover" && hovered);
+      inst.refresh();
+    }
     if (inst.trigger === "hover") {
       card.addEventListener("pointerenter", function (e) { if (e.pointerType !== "touch") { hovered = true; update(); } });
       card.addEventListener("pointerleave", function () { hovered = false; update(); });

@@ -260,6 +260,19 @@
           </select>
         </label>
         <p id="rive-theme-hint" class="field-hint">The animated header badge. Card characters are chosen per card in Edit mode (✨).</p>
+        <label class="field">
+          <span>Card animation playback <span class="tag tag-rive" title="Only applies while Rive animations are enabled">Requires Rive</span></span>
+          <select name="rive_loop" aria-describedby="rive-loop-hint">
+            <option value="" {{if eq .RiveLoop ""}}selected{{end}} data-role="rive-loop-theme">Theme default ({{riveLoopLabel .ThemeRiveLoop}})</option>
+            {{- range .RiveLoops}}
+            <option value="{{.}}" {{if eq . $.RiveLoop}}selected{{end}}>{{riveLoopLabel .}}</option>
+            {{- end}}
+          </select>
+        </label>
+        <p id="rive-loop-hint" class="field-hint">How card characters play unless a card picks its own (✨ in Edit mode).
+          <strong>While on screen</strong> loops each card only while it’s visible and pauses it when it scrolls away,
+          which keeps phones smooth and saves battery. <strong>Always</strong> keeps drawing even off screen.
+          Devices set to reduce motion never play animations.</p>
       </div>
     </fieldset>
     <p class="icon-status" data-role="status" role="status"></p>
@@ -489,7 +502,7 @@
   </form>
 </dialog>
 
-<dialog id="rive-dialog" class="icon-dialog rive-dialog" aria-labelledby="rive-dialog-title">
+<dialog id="rive-dialog" class="icon-dialog rive-dialog" aria-labelledby="rive-dialog-title" data-theme-loop="{{.RiveLoopInEffect}}">
   <form method="dialog">
     <h2 id="rive-dialog-title">Animation for <span data-role="name"></span></h2>
     <p class="callout-warn" data-role="off-note" hidden>Rive animations are off (Admin panel → Theme), so this
@@ -507,10 +520,28 @@
       <code>active</code> to show and hide it; otherwise its first animation plays while active.
       Uploading a file with the same name swaps it on every card using it. Files are kept in
       <code data-role="folder">the data folder’s rive/ folder</code>.</p>
-    <label class="field">
-      <span>Plays</span>
-      <select data-role="trigger"></select>
-    </label>
+    <div class="rive-card-options" data-role="options">
+      <label class="check">
+        <input type="checkbox" data-role="enabled">
+        <span>Play this card’s animation</span>
+      </label>
+      <label class="field">
+        <span>Plays</span>
+        <select data-role="loop" aria-describedby="rive-loop-card-hint">
+          <option value="" data-role="theme-loop">Like the theme</option>
+          <option value="visible">While on screen</option>
+          <option value="hover">On hover or keyboard focus</option>
+          <option value="focus">On keyboard focus only</option>
+          <option value="always">Always, even off screen</option>
+        </select>
+      </label>
+      <p id="rive-loop-card-hint" class="icon-hint">“Like the theme” follows Admin panel → Theme → Card animation playback.
+        Off-screen cards pause unless set to Always.</p>
+      <label class="field">
+        <span>State machine <span class="field-optional">(optional)</span></span>
+        <input type="text" data-role="state" maxlength="64" placeholder="card" autocomplete="off" spellcheck="false">
+      </label>
+    </div>
     <p class="icon-status" data-role="status" role="status"></p>
     <p class="edit-error" data-role="error" role="alert" hidden></p>
     <div class="dialog-actions">
@@ -556,7 +587,7 @@
       {{- /* RIVE CARD ANIMATION SLOT: a card with a .riv animation (set in Edit mode, ✨) gets
            data-rive / data-rive-trigger; motion.js adds the canvas. Cards without one get nothing. */}}
       <li class="card{{if .Custom}} is-custom{{end}}" data-search="{{.Name}} {{.Description}} {{if .Custom}}{{.Domain}} {{.URL}}{{else}}{{.Host}}{{end}} {{.Group}}"
-        {{- with index $.RiveCards .Host}} data-rive="{{.URL}}" data-rive-trigger="{{.Trigger}}"{{end}}>
+        {{- with index $.RiveCards .Host}} data-rive="{{.URL}}" data-rive-loop="{{.Loop}}" data-rive-state="{{.State}}"{{end}}>
         <!-- RIVE CARD ANIMATION SLOT -->
         <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">
           <span class="icon" data-letter="{{initial .Name}}">

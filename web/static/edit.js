@@ -143,7 +143,8 @@
   function item(s) {
     return {
       host: s.host, name: s.name, origName: s.name, icon: s.icon || "", iconRef: s.icon_ref || "", iconChanged: false,
-      riveAsset: s.rive_asset || "", riveTrigger: s.rive_trigger || "hover", riveChanged: false,
+      riveAsset: s.rive_asset || "", riveLoop: s.rive_loop || "", riveEnabled: s.rive_enabled !== false,
+      riveState: s.rive_state || "", riveChanged: false,
       description: s.description || "", group: s.group,
       custom: !!s.custom, id: s.id || "", url: s.url || "", domain: s.domain || ""
     };
@@ -434,7 +435,8 @@
       el("div", { class: "card-controls" }, [
         iconButton("↑", "Move “" + it.name + "” up", "up:" + it.host, i === 0, function () { shift(it.host, -1); }),
         iconButton("↓", "Move “" + it.name + "” down", "down:" + it.host, i === g.items.length - 1, function () { shift(it.host, 1); }),
-        it.custom ? cardEditButton(it) : riveButton(it),
+        riveButton(it),
+        it.custom ? cardEditButton(it) : null,
         select,
         hide
       ])
@@ -1076,13 +1078,14 @@
     var snowSel = form.elements.snow_enabled;
     var box = form.elements.enable_rive;
     var select = form.elements.rive_theme;
+    var loopSel = form.elements.rive_loop;
     var dependent = dialogPart(adminDlg, "rive-dependent");
     var submit = form.querySelector('[data-role="submit"]');
     var status = form.querySelector('[data-role="status"]');
     var error = form.querySelector('[data-role="error"]');
     var root = document.documentElement;
     var themes = {}; // slug -> theme info from /api/themes
-    var saved = { theme: list.dataset.current || "default", snow: snowSel.value, rive: box.checked, pack: select.value };
+    var saved = { theme: list.dataset.current || "default", snow: snowSel.value, rive: box.checked, pack: select.value, loop: loopSel ? loopSel.value : "" };
     var initialHref = themeLink() ? themeLink().getAttribute("href") : "";
     var savedHref = initialHref;
     var showingSnow = document.body.dataset.snow === "on"; // what this page loaded with
@@ -1100,6 +1103,7 @@
     function syncRive() {
       dependent.classList.toggle("is-off", !box.checked);
       select.disabled = !box.checked;
+      if (loopSel) loopSel.disabled = !box.checked;
     }
     // Swap the theme stylesheet: a live preview that only this browser sees.
     function preview(href, slug) {
@@ -1117,6 +1121,15 @@
       root.dataset.themeSlug = slug;
     }
     function hrefFor(slug) { return themes[slug] ? themes[slug].url : savedHref; }
+    // "Theme default (…)" names what the selected theme does.
+    function syncLoopLabel() {
+      var opt = loopSel && loopSel.querySelector('[data-role="rive-loop-theme"]');
+      var t = themes[current()];
+      if (!opt || !t) return;
+      var mode = t.rive_loop || "visible";
+      var other = loopSel.querySelector('option[value="' + mode + '"]');
+      opt.textContent = "Theme default (" + (other ? other.textContent : mode) + ")";
+    }
     function snowFor(slug, sel) {
       if (sel === "on") return true;
       if (sel === "off") return false;
@@ -1127,7 +1140,9 @@
       snowSel.value = saved.snow;
       box.checked = saved.rive;
       select.value = saved.pack;
+      if (loopSel) loopSel.value = saved.loop;
       preview(savedHref, saved.theme);
+      syncLoopLabel();
       syncRive();
     }
 
@@ -1194,6 +1209,7 @@
             render(d);
             radios().forEach(function (r) { r.checked = r.value === (themes[pick] ? pick : saved.theme); });
             preview(hrefFor(current()), current());
+            syncLoopLabel();
           });
         })
         .catch(function (err) {
@@ -1205,19 +1221,24 @@
     list.addEventListener("change", function (e) {
       if (!e.target || e.target.name !== "theme") return;
       preview(hrefFor(current()), current()); // Cancel/close without saving reverts it
+      syncLoopLabel();
       say(current() !== saved.theme ? "Previewing. Save to make it everyone’s." : "");
       fail("");
     });
     snowSel.addEventListener("change", function () { say(""); fail(""); });
     box.addEventListener("change", function () { syncRive(); say(""); fail(""); });
     select.addEventListener("change", function () { say(""); fail(""); });
+    if (loopSel) loopSel.addEventListener("change", function () { say(""); fail(""); });
     syncRive();
 
     form.addEventListener("submit", function (e) {
       e.preventDefault();
       var snow = snowSel.value === "on" ? true : snowSel.value === "off" ? false : null;
       var body = { theme: current(), snow_enabled: snow, enable_rive: box.checked };
-      if (box.checked) body.rive_theme = select.value;
+      if (box.checked) {
+        body.rive_theme = select.value;
+        if (loopSel) body.rive_loop = loopSel.value;
+      }
       submit.disabled = true;
       fail("");
       say("Saving…");
@@ -1230,13 +1251,14 @@
           if (r.status === 401) { say(""); reauth(); return; }
           return r.json().catch(function () { return {}; }).then(function (d) {
             if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
-            var riveChanged = !!d.enable_rive !== saved.rive || (d.enable_rive && d.rive_theme !== saved.pack);
+            var riveChanged = !!d.enable_rive !== saved.rive || (d.enable_rive && (d.rive_theme !== saved.pack || (d.rive_loop || "") !== saved.loop));
             var snowChanged = !!d.snow !== showingSnow;
             saved = {
               theme: d.theme,
               snow: d.snow_enabled === true ? "on" : d.snow_enabled === false ? "off" : "theme",
               rive: !!d.enable_rive,
-              pack: d.rive_theme
+              pack: d.rive_theme,
+              loop: d.rive_loop || ""
             };
             savedHref = hrefFor(d.theme);
             riveEnabled = saved.rive;
@@ -1765,17 +1787,19 @@
   // pick another animation, or upload a .riv. Uploading a file with the
   // same name as an existing one replaces it on every card that uses it.
   // Uploads are kept in <data dir>/rive. Saved per card as rive_asset
-  // ("movie-watcher.riv" built in, "custom:<file>.riv" uploaded) and
-  // rive_trigger (hover, focus or always).
+  // ("movie-watcher.riv" built in, "custom:<file>.riv" uploaded),
+  // rive_loop ("" = like the theme, visible, hover, focus or always),
+  // rive_enabled and rive_state (the state machine; "" = "card"). Works
+  // the same on custom cards.
 
   var riveDlg = null, riveItem = null, riveSeq = 0, riveList = null;
-  var TRIGGERS = { hover: "On hover or keyboard focus", focus: "On keyboard focus only", always: "Always" };
+  var LOOPS = { visible: "While on screen", hover: "On hover or focus", focus: "On keyboard focus", always: "Always", disabled: "Off" };
 
   function riveButton(it) {
-    var label = "Animation for “" + it.name + "”" + (it.riveAsset ? ": " + riveLabel(it.riveAsset) : "");
+    var label = "Animation for “" + it.name + "”" + (it.riveAsset ? ": " + riveLabel(it.riveAsset) + (it.riveEnabled === false ? " (off)" : "") : "");
     var b = iconButton("✨", label, "rive:" + it.host, false, function () { openRiveDialog(it); });
     b.classList.add("rive-btn");
-    if (it.riveAsset) b.classList.add("is-set");
+    if (it.riveAsset && it.riveEnabled !== false) b.classList.add("is-set");
     return b;
   }
 
@@ -1788,7 +1812,11 @@
     var out = {};
     state.groups.concat([{ items: state.hidden }]).forEach(function (g) {
       g.items.forEach(function (it) {
-        if (it.riveChanged) out[it.host] = { asset: it.riveAsset, trigger: it.riveAsset ? it.riveTrigger : "" };
+        if (it.riveChanged) {
+          out[it.host] = it.riveAsset
+            ? { asset: it.riveAsset, loop: it.riveLoop, enabled: it.riveEnabled, state: it.riveState }
+            : { asset: "", loop: "" };
+        }
       });
     });
     return out;
@@ -1805,12 +1833,11 @@
   function setupRiveDialog() {
     riveDlg = document.getElementById("rive-dialog");
     if (!riveDlg) return;
-    var trig = rpart("trigger");
-    Object.keys(TRIGGERS).forEach(function (k) { trig.appendChild(el("option", { value: k }, TRIGGERS[k])); });
     rpart("asset").addEventListener("change", function () {
-      trig.disabled = !rpart("asset").value;
+      syncRiveOptions();
       riveError("");
     });
+    rpart("enabled").addEventListener("change", syncRiveOptions);
     rpart("file").addEventListener("change", function () {
       var f = rpart("file").files[0];
       if (f) uploadRive(f);
@@ -1818,10 +1845,19 @@
     rpart("apply").addEventListener("click", function () {
       if (!riveItem) return;
       var asset = rpart("asset").value;
-      var trigger = asset ? trig.value : "hover";
-      if (asset !== riveItem.riveAsset || (asset && trigger !== riveItem.riveTrigger)) {
+      var loop = asset ? rpart("loop").value : "";
+      var enabled = !asset || rpart("enabled").checked;
+      var st = asset ? rpart("state").value.trim() : "";
+      if (st && !/^[A-Za-z0-9 _-]{1,64}$/.test(st)) {
+        riveError("The state machine name may only use letters, digits, spaces, - and _.");
+        rpart("state").focus();
+        return;
+      }
+      if (asset !== riveItem.riveAsset || (asset && (loop !== riveItem.riveLoop || enabled !== riveItem.riveEnabled || st !== riveItem.riveState))) {
         riveItem.riveAsset = asset;
-        riveItem.riveTrigger = trigger;
+        riveItem.riveLoop = loop;
+        riveItem.riveEnabled = enabled;
+        riveItem.riveState = st;
         riveItem.riveChanged = true;
         riveDlg.close("apply");
       } else {
@@ -1840,6 +1876,16 @@
     });
   }
 
+  // The playback options only apply with an animation, and the mode and
+  // state machine only while it's on.
+  function syncRiveOptions() {
+    var has = !!rpart("asset").value;
+    var on = rpart("enabled").checked;
+    rpart("options").classList.toggle("is-off", !has);
+    rpart("enabled").disabled = !has;
+    rpart("loop").disabled = rpart("state").disabled = !has || !on;
+  }
+
   function openRiveDialog(it) {
     if (!riveDlg || typeof riveDlg.showModal !== "function") return;
     riveItem = it;
@@ -1849,9 +1895,12 @@
     rpart("status").textContent = "";
     rpart("off-note").hidden = riveEnabled;
     riveError("");
-    rpart("trigger").value = it.riveTrigger || "hover";
-    rpart("trigger").disabled = !it.riveAsset;
+    rpart("loop").value = it.riveLoop || "";
+    rpart("enabled").checked = it.riveEnabled !== false;
+    rpart("state").value = it.riveState || "";
+    rpart("theme-loop").textContent = "Like the theme (" + (LOOPS[riveDlg.dataset.themeLoop] || LOOPS.visible).toLowerCase() + ")";
     fillRiveOptions(it.riveAsset);
+    syncRiveOptions();
     riveDlg.showModal();
     loadRiveList(it.riveAsset);
   }
@@ -1892,7 +1941,7 @@
         if (!d || my !== riveSeq) return;
         riveList = d;
         fillRiveOptions(select);
-        rpart("trigger").disabled = !rpart("asset").value;
+        syncRiveOptions();
         rpart("folder").textContent = d.folder;
       })
       .catch(function (err) { if (my === riveSeq) riveError(err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message); });
@@ -2117,7 +2166,7 @@
     });
     if (children != null) {
       (Array.isArray(children) ? children : [children]).forEach(function (c) {
-        n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+        if (c != null) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
       });
     }
     return n;

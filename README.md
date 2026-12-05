@@ -70,7 +70,9 @@ over the config file.
   A stale version gets `409`, bad input `400`, an unknown id `404`
 - `POST /api/icons`: icon upload (see below); `GET /icons/<file>` serves icons
 - `PUT /api/settings`: the Admin panel's General and Theme tabs (`title`,
-  `caddy_admin_url`, `theme`, `snow_enabled`, `enable_rive`, `rive_theme`);
+  `caddy_admin_url`, `theme`, `snow_enabled`, `enable_rive`, `rive_theme`,
+  `rive_loop`: `visible`, `always`, `hover`, `disabled`, or `""` to follow
+  the theme);
   a theme that isn't installed gets a `400` listing the installed ones, and
   `snow_enabled` takes `true`, `false` or `null` (follow the theme)
 - `GET /api/addons`: the Add-ons tab's settings and the list of add-ons
@@ -122,19 +124,26 @@ Two files in the same folder (`/data` in Docker):
     `addon_clock_format` (`auto`, `12h` or `24h`; default `auto`),
     `addon_donetick_enabled` (default `0`), `addon_donetick_url`,
     `addon_donetick_token` (the Donetick API token, so treat
-    `dashboard.db` and its backups as secrets when it's set).
+    `dashboard.db` and its backups as secrets when it's set), `rive_loop`
+    (card animation playback; default empty = the theme's default, else
+    `visible`).
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`,
-    `rive_asset` (default empty), `rive_trigger` (default `hover`).
+    `rive_asset` (default empty), `rive_trigger` (default `hover`; replaced
+    by `rive_loop` since schema version 9), `rive_loop` (default empty =
+    follow the theme), `rive_enabled` (default `1`), `rive_state` (default
+    empty = `card`).
   - `custom_cards`: one row per card added with **Add card**: `id` (a
     slug made from the title, such as `my-blog`), `title`, `url`,
     `group_name` (empty = the default group), `icon`, `description`,
     `sort_order`, `hidden` (`0` or `1`; the table is `STRICT`, which has no
-    `BOOLEAN` type). Saving these rows never adds or removes a `services`
-    row.
+    `BOOLEAN` type), and the same animation columns as `services`
+    (`rive_asset`, `rive_loop`, `rive_enabled`, `rive_state`). Saving these
+    rows never adds or removes a `services` row.
 
   Older databases get the new columns and tables, with their defaults, at
-  startup (schema version 8; a version 4 `base_theme` of `classic` becomes the
+  startup (schema version 9; a card that already had an animation keeps
+  playing the way its `rive_trigger` said; a version 4 `base_theme` of `classic` becomes the
   `default` theme, `halloween` stays `halloween`).
   Restoring a backup made before a setting existed keeps that setting's
   current value (a backup from before custom cards keeps the current
@@ -364,7 +373,9 @@ themes/
   `--card-blur`, `--card-snow` and related variables). A variable a theme
   leaves out keeps the built-in default value.
 - **`theme.json`** (optional): `name`, `description`, `snow` (`true` to
-  snow by default) and `swatch` (up to four `#hex` colours for the picker).
+  snow by default), `swatch` (up to four `#hex` colours for the picker) and
+  `rive_loop` (the default [card animation playback](#animation-playback):
+  `visible`, `always`, `hover` or `disabled`).
 - **Images and fonts** (`.png`, `.jpg`, `.webp`, `.gif`, `.woff`,
   `.woff2`) next to `theme.css`, referenced as `url(background.webp)`. The
   page only loads files from Outpost Hub itself, so URLs on other sites
@@ -446,9 +457,10 @@ watcher** (a popcorn-eating film fan) on a Movies or Jellyfin card, the
 **Ghost**, or **Robot2**, a card-sized cousin of HyperNova's
 [robot1](https://github.com/Novapixel1010/hypernova-rive) (white shell, black
 visor, mint eyes, orange belt and antenna beacon) that rises from behind the
-card and waves. It peeks over the card's top-right edge while you point at
-the card or focus it with the keyboard. Clicking the card opens the service as
-usual: the animation never takes the click.
+card and waves. It peeks over the card's top-right edge (when it plays is up
+to the [playback](#animation-playback) setting). Clicking the card opens the
+service as usual, and searching hides it with its card: the animation never
+takes the click and never moves the layout. Custom cards can have one too.
 
 In [Edit mode](#edit-mode), click a card's **✨** button:
 
@@ -458,11 +470,16 @@ In [Edit mode](#edit-mode), click a card's **✨** button:
   Docker) under a cleaned-up name (`Movie Watcher (v2).riv` →
   `movie-watcher-v2.riv`). Wrong type, empty, too big or old-format files
   are refused with the reason.
-- **Plays:** *On hover or keyboard focus* (the default), *On keyboard focus
-  only*, or *Always*.
+- **Play this card's animation:** untick to turn it off on this card and
+  keep the rest of its settings.
+- **Plays:** *Like the theme* (the default), *While on screen*, *On hover or
+  keyboard focus*, *On keyboard focus only*, or *Always, even off screen*.
+- **State machine** (optional): the state machine to play; `card` when
+  empty. A file without one of that name plays its first state machine.
 
 Then **Save changes**. Each card stores `rive_asset` (`movie-watcher.riv`
-for a built-in file, `custom:<file>.riv` for an upload) and `rive_trigger`.
+for a built-in file, `custom:<file>.riv` for an upload), `rive_loop`,
+`rive_enabled` and `rive_state`.
 
 **Swapping an animation:** pick another one with ✨, or upload a new
 version **with the same file name**: every card using it switches to it at
@@ -472,8 +489,9 @@ old one). You can also copy files into the `rive/` folder yourself.
 **Making one:** it's drawn in a 64×64 px area whose bottom edge sits on the
 card's top edge, so a character rising from the bottom pops up over the
 card. Give it a state machine named `card` with a boolean input `active`:
-Outpost Hub sets it to true while the card is hovered or focused and false
-afterwards, then pauses the animation. A file without them still works: its
+Outpost Hub sets it to true while the card should play (see
+[playback](#animation-playback)) and false afterwards, then pauses the
+animation. A file without them still works: its
 first animation shows while the card is active. Cards without an animation
 get no canvas at all.
 
@@ -483,6 +501,35 @@ and sets a property where there's no input of that name. On a card, the
 boolean properties `active` and `happy` follow the hover or focus, and a
 trigger called `wave` fires each time the card becomes active. The header
 badge sets `hover` and `warning` the same way.
+
+### Animation playback
+
+**Admin panel → Theme → Card animation playback** decides how card
+animations play, for every card that doesn't choose its own:
+
+- **While on screen** (the default, recommended): each card plays while
+  it's visible and pauses as soon as it scrolls away.
+- **Always, even off screen:** keeps drawing all the time. Smooth, but it
+  costs a phone battery on long pages.
+- **On hover or focus:** plays while a card is pointed at or focused.
+- **Off for every card:** no card animations, except on cards that pick
+  their own mode.
+- **Theme default:** whatever the theme's `theme.json` says
+  (`"rive_loop"`), else *While on screen*.
+
+A card's own choice (✨ in Edit mode) always wins over the theme-level one:
+a card can loop *Always* while the theme says *Off*, follow the theme, or be
+turned off on its own. Whatever is chosen:
+
+- Apart from *Always*, a card's `.riv` file isn't even downloaded until the
+  card comes near the screen, and an animation that scrolls out of view
+  stops drawing frames at once (an `IntersectionObserver` watches each
+  animated card).
+- Devices set to reduce motion (`prefers-reduced-motion: reduce`) never
+  load or play animations, and visitors can switch them off with
+  **Animations: On/Off** at the bottom of the page.
+- A missing or broken `.riv` file just leaves the card with its normal icon
+  or letter badge.
 
 ### Caddy connection
 

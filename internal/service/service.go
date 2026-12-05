@@ -32,10 +32,13 @@ type Item struct {
 	Discovered bool `json:"discovered"`
 	// Hidden is set only in the editor view (see BuildEditor).
 	Hidden bool `json:"hidden,omitempty"`
-	// RiveAsset and RiveTrigger are the card's Rive animation, if any
-	// (see config.Service).
+	// The card's Rive animation, the same for services and custom cards
+	// (see config.CardRive): the .riv reference, the card's own playback
+	// mode ("" follows the theme), whether it's on, and the state machine.
 	RiveAsset   string `json:"rive_asset,omitempty"`
-	RiveTrigger string `json:"rive_trigger,omitempty"`
+	RiveLoop    string `json:"rive_loop,omitempty"`
+	RiveEnabled bool   `json:"rive_enabled"`
+	RiveState   string `json:"rive_state,omitempty"`
 	// Custom marks a link card added in Edit mode; its Host is
 	// "custom/<id>" (see config.CustomCardKey) and Domain is the host
 	// name of its URL, shown on the card instead.
@@ -119,11 +122,7 @@ func apply(it Item, ov config.Service, defaultGroup string) Item {
 	it.Icon = ov.Icon
 	it.IconRef = ov.Icon
 	it.Description = ov.Description
-	it.RiveAsset = ov.RiveAsset
-	it.RiveTrigger = ""
-	if ov.RiveAsset != "" {
-		it.RiveTrigger = firstNonEmpty(ov.RiveTrigger, config.DefaultRiveTrigger)
-	}
+	it.setRive(ov.Rive())
 	it.order = ov.Order
 	if ov.URL != "" {
 		it.URL = ov.URL
@@ -144,10 +143,20 @@ func customItem(id string, c config.CustomCard, defaultGroup string) Item {
 		ID:          id,
 		order:       c.Order,
 	}
+	it.setRive(c.Rive())
 	if u, err := url.Parse(c.URL); err == nil {
 		it.Domain = u.Hostname()
 	}
 	return it
+}
+
+func (it *Item) setRive(r config.CardRive) {
+	it.RiveAsset, it.RiveLoop, it.RiveEnabled, it.RiveState = r.Asset, r.Loop, !r.Disabled, r.State
+}
+
+// CardRive returns the item's animation settings.
+func (it Item) CardRive() config.CardRive {
+	return config.CardRive{Asset: it.RiveAsset, Loop: it.RiveLoop, Disabled: !it.RiveEnabled, State: it.RiveState}
 }
 
 // orderGroups puts configured groups first in the given order, then the

@@ -91,23 +91,45 @@ type riveSettings struct {
 
 // cardRive is one card's animation, as the page needs it.
 type cardRive struct {
-	URL     string
-	Trigger string
+	URL string
+	// Loop is the effective playback mode (see config.CardRiveLoops).
+	Loop string
+	// State is the state machine to play.
+	State string
+}
+
+// riveLoopOf is the theme-level playback mode in effect: the Admin
+// panel's choice, else the theme's theme.json "rive_loop", else
+// config.DefaultRiveLoop.
+func riveLoopOf(cfg config.Config, theme themeInfo) string {
+	if config.ValidRiveLoop(cfg.RiveLoop) {
+		return cfg.RiveLoop
+	}
+	if config.ValidRiveLoop(theme.RiveLoop) {
+		return theme.RiveLoop
+	}
+	return config.DefaultRiveLoop
 }
 
 // pageRive works out the page's Rive settings and the animated cards.
-func (s *Server) pageRive(cfg config.Config, d service.Dashboard) (*riveSettings, map[string]*cardRive) {
+// Each card's own playback mode wins over the theme-level one; a card
+// whose animation is off, or whose file is missing or broken, gets
+// nothing and shows its normal icon.
+func (s *Server) pageRive(cfg config.Config, theme themeInfo, d service.Dashboard) (*riveSettings, map[string]*cardRive) {
 	if !cfg.EnableRive {
 		return nil, nil
 	}
+	themeLoop := riveLoopOf(cfg, theme)
 	cards := map[string]*cardRive{}
 	for _, g := range d.Groups {
 		for _, it := range g.Services {
-			if it.RiveAsset == "" {
+			r := it.CardRive()
+			loop := r.EffectiveLoop(themeLoop)
+			if loop == "" {
 				continue
 			}
-			if url, ok := s.riveAssetURL(it.RiveAsset); ok {
-				cards[it.Host] = &cardRive{URL: url, Trigger: firstNonEmpty(it.RiveTrigger, config.DefaultRiveTrigger)}
+			if url, ok := s.riveAssetURL(r.Asset); ok {
+				cards[it.Host] = &cardRive{URL: url, Loop: loop, State: firstNonEmpty(r.State, config.DefaultRiveState)}
 			}
 		}
 	}
@@ -132,6 +154,23 @@ func themeTitle(name string) string {
 		return ""
 	}
 	return strings.ToUpper(name[:1]) + name[1:]
+}
+
+// riveLoopLabel describes a playback mode in the Admin panel.
+func riveLoopLabel(mode string) string {
+	switch mode {
+	case config.RiveLoopVisible:
+		return "While on screen (recommended)"
+	case config.RiveLoopAlways:
+		return "Always, even off screen"
+	case config.RiveLoopHover:
+		return "On hover or focus"
+	case config.RiveLoopFocus:
+		return "On keyboard focus only"
+	case config.RiveLoopDisabled:
+		return "Off for every card"
+	}
+	return mode
 }
 
 // riveThemeLabel describes a Rive theme in the Theme tab.
@@ -401,7 +440,7 @@ func (s *Server) handleListRive(w http.ResponseWriter, r *http.Request) {
 		// Where uploads are kept, for the editor's hint.
 		"folder":   filepath.Join(s.db.Dir(), customRiveDir),
 		"max_size": MaxRiveUpload,
-		"triggers": config.RiveTriggers,
+		"loops":    config.CardRiveLoops,
 	})
 }
 

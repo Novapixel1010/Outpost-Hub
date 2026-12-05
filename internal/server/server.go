@@ -89,6 +89,7 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 		"slug":           slug,
 		"title":          themeTitle,
 		"riveThemeLabel": riveThemeLabel,
+		"riveLoopLabel":  riveLoopLabel,
 	}).ParseFS(web.Templates, "*.html")
 	if err != nil {
 		return nil, err
@@ -200,33 +201,44 @@ type pageData struct {
 	EnableRive bool
 	RiveTheme  string
 	RiveThemes []string
+	// RiveLoop is the saved card animation playback ("" = the theme's),
+	// ThemeRiveLoop what the active theme defaults to.
+	RiveLoop      string
+	ThemeRiveLoop string
+	// RiveLoopInEffect is RiveLoop with "" resolved through the theme.
+	RiveLoopInEffect string
+	RiveLoops        []string
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	d := s.dash.Dashboard(r.Context())
 	cfg := s.db.Get()
-	rive, riveCards := s.pageRive(cfg, d)
 	theme, _ := s.activeTheme(cfg.Theme)
+	rive, riveCards := s.pageRive(cfg, theme, d)
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "index.html", pageData{
-		Dashboard:      d,
-		Version:        s.version,
-		ConfigPath:     s.cfg.Path(),
-		SignedIn:       s.auth.Authenticated(r),
-		AuthConfigured: s.auth.Configured(),
-		SetupRequired:  s.setupRequired(),
-		PasswordSource: s.passwordSource(),
-		Theme:          theme,
-		Snow:           snowOn(cfg, theme),
-		SnowSetting:    snowSetting(cfg),
-		Addons:         s.headerAddons(r.Context(), cfg),
-		AddonCatalog:   addons.Catalog,
-		Tasks:          s.taskSection(r.Context(), cfg),
-		Rive:           rive,
-		RiveCards:      riveCards,
-		EnableRive:     cfg.EnableRive,
-		RiveTheme:      firstNonEmpty(cfg.RiveTheme, config.DefaultRiveTheme),
-		RiveThemes:     config.RiveThemes,
+		Dashboard:        d,
+		Version:          s.version,
+		ConfigPath:       s.cfg.Path(),
+		SignedIn:         s.auth.Authenticated(r),
+		AuthConfigured:   s.auth.Configured(),
+		SetupRequired:    s.setupRequired(),
+		PasswordSource:   s.passwordSource(),
+		Theme:            theme,
+		Snow:             snowOn(cfg, theme),
+		SnowSetting:      snowSetting(cfg),
+		Addons:           s.headerAddons(r.Context(), cfg),
+		AddonCatalog:     addons.Catalog,
+		Tasks:            s.taskSection(r.Context(), cfg),
+		Rive:             rive,
+		RiveCards:        riveCards,
+		EnableRive:       cfg.EnableRive,
+		RiveTheme:        firstNonEmpty(cfg.RiveTheme, config.DefaultRiveTheme),
+		RiveThemes:       config.RiveThemes,
+		RiveLoop:         cfg.RiveLoop,
+		ThemeRiveLoop:    firstNonEmpty(theme.RiveLoop, config.DefaultRiveLoop),
+		RiveLoopInEffect: riveLoopOf(cfg, theme),
+		RiveLoops:        config.RiveLoops,
 	}); err != nil {
 		s.log.Error("render index", "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -640,6 +652,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		RiveTheme     *string `json:"rive_theme"`
 		// SnowEnabled is true, false or null (follow the theme).
 		SnowEnabled json.RawMessage `json:"snow_enabled"`
+		// RiveLoop is the card animation playback mode (config.RiveLoops),
+		// or "" to follow the theme.
+		RiveLoop *string `json:"rive_loop"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
@@ -647,7 +662,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
-	if body.Title == nil && body.CaddyAdminURL == nil && body.EnableRive == nil && body.Theme == nil && body.RiveTheme == nil && body.SnowEnabled == nil {
+	if body.Title == nil && body.CaddyAdminURL == nil && body.EnableRive == nil && body.Theme == nil && body.RiveTheme == nil && body.SnowEnabled == nil && body.RiveLoop == nil {
 		writeError(w, http.StatusBadRequest, "Nothing to save.")
 		return
 	}
@@ -672,6 +687,10 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.RiveTheme != nil && !config.ValidRiveTheme(*body.RiveTheme) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Unknown Rive theme %q: choose one of %s.", *body.RiveTheme, strings.Join(config.RiveThemes, ", ")))
+		return
+	}
+	if body.RiveLoop != nil && *body.RiveLoop != "" && !config.ValidRiveLoop(*body.RiveLoop) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Unknown animation playback %q: choose one of %s, or \"\" to follow the theme.", *body.RiveLoop, strings.Join(config.RiveLoops, ", ")))
 		return
 	}
 	var title, caddyAddr string
@@ -720,6 +739,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			if body.RiveTheme != nil {
 				c.RiveTheme = *body.RiveTheme
 			}
+			if body.RiveLoop != nil {
+				c.RiveLoop = *body.RiveLoop
+			}
 			return nil
 		})
 		if !errors.Is(err, store.ErrConflict) || attempt == 1 {
@@ -741,6 +763,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		"snow_enabled":    cfg.SnowEnabled,
 		"snow":            snowOn(cfg, active), // whether snow shows now
 		"rive_theme":      firstNonEmpty(cfg.RiveTheme, config.DefaultRiveTheme),
+		"rive_loop":       cfg.RiveLoop,
+		// The mode in effect, with "" resolved through the theme.
+		"rive_loop_in_effect": riveLoopOf(cfg, active),
 		// Lets an open Edit session keep saving: only these settings
 		// changed between the two versions.
 		"previous_version": prev,
@@ -749,9 +774,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Title != nil {
 		s.log.Info("title changed", "title", title)
 	}
-	if body.EnableRive != nil || body.Theme != nil || body.RiveTheme != nil || body.SnowEnabled != nil {
+	if body.EnableRive != nil || body.Theme != nil || body.RiveTheme != nil || body.SnowEnabled != nil || body.RiveLoop != nil {
 		s.log.Info("theme settings changed", "theme", cfg.Theme, "snow_setting", snowSetting(cfg), "snow", snowOn(cfg, active),
-			"enable_rive", cfg.EnableRive, "rive_theme", cfg.RiveTheme)
+			"enable_rive", cfg.EnableRive, "rive_theme", cfg.RiveTheme, "rive_loop", riveLoopOf(cfg, active))
 	}
 	if body.CaddyAdminURL != nil {
 		st := s.applyCaddyTarget(r.Context())

@@ -22,6 +22,11 @@ type CustomCard struct {
 	Description string `json:"description"`
 	Order       int    `json:"order"`
 	Hidden      bool   `json:"hidden"`
+	// The card's animation, as for services (see CardRive).
+	RiveAsset    string `json:"rive_asset,omitempty"`
+	RiveLoop     string `json:"rive_loop,omitempty"`
+	RiveDisabled bool   `json:"rive_disabled,omitempty"`
+	RiveState    string `json:"rive_state,omitempty"`
 }
 
 // CustomCardPrefix starts the key a custom card has in the dashboard and
@@ -181,6 +186,9 @@ func (c CustomCard) validate(id string) error {
 	}
 	if _, err := CleanCardDescription(c.Description); err != nil {
 		return fmt.Errorf("custom card %q: %w", id, err)
+	}
+	if err := c.Rive().validate(fmt.Sprintf("custom card %q", id)); err != nil {
+		return err
 	}
 	if ic, err := CleanCardIcon(c.Icon); err != nil || ic != c.Icon {
 		if err == nil {
