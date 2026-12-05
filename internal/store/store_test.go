@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -464,9 +465,24 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 // base_theme, with "classic" for the default, and no snow setting), v3
 // before themes and card animations, v2 before enable_rive, v1 before the
 // Caddy address.
+// v6 turns a current database into a schema version 6 one (no Donetick).
+func v6(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`ALTER TABLE settings DROP COLUMN addon_donetick_enabled`,
+		`ALTER TABLE settings DROP COLUMN addon_donetick_url`,
+		`ALTER TABLE settings DROP COLUMN addon_donetick_token`,
+		`PRAGMA user_version = 6`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 // v5 turns a current database into a schema version 5 one (no add-ons).
 func v5(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = v6(t, data)
 	for _, stmt := range []string{
 		`ALTER TABLE settings DROP COLUMN addon_clock_enabled`,
 		`ALTER TABLE settings DROP COLUMN addon_clock_format`,
@@ -963,5 +979,73 @@ func TestUpgradeFromSchema5(t *testing.T) {
 	db = openTest(t, dir, seedBase())
 	if a := db.Get().Addons; !a.ClockEnabled || a.ClockFormat != "12h" {
 		t.Fatalf("save after upgrade: %+v", a)
+	}
+}
+
+func TestDonetickSettings(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if a := db.Get().Addons; a.DonetickEnabled || a.DonetickURL != "" || a.DonetickToken != "" {
+		t.Fatalf("defaults: %v", a)
+	}
+	dt := config.Addons{ClockFormat: config.ClockAuto, DonetickEnabled: true, DonetickURL: "http://donetick:2021", DonetickToken: "tok-1"}
+	setAddons(t, db, dt)
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if a := db.Get().Addons; a != dt {
+		t.Fatalf("after restart: %v", a)
+	}
+	if s := fmt.Sprintf("%v %+v %#v", dt, dt, dt); strings.Contains(s, "tok-1") {
+		t.Fatalf("token printed: %s", s)
+	}
+
+	// Backups carry them (VACUUM INTO copies the row as is).
+	snap := backupBytes(t, db)
+	setAddons(t, db, config.Addons{ClockFormat: config.ClockAuto})
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if a := db.Get().Addons; a != dt {
+		t.Fatalf("after restore: %v", a)
+	}
+
+	// A version 6 backup has no Donetick settings: the current ones stay,
+	// while its clock setting is restored.
+	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock24h})
+	old := v6(t, backupBytes(t, db))
+	setAddons(t, db, dt)
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	want := dt
+	want.ClockEnabled, want.ClockFormat = true, config.Clock24h
+	if a := db.Get().Addons; a != want {
+		t.Fatalf("after v6 restore: %v", a)
+	}
+}
+
+func TestUpgradeFromSchema6(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock12h})
+	old := v6(t, backupBytes(t, db))
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	a := db.Get().Addons
+	if ver != schemaVersion || !a.ClockEnabled || a.ClockFormat != "12h" || a.DonetickEnabled || a.DonetickURL != "" || a.DonetickToken != "" {
+		t.Fatalf("after upgrade: v%d %v", ver, a)
+	}
+	a.DonetickEnabled, a.DonetickURL, a.DonetickToken = true, "https://d.example", "t"
+	setAddons(t, db, a)
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if got := db.Get().Addons; got != a {
+		t.Fatalf("save after upgrade: %v", got)
 	}
 }

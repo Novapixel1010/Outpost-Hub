@@ -226,7 +226,26 @@ type Addons struct {
 	ClockEnabled bool
 	// ClockFormat is "auto" (the viewer's locale), "12h" or "24h".
 	ClockFormat string
+	// DonetickEnabled shows the top tasks from Donetick above the first
+	// group. DonetickURL is its base address (as donetick.NormalizeURL
+	// leaves it) and DonetickToken the API token sent in the secretkey
+	// header. The token is a secret: it's never sent to browsers.
+	DonetickEnabled bool
+	DonetickURL     string
+	DonetickToken   string
 }
+
+// String describes the add-ons without the Donetick token.
+func (a Addons) String() string {
+	tok := "unset"
+	if a.DonetickToken != "" {
+		tok = "set"
+	}
+	return fmt.Sprintf("{clock:%v format:%s donetick:%v url:%q token:%s}", a.ClockEnabled, a.ClockFormat, a.DonetickEnabled, a.DonetickURL, tok)
+}
+
+// GoString is String, so %#v doesn't print the token either.
+func (a Addons) GoString() string { return a.String() }
 
 // Clock formats.
 const (

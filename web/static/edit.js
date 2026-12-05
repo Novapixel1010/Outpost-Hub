@@ -1053,12 +1053,20 @@
     var clock = form.elements.clock_enabled;
     var format = form.elements.clock_format;
     var options = form.querySelector('[data-role="clock-options"]');
+    var dtOn = form.elements.donetick_enabled;
+    var dtURL = form.elements.donetick_url;
+    var dtToken = form.elements.donetick_token;
+    var dtOptions = form.querySelector('[data-role="donetick-options"]');
+    var dtClear = form.querySelector('[data-role="donetick-clear"]');
+    var dtCheck = form.querySelector('[data-role="donetick-check"]');
     var submit = form.querySelector('[data-role="submit"]');
     var status = form.querySelector('[data-role="status"]');
     var error = form.querySelector('[data-role="error"]');
     // What the page was rendered with, and what's saved now.
     var shown = { clock: clock.checked, format: format.value };
-    var saved = { clock: clock.checked, format: format.value };
+    // Donetick's settings come from GET /api/addons (they're not in the
+    // page markup, which everyone can see).
+    var saved = { clock: clock.checked, format: format.value, dtOn: false, dtURL: "", dtTokenSet: false };
 
     function say(msg) { status.textContent = msg; }
     function fail(msg) { error.textContent = msg; error.hidden = !msg; }
@@ -1066,14 +1074,70 @@
     function sync() {
       options.classList.toggle("is-off", !clock.checked);
       format.disabled = !clock.checked;
+      dtOptions.classList.toggle("is-off", !dtOn.checked);
+    }
+    function showCheck(msg, bad) {
+      dtCheck.textContent = msg || "";
+      dtCheck.hidden = !msg;
+      dtCheck.classList.toggle("is-bad", !!bad);
     }
     function reset() {
       clock.checked = saved.clock;
       format.value = saved.format;
+      dtOn.checked = saved.dtOn;
+      dtURL.value = saved.dtURL;
+      dtToken.value = ""; // never shown again once saved
+      dtToken.placeholder = saved.dtTokenSet ? "Saved — leave blank to keep it" : "Paste the API token";
+      dtClear.hidden = !saved.dtTokenSet;
       sync();
     }
     function take(d) {
-      saved = { clock: !!d.clock_enabled, format: d.clock_format || "auto" };
+      saved = {
+        clock: !!d.clock_enabled, format: d.clock_format || "auto",
+        dtOn: !!d.donetick_enabled, dtURL: d.donetick_url || "", dtTokenSet: !!d.donetick_token_set
+      };
+    }
+    function reportCheck(c) {
+      if (!c) { showCheck(""); return; }
+      if (c.ok) {
+        showCheck(c.tasks === 0 ? "Connected to Donetick. No open tasks right now."
+          : "Connected to Donetick: " + c.tasks + " open task" + (c.tasks === 1 ? "" : "s") + ", showing the top " + c.shown + ".");
+      } else {
+        showCheck("Saved, but Donetick didn’t work: " + c.error + ". The dashboard leaves the tasks out until it does.", true);
+      }
+    }
+    // put saves body and refreshes the form from the answer.
+    function put(body) {
+      submit.disabled = true;
+      fail("");
+      say("Saving…");
+      return fetch("/api/addons", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body)
+      })
+        .then(function (r) {
+          if (r.status === 401) { say(""); reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
+            var before = saved;
+            take(d);
+            reset();
+            reportCheck(d.donetick_check);
+            var clockChanged = saved.clock !== shown.clock || (saved.clock && saved.format !== shown.format);
+            var dtChanged = saved.dtOn !== before.dtOn || (saved.dtOn && (saved.dtURL !== before.dtURL || "donetick_token" in body));
+            if (clockChanged || dtChanged) reloadOnClose = true;
+            if (state && state.version === d.previous_version) state.version = d.version;
+            say("Saved." + (clockChanged || dtChanged
+              ? (state ? " The dashboard changes when the page reloads." : " The dashboard updates when you close this panel.")
+              : ""));
+          });
+        })
+        .catch(function (err) {
+          say("");
+          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
     }
 
     addonsTab = {
@@ -1091,44 +1155,34 @@
     };
 
     clock.addEventListener("change", function () { sync(); say(""); fail(""); });
+    dtOn.addEventListener("change", function () { sync(); say(""); fail(""); showCheck(""); });
+    [dtURL, dtToken].forEach(function (el) { el.addEventListener("input", function () { say(""); fail(""); }); });
+    dtClear.addEventListener("click", function () {
+      if (!window.confirm("Remove the saved Donetick token? The tasks stop showing until you add one again.")) return;
+      put({ donetick_enabled: false, donetick_token: "" });
+    });
     format.addEventListener("change", function () { say(""); fail(""); });
     sync();
 
     form.addEventListener("submit", function (e) {
       e.preventDefault();
-      submit.disabled = true;
-      fail("");
-      say("Saving…");
-      fetch("/api/addons", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ clock_enabled: clock.checked, clock_format: format.value })
-      })
-        .then(function (r) {
-          if (r.status === 401) { say(""); reauth(); return; }
-          return r.json().catch(function () { return {}; }).then(function (d) {
-            if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
-            take(d);
-            reset();
-            var changed = saved.clock !== shown.clock || (saved.clock && saved.format !== shown.format);
-            if (changed) reloadOnClose = true;
-            if (state && state.version === d.previous_version) state.version = d.version;
-            say("Saved." + (changed
-              ? (state ? " The header changes when the page reloads." : " The header updates when you close this panel.")
-              : ""));
-          });
-        })
-        .catch(function (err) {
-          say("");
-          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
-        })
-        .then(function () { submit.disabled = false; });
+      var body = { clock_enabled: clock.checked, clock_format: format.value, donetick_enabled: dtOn.checked, donetick_url: dtURL.value.trim() };
+      var token = dtToken.value.trim();
+      if (token) body.donetick_token = token;
+      if (dtOn.checked) {
+        if (!body.donetick_url) { fail("Enter Donetick’s address to turn it on."); dtURL.focus(); return; }
+        if (!/^https?:\/\//i.test(body.donetick_url)) { fail("Donetick’s address must start with http:// or https://."); dtURL.focus(); return; }
+        if (!token && !saved.dtTokenSet) { fail("Paste a Donetick API token to turn it on."); dtToken.focus(); return; }
+      }
+      if (dtOn.checked) showCheck("Checking Donetick…");
+      put(body);
     });
 
     adminDlg.addEventListener("close", function () {
       reset(); // drop unsaved changes
       say("");
       fail("");
+      showCheck("");
     });
   }
 

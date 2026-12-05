@@ -27,6 +27,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/auth"
 	"github.com/novapixel1010/outpost-hub/internal/caddy"
 	"github.com/novapixel1010/outpost-hub/internal/config"
+	"github.com/novapixel1010/outpost-hub/internal/donetick"
 	"github.com/novapixel1010/outpost-hub/internal/icons"
 	"github.com/novapixel1010/outpost-hub/internal/service"
 	"github.com/novapixel1010/outpost-hub/internal/store"
@@ -62,6 +63,8 @@ type Server struct {
 	// weather feeds the header's weather slot; nil (the default) leaves
 	// it out. See SetWeather and internal/addons.
 	weather addons.WeatherProvider
+	// donetick caches the Donetick add-on's top tasks.
+	donetick *donetick.Cache
 }
 
 // New wires routes and parses the embedded templates. db holds the
@@ -70,6 +73,10 @@ type Server struct {
 // data and backups require signing in through authn.
 func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Store, authn *auth.Authenticator, version string, log *slog.Logger) (*Server, error) {
 	s := &Server{dash: dash, db: db, cfg: cfg, icons: iconStore, auth: authn, version: version, log: log, mux: http.NewServeMux()}
+	s.donetick = donetick.NewCache(&http.Client{Timeout: donetick.Timeout})
+	s.donetick.OnError = func(base string, err error) {
+		s.log.Warn("donetick: couldn't load tasks", "url", base, "err", err)
+	}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"iconURL":        s.iconURL,
 		"initial":        initial,
@@ -177,9 +184,12 @@ type pageData struct {
 	// Addons is the header's add-on area (clock, future weather).
 	Addons       headerAddons
 	AddonCatalog []addons.Info
-	EnableRive   bool
-	RiveTheme    string
-	RiveThemes   []string
+	// Tasks is the Donetick add-on's list above the first group; nil
+	// leaves it out.
+	Tasks      *taskSection
+	EnableRive bool
+	RiveTheme  string
+	RiveThemes []string
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +211,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		SnowSetting:    snowSetting(cfg),
 		Addons:         s.headerAddons(r.Context(), cfg),
 		AddonCatalog:   addons.Catalog,
+		Tasks:          s.taskSection(r.Context(), cfg),
 		Rive:           rive,
 		RiveCards:      riveCards,
 		EnableRive:     cfg.EnableRive,

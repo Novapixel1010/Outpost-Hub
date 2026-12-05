@@ -325,6 +325,30 @@
           </select>
         </label>
       </section>
+      <section class="addon-card" aria-labelledby="addon-donetick-name">
+        <label class="check">
+          <input type="checkbox" name="donetick_enabled" aria-describedby="addon-donetick-hint">
+          <span id="addon-donetick-name">Donetick</span>
+        </label>
+        <p id="addon-donetick-hint" class="field-hint">Show the top 3 tasks from <a href="https://donetick.com" target="_blank" rel="noopener noreferrer">Donetick</a>
+          above the first group: prioritised tasks first, then the soonest due. Create an API token in Donetick under
+          Settings → Access tokens. The token stays on this server: it’s never sent to anyone’s browser.</p>
+        <div class="addon-option" data-role="donetick-options">
+          <label class="field">
+            <span>Donetick address</span>
+            <input type="url" name="donetick_url" placeholder="https://donetick.example.com" autocomplete="off"
+              spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300">
+          </label>
+          <label class="field">
+            <span>API token</span>
+            <input type="password" name="donetick_token" autocomplete="new-password" spellcheck="false" maxlength="512"
+              aria-describedby="donetick-token-hint">
+          </label>
+          <p id="donetick-token-hint" class="field-hint" data-role="donetick-token-hint">Sent to Donetick in the <code>secretkey</code> header.</p>
+          <button type="button" class="btn btn-small" data-role="donetick-clear" hidden>Remove saved token</button>
+        </div>
+        <p class="addon-check" data-role="donetick-check" role="status" hidden></p>
+      </section>
       {{- range .AddonCatalog}}{{if not .Available}}
       <section class="addon-card is-soon" aria-label="{{.Name}} (coming soon)">
         <p class="addon-name">{{.Name}} <span class="tag">Coming soon</span></p>
@@ -452,6 +476,25 @@
     <details><summary>Details</summary><code>{{.Warning}}</code></details>
   </div>
 {{end}}
+
+{{- with .Tasks}}
+  {{- /* Donetick add-on: the top tasks, right before the first group. Never holds the API token. */}}
+  <section class="tasks" aria-labelledby="tasks-heading">
+    <div class="tasks-head">
+      <h2 id="tasks-heading">Important tasks that need to get done</h2>
+      <a class="tasks-link" href="{{.Link}}" target="_blank" rel="noopener noreferrer">Open Donetick</a>
+    </div>
+    <ol class="task-list">
+    {{- range .Items}}
+      <li class="task{{if .Overdue}} is-overdue{{end}}">
+        {{- if .Priority}}<span class="task-priority p{{.Priority}}" title="Priority {{.Priority}}">P{{.Priority}}</span>{{end}}
+        <span class="task-name">{{.Name}}</span>
+        {{- if .DueLabel}}<time class="task-due" datetime="{{.DueISO}}">{{.DueLabel}}</time>{{end}}
+      </li>
+    {{- end}}
+    </ol>
+  </section>
+{{- end}}
 
 {{range .Groups}}
   <section class="group" aria-labelledby="g-{{.Name | slug}}">

@@ -66,9 +66,13 @@ over the config file.
   `caddy_admin_url`, `theme`, `snow_enabled`, `enable_rive`, `rive_theme`);
   a theme that isn't installed gets a `400` listing the installed ones, and
   `snow_enabled` takes `true`, `false` or `null` (follow the theme)
-- `GET /api/addons`: the Add-ons tab's settings and the list of add-ons;
-  `PUT /api/addons` (or `POST`): saves them (`clock_enabled`, and
-  `clock_format`: `auto`, `12h` or `24h`)
+- `GET /api/addons`: the Add-ons tab's settings and the list of add-ons
+  (for Donetick, only whether a token is saved, never the token);
+  `PUT /api/addons` (or `POST`): saves them (`clock_enabled`;
+  `clock_format`: `auto`, `12h` or `24h`; `donetick_enabled`;
+  `donetick_url`; `donetick_token`, where leaving it out keeps the saved
+  one and `""` removes it). With Donetick on, the answer includes
+  `donetick_check`, the result of asking Donetick right away
 - `GET /api/themes`: lists the installed themes and the saved choice;
   `POST /api/themes`: uploads one (multipart field `file`, a `.css` or
   `.zip`, with optional `slug` and `name`; see [Themes](#themes))
@@ -107,13 +111,16 @@ Two files in the same folder (`/data` in Docker):
     `theme` (the active theme's folder name, default `default`),
     `snow_enabled` (`1`, `0`, or `NULL` to follow the theme), `rive_theme`
     (default `default`), `addon_clock_enabled` (default `0`),
-    `addon_clock_format` (`auto`, `12h` or `24h`; default `auto`).
+    `addon_clock_format` (`auto`, `12h` or `24h`; default `auto`),
+    `addon_donetick_enabled` (default `0`), `addon_donetick_url`,
+    `addon_donetick_token` (the Donetick API token, so treat
+    `dashboard.db` and its backups as secrets when it's set).
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`,
     `rive_asset` (default empty), `rive_trigger` (default `hover`).
 
   Older databases get the new columns, with their defaults, at startup
-  (schema version 6; a version 4 `base_theme` of `classic` becomes the
+  (schema version 7; a version 4 `base_theme` of `classic` becomes the
   `default` theme, `halloween` stays `halloween`).
   Restoring a backup made before a setting existed keeps that setting's
   current value.
@@ -264,10 +271,35 @@ the panel. These settings are in `dashboard.db`, and backups include them
   to the server; the script is only downloaded while it's on. On narrow
   screens or with a long title it wraps under the title. Its colours come
   from the theme (`--surface`, `--text`, `--muted`, `--border`).
+- **Donetick**: the top 3 tasks from a [Donetick](https://donetick.com)
+  server, in a short list titled *Important tasks that need to get done*
+  right above the first group, with a link to open Donetick. Enter
+  Donetick's address (for example `https://donetick.example.com` or
+  `http://donetick:2021`) and an API token (in Donetick: Settings → Access
+  tokens). Saving asks Donetick straight away and says whether it worked
+  and how many open tasks it found. Details:
+  - Outpost Hub reads `GET <address>/eapi/v1/chore`, sending the token in
+    the `secretkey` header. It keeps active tasks only, puts prioritised
+    ones first (P1, then P2…), then the soonest due (overdue first, tasks
+    without a due date last), then by name, and shows 3. Overdue tasks
+    are marked, and due dates show as *Due today*, *Due tomorrow*,
+    *Due Wednesday* and so on (in the server's time zone).
+  - The list is kept for 60 seconds, so Donetick is asked at most about
+    once a minute however often the page loads; after that the page still
+    shows the last list at once while a fresh one loads in the background.
+    Only the first load after starting waits for Donetick, and for at most
+    0.8 seconds. Requests time out after 4 seconds and answers over 2 MB
+    are refused.
+  - If Donetick can't be reached, refuses the token or answers with
+    something unexpected, the section is left out (or the last good list
+    stays up), the dashboard works as usual, and the log says why. The
+    token never appears in the page, in any API answer or in the log; the
+    token field shows *Saved* once it is, and **Remove saved token**
+    deletes it.
 - **Weather** is listed as *coming soon*.
 
-Saving refreshes the header when you close the panel. When every add-on is
-off, nothing is added to the header. The settings are in `dashboard.db` and
+Saving refreshes the dashboard when you close the panel. When every add-on
+is off, nothing is added to the page. The settings are in `dashboard.db` and
 in backups; restoring a backup made before Add-ons existed keeps the
 current ones.
 
@@ -577,6 +609,7 @@ cmd/server/        entry point: flags/env, wiring, graceful shutdown, config wat
 internal/config/   TOML schema, thread-safe store, default file, atomic writes
 internal/store/    SQLite dashboard database: schema, import, backup, restore
 internal/addons/   header add-ons: the list, and the weather provider interface
+internal/donetick/ Donetick API client: fetch, top-3 order, cache
 internal/caddy/    admin API client, cached host discovery
 internal/service/  merges discovered hosts with overrides, groups and sorts
 internal/server/   net/http routes, templates, JSON API, health check
