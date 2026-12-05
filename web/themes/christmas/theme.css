@@ -3,7 +3,9 @@
  * by default (theme.json "snow": true; Admin panel → Theme can turn it
  * off). See themes/default/theme.css for every variable.
  *
- * --xmas-gold and --xmas-heading are this theme's own extras. */
+ * --xmas-gold and --xmas-heading are this theme's own extras, and so are
+ * the card variables below (--card-*): frosted glass cards with a cap of
+ * settled snow along their top edge. Both are plain CSS, with no motion. */
 :root {
   --bg: #f6f1e7;
   --surface: #fffdf8;
@@ -21,6 +23,17 @@
   --snow: rgb(120 150 170 / 70%);
   --xmas-gold: #b8862b;
   --xmas-heading: #1f5a40;
+  /* Frosted cards: a mostly opaque surface, so text stays crisp. */
+  --card-bg: rgb(255 253 248 / 80%);
+  --card-bg-hover: rgb(251 243 226 / 88%);
+  --card-border: rgb(196 214 224 / 75%);
+  --card-blur: 8px;
+  --card-sheen: rgb(255 255 255 / 55%);
+  --card-frost: rgb(225 238 246 / 45%);
+  /* The snow cap: white on top, a cool blue shade underneath. */
+  --card-snow: #ffffff;
+  --card-snow-shade: #bcd3e3;
+  --card-snow-edge: rgb(80 115 150 / 60%);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -42,6 +55,15 @@
     --snow: rgb(255 255 255 / 85%);
     --xmas-gold: #e0b04f;
     --xmas-heading: #e0b04f;
+    --card-bg: rgb(19 34 29 / 78%);
+    --card-bg-hover: rgb(26 47 39 / 86%);
+    --card-border: rgb(150 190 200 / 22%);
+    --card-blur: 8px;
+    --card-sheen: rgb(255 255 255 / 9%);
+    --card-frost: rgb(200 225 240 / 6%);
+    --card-snow: #f3f7fa;
+    --card-snow-shade: #b9cad6;
+    --card-snow-edge: rgb(0 0 0 / 30%);
   }
 }
 :root[data-theme="dark"] {
@@ -63,6 +85,15 @@
   --snow: rgb(255 255 255 / 85%);
   --xmas-gold: #e0b04f;
   --xmas-heading: #e0b04f;
+  --card-bg: rgb(19 34 29 / 78%);
+  --card-bg-hover: rgb(26 47 39 / 86%);
+  --card-border: rgb(150 190 200 / 22%);
+  --card-blur: 8px;
+  --card-sheen: rgb(255 255 255 / 9%);
+  --card-frost: rgb(200 225 240 / 6%);
+  --card-snow: #f3f7fa;
+  --card-snow-shade: #b9cad6;
+  --card-snow-edge: rgb(0 0 0 / 30%);
 }
 
 /* A ribbon along the top: pine, gold, ruby. */
@@ -74,6 +105,49 @@ body {
 }
 .group h2 { color: var(--xmas-heading); }
 .group h2::before { content: "✦ "; color: var(--xmas-gold); }
+/* Frosted cards. Only the card link itself is frosted (one backdrop
+   filter per card, nothing nested); where backdrop-filter isn't
+   supported, cards keep the solid --surface. */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .card > a {
+    background-color: var(--card-bg);
+    -webkit-backdrop-filter: blur(var(--card-blur)) saturate(1.15);
+    backdrop-filter: blur(var(--card-blur)) saturate(1.15);
+  }
+  .card > a:hover { background-color: var(--card-bg-hover); }
+}
+.card > a {
+  position: relative; /* anchors the snow cap; it's out of flow, so nothing moves */
+  border-color: var(--card-border);
+  /* A faint icy sheen from the top-left corner, and a lit top edge. */
+  background-image: linear-gradient(155deg, var(--card-frost), transparent 45%);
+  box-shadow: inset 0 1px 0 var(--card-sheen), var(--shadow);
+}
+
+/* Settled snow along each card's top edge: one pseudo-element, drawn once,
+   never animated. Its lumpy underside is two masks of rounded drifts at
+   different sizes. It sits 3px above the card (into the grid gap), takes
+   no space and never takes clicks. */
+.card > a::before {
+  content: "";
+  position: absolute;
+  top: -3px; left: 10px; right: 10px;
+  height: 10px;
+  pointer-events: none;
+  background: linear-gradient(var(--card-snow) 35%, var(--card-snow-shade));
+  border-radius: 6px 6px 3px 3px;
+  -webkit-mask:
+    linear-gradient(#000 0 0) top / 100% 4px no-repeat,
+    radial-gradient(7px 6px at 50% 3px, #000 92%, transparent) 0 0 / 15px 10px repeat-x,
+    radial-gradient(11px 6px at 50% 2px, #000 92%, transparent) 6px 0 / 26px 10px repeat-x;
+  mask:
+    linear-gradient(#000 0 0) top / 100% 4px no-repeat,
+    radial-gradient(7px 6px at 50% 3px, #000 92%, transparent) 0 0 / 15px 10px repeat-x,
+    radial-gradient(11px 6px at 50% 2px, #000 92%, transparent) 6px 0 / 26px 10px repeat-x;
+  /* A hairline around the drift, so it reads on light and dark pages. */
+  filter: drop-shadow(0 0 0.5px var(--card-snow-edge)) drop-shadow(0 1px 0.5px var(--card-snow-edge));
+}
+
 /* Cards light up in gold. */
 .card a:hover, .card a:focus-visible {
   border-color: var(--xmas-gold);

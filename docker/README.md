@@ -71,7 +71,7 @@ changed in the browser):
 - `icons/`: icons uploaded in Edit mode.
 - `themes/`: one folder per theme (`theme.css`, optional `theme.json`,
   images and fonts). The built-in ones are added on start when missing and
-  never overwritten, so you can edit them here; themes uploaded in the
+  updated by new releases only while unedited, so you can edit them here; themes uploaded in the
   Admin panel land here too (see *Themes* in the main README).
 - `rive/`: card animations (`.riv`) uploaded in Edit mode (✨). Uploading a
   file with the same name replaces it on every card using it; you can also
