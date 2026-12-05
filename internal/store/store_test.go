@@ -465,9 +465,20 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 // base_theme, with "classic" for the default, and no snow setting), v3
 // before themes and card animations, v2 before enable_rive, v1 before the
 // Caddy address.
+// v7 turns a current database into a schema version 7 one (no custom
+// cards).
+func v7(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{`DROP TABLE custom_cards`, `PRAGMA user_version = 7`} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 // v6 turns a current database into a schema version 6 one (no Donetick).
 func v6(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = v7(t, data)
 	for _, stmt := range []string{
 		`ALTER TABLE settings DROP COLUMN addon_donetick_enabled`,
 		`ALTER TABLE settings DROP COLUMN addon_donetick_url`,
@@ -1047,5 +1058,119 @@ func TestUpgradeFromSchema6(t *testing.T) {
 	db = openTest(t, dir, seedBase())
 	if got := db.Get().Addons; got != a {
 		t.Fatalf("save after upgrade: %v", got)
+	}
+}
+
+func setCards(t *testing.T, db *DB, cards map[string]config.CustomCard) {
+	t.Helper()
+	if err := db.Update(context.Background(), "", func(c *config.Config) error {
+		c.CustomCards = cards
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCustomCards(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	if n := len(db.Get().CustomCards); n != 0 {
+		t.Fatalf("new database has %d custom cards", n)
+	}
+	services := db.Get().Services
+	blog := config.CustomCard{Title: "My Blog", URL: "https://blog.example.com/", Group: "Reading", Icon: "/icons/blog-0123456789ab.png", Description: "Posts", Order: 10}
+	notes := config.CustomCard{Title: "Notes", URL: "http://notes.lan", Hidden: true}
+	setCards(t, db, map[string]config.CustomCard{"my-blog": blog, "notes": notes})
+
+	// Saved in their own table; services untouched.
+	var n int
+	db.db.QueryRow(`SELECT count(*) FROM custom_cards`).Scan(&n)
+	if n != 2 {
+		t.Fatalf("custom_cards has %d rows", n)
+	}
+	var title, url, group, icon, desc string
+	var order, hidden int
+	if err := db.db.QueryRow(`SELECT title, url, group_name, icon, description, sort_order, hidden FROM custom_cards WHERE id = 'notes'`).
+		Scan(&title, &url, &group, &icon, &desc, &order, &hidden); err != nil || title != "Notes" || hidden != 1 || group != "" {
+		t.Fatalf("row: %v %q %q %d", err, title, group, hidden)
+	}
+	if got := db.Get().Services; len(got) != len(services) {
+		t.Fatalf("services changed: %v", got)
+	}
+
+	// Survives a restart.
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	got := db.Get().CustomCards
+	if got["my-blog"] != blog || got["notes"] != notes {
+		t.Fatalf("after reopen: %+v", got)
+	}
+
+	// Backup and restore carry them.
+	data := backupBytes(t, db)
+	setCards(t, db, map[string]config.CustomCard{})
+	db.db.QueryRow(`SELECT count(*) FROM custom_cards`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("deleted cards left %d rows", n)
+	}
+	if err := db.Restore(context.Background(), bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Get().CustomCards; got["my-blog"] != blog || len(got) != 2 {
+		t.Fatalf("after restore: %+v", got)
+	}
+
+	// A backup from before custom cards keeps the current ones.
+	old := v7(t, backupBytes(t, db))
+	setCards(t, db, map[string]config.CustomCard{"notes": notes})
+	if err := db.Restore(context.Background(), bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Get().CustomCards; len(got) != 1 || got["notes"] != notes {
+		t.Fatalf("old backup restore: %+v", got)
+	}
+
+	// Bad cards are refused, by Update and in an uploaded backup.
+	for _, bad := range []config.CustomCard{
+		{Title: "", URL: "https://x.example"},
+		{Title: "X", URL: "javascript:alert(1)"},
+		{Title: "X", URL: "data:text/html,hi"},
+		{Title: "X", URL: "https://x.example", Icon: "../etc"},
+	} {
+		err := db.Update(context.Background(), "", func(c *config.Config) error {
+			c.CustomCards["bad"] = bad
+			return nil
+		})
+		if err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	evil := withSQL(t, backupBytes(t, db), `INSERT INTO custom_cards (id, title, url) VALUES ('evil', 'Evil', 'javascript:alert(1)')`)
+	if err := db.Restore(context.Background(), bytes.NewReader(evil)); !errors.Is(err, ErrInvalidBackup) {
+		t.Fatalf("restore with a javascript: card: %v", err)
+	}
+}
+
+func TestUpgradeFromSchema7(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock24h})
+	old := v7(t, backupBytes(t, db))
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	if ver != schemaVersion || len(db.Get().CustomCards) != 0 || !db.Get().Addons.ClockEnabled {
+		t.Fatalf("after upgrade: v%d %+v", ver, db.Get().CustomCards)
+	}
+	card := config.CustomCard{Title: "Blog", URL: "https://blog.example"}
+	setCards(t, db, map[string]config.CustomCard{"blog": card})
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if got := db.Get().CustomCards["blog"]; got != card {
+		t.Fatalf("save after upgrade: %+v", got)
 	}
 }

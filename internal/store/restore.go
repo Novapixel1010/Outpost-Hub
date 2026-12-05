@@ -74,6 +74,10 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 			s.state.Addons.DonetickEnabled, s.state.Addons.DonetickURL, s.state.Addons.DonetickToken
 		st.hasDonetick = true
 	}
+	if !st.hasCustomCards {
+		// Backups from before custom cards keep the current ones.
+		st.CustomCards, st.hasCustomCards = s.state.CustomCards, true
+	}
 	if !st.hasCardRive {
 		// Cards in both keep their current animation.
 		for h, sv := range st.Services {

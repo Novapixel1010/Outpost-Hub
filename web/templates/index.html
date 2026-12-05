@@ -437,6 +437,58 @@
   </form>
 </dialog>
 
+{{- /* Add card / Edit card (Edit mode). Custom link cards are saved straight away through /api/cards. */}}
+<dialog id="card-dialog" class="modal card-dialog" aria-labelledby="card-dialog-title">
+  <form data-role="form" novalidate>
+    <h2 id="card-dialog-title" data-role="title">Add card</h2>
+    <p class="modal-text">A link to anything you like, such as a favourite blog. It sits next to the services Caddy finds.</p>
+    <label class="field field-main">
+      <span>Title</span>
+      <input type="text" name="title" maxlength="100" required autocomplete="off" spellcheck="false" placeholder="My favourite blog">
+    </label>
+    <label class="field field-main">
+      <span>URL</span>
+      <input type="url" name="url" maxlength="2048" required autocomplete="off" spellcheck="false" inputmode="url" placeholder="https://example.com" aria-describedby="card-url-hint">
+    </label>
+    <p id="card-url-hint" class="field-hint">Must start with <code>http://</code> or <code>https://</code>.</p>
+    <div class="card-fields">
+      <label class="field">
+        <span>Group <span class="field-optional">(optional)</span></span>
+        <input type="text" name="group" maxlength="64" list="card-groups" autocomplete="off" spellcheck="false">
+      </label>
+      <datalist id="card-groups" data-role="groups"></datalist>
+      <div class="field card-icon-field">
+        <label for="card-icon"><span>Icon <span class="field-optional">(optional)</span></span></label>
+        <div class="card-icon-row">
+          <span class="icon" data-role="icon-preview" data-letter="?"></span>
+          <input id="card-icon" type="text" name="icon" maxlength="200" autocomplete="off" spellcheck="false" placeholder="e.g. plex" aria-describedby="card-icon-hint">
+          <label class="btn btn-small file-pick">
+            Upload…
+            <input type="file" data-role="icon-file" accept="image/png,image/webp,image/jpeg,image/gif" aria-label="Upload an icon image">
+          </label>
+        </div>
+      </div>
+    </div>
+    <p id="card-icon-hint" class="field-hint">An icon name (like <code>plex</code>), an uploaded image, or leave it empty for the first letter of the title.</p>
+    <label class="field">
+      <span>Description <span class="field-optional">(optional)</span></span>
+      <textarea name="description" rows="2" maxlength="300"></textarea>
+    </label>
+    <label class="check card-hidden-check">
+      <input type="checkbox" name="hidden">
+      Hidden (keep it, but don’t show it on the dashboard)
+    </label>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-small btn-danger" data-role="delete" hidden>Delete card</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-role="cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" data-role="submit">Add card</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="rive-dialog" class="icon-dialog rive-dialog" aria-labelledby="rive-dialog-title">
   <form method="dialog">
     <h2 id="rive-dialog-title">Animation for <span data-role="name"></span></h2>
@@ -503,7 +555,7 @@
     {{range .Services}}
       {{- /* RIVE CARD ANIMATION SLOT: a card with a .riv animation (set in Edit mode, ✨) gets
            data-rive / data-rive-trigger; motion.js adds the canvas. Cards without one get nothing. */}}
-      <li class="card" data-search="{{.Name}} {{.Description}} {{.Host}} {{.Group}}"
+      <li class="card{{if .Custom}} is-custom{{end}}" data-search="{{.Name}} {{.Description}} {{if .Custom}}{{.Domain}} {{.URL}}{{else}}{{.Host}}{{end}} {{.Group}}"
         {{- with index $.RiveCards .Host}} data-rive="{{.URL}}" data-rive-trigger="{{.Trigger}}"{{end}}>
         <!-- RIVE CARD ANIMATION SLOT -->
         <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">
@@ -513,7 +565,7 @@
           <span class="text">
             <span class="name">{{.Name}}</span>
             {{if .Description}}<span class="desc">{{.Description}}</span>{{end}}
-            <span class="host">{{.Host}}</span>
+            <span class="host">{{if .Custom}}{{.Domain}}{{else}}{{.Host}}{{end}}</span>
           </span>
         </a>
       </li>

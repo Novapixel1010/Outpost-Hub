@@ -43,8 +43,8 @@ const (
 	// themes (settings) and per-card Rive animations (services), version 5
 	// the theme slug and the snow setting (base_theme, from version 4, is
 	// left unused in upgraded databases), version 6 the Add-ons settings,
-	// version 7 the Donetick add-on.
-	schemaVersion = 7
+	// version 7 the Donetick add-on, version 8 the custom_cards table.
+	schemaVersion = 8
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -85,6 +85,18 @@ var schema = []string{
 		rive_trigger TEXT   NOT NULL DEFAULT 'hover'
 	) STRICT`,
 	`CREATE INDEX IF NOT EXISTS services_group_order ON services (group_name, sort_order)`,
+	// Link cards added in Edit mode. STRICT tables have no BOOLEAN type;
+	// hidden is 0 or 1 like services.hidden.
+	`CREATE TABLE IF NOT EXISTS custom_cards (
+		id          TEXT    PRIMARY KEY,
+		title       TEXT    NOT NULL,
+		url         TEXT    NOT NULL,
+		group_name  TEXT    NOT NULL DEFAULT '',
+		icon        TEXT    NOT NULL DEFAULT '',
+		description TEXT    NOT NULL DEFAULT '',
+		sort_order  INTEGER NOT NULL DEFAULT 0,
+		hidden      INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1))
+	) STRICT`,
 	adminSchema,
 }
 
@@ -108,10 +120,12 @@ type State struct {
 	SnowEnabled *bool
 	// Addons are the Add-ons tab's settings.
 	Addons config.Addons
+	// CustomCards are the link cards added in Edit mode, keyed by id.
+	CustomCards map[string]config.CustomCard
 	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
 	// state read from a database made before those columns existed (an
 	// old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick bool
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards bool
 }
 
 func stateOf(c config.Config) State {
@@ -128,12 +142,14 @@ func stateOf(c config.Config) State {
 		RiveTheme:        c.RiveTheme,
 		SnowEnabled:      c.SnowEnabled,
 		Addons:           c.Addons,
+		CustomCards:      c.CustomCards,
 		hasRive:          true,
 		hasTheme:         true,
 		hasCardRive:      true,
 		hasSnow:          true,
 		hasAddons:        true,
 		hasDonetick:      true,
+		hasCustomCards:   true,
 	}
 }
 
@@ -166,6 +182,10 @@ func (st State) apply(c config.Config) config.Config {
 	c.Services = make(map[string]config.Service, len(st.Services))
 	for k, v := range st.Services {
 		c.Services[k] = v
+	}
+	c.CustomCards = make(map[string]config.CustomCard, len(st.CustomCards))
+	for k, v := range st.CustomCards {
+		c.CustomCards[k] = v
 	}
 	return c
 }
@@ -465,7 +485,40 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	if err := rows.Err(); err != nil {
 		return State{}, 0, fmt.Errorf("read services: %w", err)
 	}
+	if st.CustomCards, st.hasCustomCards, err = loadCustomCards(ctx, q); err != nil {
+		return State{}, 0, err
+	}
 	return st, rev, nil
+}
+
+// loadCustomCards reads the custom_cards table; ok is false for a
+// database made before it existed (an old backup).
+func loadCustomCards(ctx context.Context, q querier) (cards map[string]config.CustomCard, ok bool, err error) {
+	cards = map[string]config.CustomCard{}
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'custom_cards'`).Scan(&n); err != nil {
+		return nil, false, fmt.Errorf("read custom cards: %w", err)
+	}
+	if n == 0 {
+		return cards, false, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT id, title, url, group_name, icon, description, sort_order, hidden FROM custom_cards`)
+	if err != nil {
+		return nil, false, fmt.Errorf("read custom cards: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var c config.CustomCard
+		if err := rows.Scan(&id, &c.Title, &c.URL, &c.Group, &c.Icon, &c.Description, &c.Order, &c.Hidden); err != nil {
+			return nil, false, fmt.Errorf("read custom cards: %w", err)
+		}
+		cards[id] = c
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("read custom cards: %w", err)
+	}
+	return cards, true, nil
 }
 
 // writeState stores next, writing only the services that differ from
@@ -532,6 +585,42 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 			if _, ok := next.Services[h]; !ok {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM services WHERE host = ?`, h); err != nil {
 					return fmt.Errorf("remove service %q: %w", h, err)
+				}
+			}
+		}
+	}
+
+	// Custom cards are written the same way, in their own table; saving
+	// them never adds or removes a service row.
+	ids := make([]string, 0, len(next.CustomCards))
+	for id := range next.CustomCards {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		c := next.CustomCards[id]
+		if prev != nil {
+			if old, ok := prev.CustomCards[id]; ok && old == c {
+				continue
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO custom_cards (id, title, url, group_name, icon, description, sort_order, hidden)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET
+				title = excluded.title, url = excluded.url, group_name = excluded.group_name,
+				icon = excluded.icon, description = excluded.description,
+				sort_order = excluded.sort_order, hidden = excluded.hidden`,
+			id, c.Title, c.URL, c.Group, c.Icon, c.Description, c.Order, c.Hidden,
+		); err != nil {
+			return fmt.Errorf("save custom card %q: %w", id, err)
+		}
+	}
+	if prev != nil {
+		for id := range prev.CustomCards {
+			if _, ok := next.CustomCards[id]; !ok {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM custom_cards WHERE id = ?`, id); err != nil {
+					return fmt.Errorf("remove custom card %q: %w", id, err)
 				}
 			}
 		}

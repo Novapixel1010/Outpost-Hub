@@ -44,6 +44,9 @@ type Config struct {
 	// Addons are the optional header widgets set in the Admin panel's
 	// Add-ons tab; kept in dashboard.db, not config.toml.
 	Addons Addons `toml:"-"`
+	// CustomCards are the link cards added in Edit mode, keyed by id
+	// (see CustomCard); kept in dashboard.db, not config.toml.
+	CustomCards map[string]CustomCard `toml:"-"`
 }
 
 // Auth holds the admin password. The OUTPOST_ADMIN_PASSWORD_HASH and
@@ -299,6 +302,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("services.%q.rive_trigger %q must be one of %s", host, s.RiveTrigger, strings.Join(RiveTriggers, ", "))
 		}
 	}
+	for id, card := range c.CustomCards {
+		if err := card.validate(id); err != nil {
+			return err
+		}
+	}
 	if c.Theme != "" && !ValidThemeSlug(c.Theme) {
 		return fmt.Errorf("theme %q must be lower-case letters, digits, - and _", c.Theme)
 	}
@@ -334,7 +342,8 @@ func (c *Config) RenameGroup(oldName, newName string) error {
 // A->B plus B->A work instead of merging both groups. For each rename it:
 //   - replaces the old name in group_order, keeping the first position
 //     if the new name is already listed;
-//   - moves every service whose group is the old name to the new name;
+//   - moves every service and custom card whose group is the old name
+//     to the new name;
 //   - updates default_group when the default group is renamed, so
 //     services without an explicit group follow it.
 func (c *Config) RenameGroups(renames map[string]string) error {
@@ -379,6 +388,12 @@ func (c *Config) RenameGroups(renames map[string]string) error {
 			c.Services[host] = s
 		}
 	}
+	for id, card := range c.CustomCards {
+		if card.Group != "" {
+			card.Group = mapName(card.Group)
+			c.CustomCards[id] = card
+		}
+	}
 	c.Defaults.DefaultGroup = mapName(c.Defaults.DefaultGroup)
 	return nil
 }
@@ -394,6 +409,12 @@ func (c Config) Clone() Config {
 	out.Services = make(map[string]Service, len(c.Services))
 	for k, v := range c.Services {
 		out.Services[k] = v
+	}
+	if c.CustomCards != nil {
+		out.CustomCards = make(map[string]CustomCard, len(c.CustomCards))
+		for k, v := range c.CustomCards {
+			out.CustomCards[k] = v
+		}
 	}
 	return out
 }

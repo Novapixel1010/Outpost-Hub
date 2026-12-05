@@ -39,6 +39,12 @@ type Dashboarder interface {
 	Dashboard(ctx context.Context) service.Dashboard
 	Editor(ctx context.Context) service.Editor
 	SaveLayout(ctx context.Context, l service.Layout) error
+	// Custom cards (see cards.go).
+	Cards() []service.Item
+	CardByID(id string) (service.Item, bool)
+	CreateCard(ctx context.Context, in service.CardInput) (string, error)
+	UpdateCard(ctx context.Context, id string, in service.CardInput) error
+	DeleteCard(ctx context.Context, id, version string) error
 }
 
 // Server is the HTTP front end.
@@ -108,6 +114,10 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	protected := func(h http.HandlerFunc) http.Handler { return authn.Require(h) }
 	s.mux.Handle("GET /api/layout", protected(s.handleGetLayout))
 	s.mux.Handle("PUT /api/layout", protected(s.handlePutLayout))
+	s.mux.Handle("GET /api/cards", protected(s.handleListCards))
+	s.mux.Handle("POST /api/cards", protected(s.handleCreateCard))
+	s.mux.Handle("PUT /api/cards/{id}", protected(s.handleUpdateCard))
+	s.mux.Handle("DELETE /api/cards/{id}", protected(s.handleDeleteCard))
 	s.mux.Handle("POST /api/icons", protected(s.handleUploadIcon))
 	s.mux.Handle("PUT /api/settings", protected(s.handlePutSettings))
 	s.mux.Handle("PUT /api/auth/password", protected(s.handleChangePassword))
@@ -524,14 +534,19 @@ func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
-// cleanupIcons removes uploaded icons no service uses any more.
+// cleanupIcons removes uploaded icons no service or custom card uses any
+// more.
 func (s *Server) cleanupIcons() {
 	if s.icons == nil {
 		return
 	}
 	keep := map[string]bool{}
-	for _, svc := range s.db.Get().Services {
+	cfg := s.db.Get()
+	for _, svc := range cfg.Services {
 		keep[svc.Icon] = true
+	}
+	for _, c := range cfg.CustomCards {
+		keep[c.Icon] = true
 	}
 	n, err := s.icons.Cleanup(keep, iconGrace)
 	if err != nil {
