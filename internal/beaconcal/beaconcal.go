@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"sort"
 	"strings"
@@ -43,7 +44,11 @@ const (
 	MaxKeyLen = 512
 )
 
-// Error kinds, for messages in the Admin panel and the calendar.
+// requestTimeout is Timeout, shortened in tests.
+var requestTimeout = Timeout
+
+// Error kinds, for messages in the Admin panel and the calendar. Fetch's
+// *FetchError matches them with errors.Is.
 var (
 	ErrUnauthorized = errors.New("BeaconCal refused the API key")
 	ErrForbidden    = errors.New("the BeaconCal API key can't read those calendars")
@@ -78,9 +83,22 @@ func NormalizeURL(raw string) (string, error) {
 	if u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return "", errors.New("the address can't have a ? query or # fragment")
 	}
-	u.Path = strings.TrimRight(u.Path, "/")
+	u.Path = TrimAPIPath(strings.TrimRight(u.Path, "/"))
 	u.RawPath = ""
 	return u.String(), nil
+}
+
+// TrimAPIPath drops a pasted API path ("/api/v1/events", "/api/v1" or
+// "/api") from the end of a base address: Fetch adds /api/v1/events
+// itself.
+func TrimAPIPath(base string) string {
+	base = strings.TrimRight(base, "/")
+	for _, suffix := range []string{EventsPath, "/api/v1", "/api"} {
+		if strings.HasSuffix(strings.ToLower(base), suffix) {
+			return strings.TrimRight(base[:len(base)-len(suffix)], "/")
+		}
+	}
+	return base
 }
 
 // CleanKey trims an API key and checks it can go in a header.
@@ -110,53 +128,68 @@ type eventsResponse struct {
 // Fetch reads the events between start and end from base (as NormalizeURL
 // returns it). The key is only ever sent in the Authorization header,
 // never logged or put in an error. truncated is true when BeaconCal had
-// more events than it sent.
+// more events than it sent. Errors are *FetchError, saying which step
+// failed and what to check.
 func Fetch(ctx context.Context, client *http.Client, base, key string, start, end time.Time) (events []Event, truncated bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
+	base = TrimAPIPath(base)
 	q := url.Values{}
 	q.Set("start", start.UTC().Format(time.RFC3339))
 	q.Set("end", end.UTC().Format(time.RFC3339))
 	q.Set("limit", fmt.Sprint(Limit))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+EventsPath+"?"+q.Encode(), nil)
+	target := base + EventsPath
+	tr := &trace{began: time.Now()}
+	fail := func(stage, msg string, cause error) error {
+		return tr.fail(target, stage, msg, cause)
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, tr.clientTrace()), http.MethodGet, target+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, false, errors.New("the BeaconCal address isn't usable")
+		return nil, false, fail(StageRequest, "the BeaconCal address isn't usable", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err // drop the repeated URL
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, false, fmt.Errorf("BeaconCal didn't answer within %s", Timeout)
-		}
-		return nil, false, fmt.Errorf("couldn't reach BeaconCal: %v", err)
+		return nil, false, tr.transportError(target, req.URL, err)
 	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized:
-		return nil, false, ErrUnauthorized
-	case resp.StatusCode == http.StatusForbidden:
-		return nil, false, ErrForbidden
-	case resp.StatusCode == http.StatusNotFound:
-		return nil, false, ErrNotFound
-	case resp.StatusCode != http.StatusOK:
-		return nil, false, fmt.Errorf("BeaconCal answered %s", resp.Status)
+	tr.status = resp.StatusCode
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		detail := apiMessage(body)
+		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			return nil, false, tr.wrap(fail(StageStatus, withDetail("BeaconCal refused the API key", detail)+
+				" (create a key in BeaconCal under Admin → API Keys and paste it again)", nil), ErrUnauthorized)
+		case http.StatusForbidden:
+			return nil, false, tr.wrap(fail(StageStatus, withDetail("the BeaconCal API key can't read those calendars", detail), nil), ErrForbidden)
+		case http.StatusNotFound:
+			return nil, false, tr.wrap(fail(StageStatus, fmt.Sprintf("%s answered 404 Not Found for %s: the API URL should be BeaconCal's base address, like https://cal.example.com",
+				req.URL.Host, EventsPath), nil), ErrNotFound)
+		}
+		if resp.StatusCode == http.StatusBadRequest && strings.Contains(string(body), "HTTP request to an HTTPS server") {
+			return nil, false, fail(StageStatus, fmt.Sprintf("%s expects HTTPS: change the API URL to start with https://", req.URL.Host), nil)
+		}
+		return nil, false, fail(StageStatus, withDetail(fmt.Sprintf("BeaconCal answered %s", resp.Status), detail)+proxyHint(resp), nil)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
 	if err != nil {
-		return nil, false, fmt.Errorf("couldn't read BeaconCal's answer: %v", err)
+		return nil, false, fail(StageRead, "the connection broke while reading BeaconCal's answer", err)
 	}
 	if len(body) > MaxBody {
-		return nil, false, ErrTooLarge
+		return nil, false, tr.wrap(fail(StageRead, fmt.Sprintf("BeaconCal's answer was larger than %d MB", MaxBody>>20), nil), ErrTooLarge)
 	}
 	var r eventsResponse
 	if err := json.Unmarshal(body, &r); err != nil || r.Events == nil {
-		return nil, false, ErrBadResponse
+		ct := resp.Header.Get("Content-Type")
+		msg := "BeaconCal's answer wasn't an event list"
+		if !strings.Contains(ct, "json") {
+			msg += fmt.Sprintf(" (it sent %s, not JSON: is the API URL BeaconCal itself, not a login page or another app?)", orDash(ct))
+		}
+		return nil, false, tr.wrap(fail(StageParse, msg, nil), ErrBadResponse)
 	}
+	tr.events = len(*r.Events)
 	return *r.Events, r.Truncated, nil
 }
 

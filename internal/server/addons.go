@@ -306,12 +306,19 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 	if a := cfg.Addons; a.CalendarSyncEnabled {
 		now := time.Now()
 		start, _ := beaconcal.Month(now.Year(), now.Month(), now.Location())
+		began := time.Now()
 		days, err := s.calendar.Check(r.Context(), a.CalendarURL, a.CalendarAPIKey, start)
 		check := map[string]any{"ok": err == nil}
 		if err != nil {
-			s.log.Warn("beaconcal check failed", "url", a.CalendarURL, "err", err)
+			s.log.Warn("beaconcal check failed", append([]any{"url", a.CalendarURL}, beaconcal.LogAttrs(err)...)...)
 			check["error"] = err.Error()
+			var fe *beaconcal.FetchError
+			if errors.As(err, &fe) {
+				check["stage"] = fe.Stage
+			}
 		} else {
+			s.log.Info("beaconcal check ok", "url", a.CalendarURL, "days_with_events", days,
+				"elapsed", time.Since(began).Round(time.Millisecond).String())
 			check["days"] = days
 		}
 		res["calendar_check"] = check
