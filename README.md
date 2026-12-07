@@ -360,12 +360,15 @@ the panel. These settings are in `dashboard.db`, and backups include them
         nothing listens on that port (check BeaconCal's published port).
       - `stage=tls`, *certificate isn't trusted*: BeaconCal's HTTPS uses a
         self-signed or private-CA certificate. Mount your CA certificate
-        and point `SSL_CERT_FILE` at it, for example in
+        into the container's `/etc/ssl/certs` folder, for example in
         `docker-compose.yml`:
-        `volumes: ["./home-ca.pem:/etc/ssl/certs/home-ca.pem:ro"]` and
-        `environment: [SSL_CERT_FILE=/etc/ssl/certs/home-ca.pem]` (this
-        file replaces the system list, so include any public CAs you
-        need, or use BeaconCal's plain `http://` LAN address instead).
+        `volumes: ["./home-ca.pem:/etc/ssl/certs/home-ca.pem:ro"]`.
+        Outpost Hub reads every certificate in that folder, next to the
+        public ones already there, so other HTTPS sites keep working.
+        Setting `SSL_CERT_FILE` to the file works too and also keeps the
+        public certificates; only `SSL_CERT_DIR` replaces the folder. Or
+        use BeaconCal's plain `http://` address on a shared Docker network
+        (for example `http://beaconcal:8081`).
 - **Donetick**: the top 3 tasks from a [Donetick](https://donetick.com)
   server, in a short list titled *Important tasks that need to get done*
   right above the first group, with a link to open Donetick. Enter
