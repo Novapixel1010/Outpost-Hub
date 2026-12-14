@@ -30,6 +30,7 @@ type Info struct {
 var Catalog = []Info{
 	{ID: "clock", Name: "Time & Date", Description: "Display live local time and date next to the dashboard title.", Available: true},
 	{ID: "donetick", Name: "Donetick", Description: "Show the top 3 tasks from Donetick above the first group.", Available: true},
+	{ID: "linkding", Name: "Linkding search", Description: "Search your Linkding bookmarks from the dashboard's search bar.", Available: true},
 	{ID: "weather", Name: "Weather", Description: "Current conditions and temperature next to the clock.", Available: false},
 }
 

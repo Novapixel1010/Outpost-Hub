@@ -137,7 +137,7 @@ func Default() Config {
 		},
 		Services:  map[string]Service{},
 		Theme:     DefaultTheme,
-		Addons:    Addons{ClockFormat: ClockAuto},
+		Addons:    Addons{ClockFormat: ClockAuto, LinkdingName: DefaultLinkdingName},
 		RiveTheme: DefaultRiveTheme,
 	}
 }
@@ -255,10 +255,22 @@ type Addons struct {
 	CalendarSyncEnabled bool
 	CalendarURL         string
 	CalendarAPIKey      string
+	// LinkdingEnabled adds bookmarks from a Linkding server to the search
+	// bar's results. LinkdingURL is its base address (as
+	// linkding.NormalizeURL leaves it), LinkdingToken the REST API token
+	// (sent as "Authorization: Token …"; a secret, never sent to
+	// browsers) and LinkdingName the label shown on its results.
+	LinkdingEnabled bool
+	LinkdingURL     string
+	LinkdingToken   string
+	LinkdingName    string
 }
 
-// String describes the add-ons without the Donetick token or the
-// BeaconCal API key.
+// DefaultLinkdingName labels Linkding results when no name is set.
+const DefaultLinkdingName = "Linkding"
+
+// String describes the add-ons without the Donetick token, the BeaconCal
+// API key or the Linkding token.
 func (a Addons) String() string {
 	tok := "unset"
 	if a.DonetickToken != "" {
@@ -268,8 +280,13 @@ func (a Addons) String() string {
 	if a.CalendarAPIKey != "" {
 		key = "set"
 	}
-	return fmt.Sprintf("{clock:%v format:%s donetick:%v url:%q token:%s calendar:%v calendar_url:%q calendar_key:%s}",
-		a.ClockEnabled, a.ClockFormat, a.DonetickEnabled, a.DonetickURL, tok, a.CalendarSyncEnabled, a.CalendarURL, key)
+	ld := "unset"
+	if a.LinkdingToken != "" {
+		ld = "set"
+	}
+	return fmt.Sprintf("{clock:%v format:%s donetick:%v url:%q token:%s calendar:%v calendar_url:%q calendar_key:%s linkding:%v linkding_url:%q linkding_token:%s linkding_name:%q}",
+		a.ClockEnabled, a.ClockFormat, a.DonetickEnabled, a.DonetickURL, tok, a.CalendarSyncEnabled, a.CalendarURL, key,
+		a.LinkdingEnabled, a.LinkdingURL, ld, a.LinkdingName)
 }
 
 // GoString is String, so %#v doesn't print the secrets either.

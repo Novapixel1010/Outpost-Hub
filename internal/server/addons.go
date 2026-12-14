@@ -14,6 +14,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/beaconcal"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/donetick"
+	"github.com/novapixel1010/outpost-hub/internal/linkding"
 	"github.com/novapixel1010/outpost-hub/internal/store"
 )
 
@@ -146,6 +147,11 @@ func (s *Server) addonsResponse(cfg config.Config) map[string]any {
 		"calendar_sync_enabled": cfg.Addons.CalendarSyncEnabled,
 		"calendar_url":          cfg.Addons.CalendarURL,
 		"calendar_api_key_set":  cfg.Addons.CalendarAPIKey != "",
+		// And the Linkding token.
+		"linkding_enabled":   cfg.Addons.LinkdingEnabled,
+		"linkding_url":       cfg.Addons.LinkdingURL,
+		"linkding_name":      firstNonEmpty(cfg.Addons.LinkdingName, config.DefaultLinkdingName),
+		"linkding_token_set": cfg.Addons.LinkdingToken != "",
 	}
 }
 
@@ -160,7 +166,9 @@ func (s *Server) handleGetAddons(w http.ResponseWriter, r *http.Request) {
 // donetick_enabled (bool), donetick_url (http or https) and
 // donetick_token (a new token; "" removes it, leaving it out keeps it),
 // calendar_sync_enabled (bool), calendar_url (BeaconCal's http or https
-// address) and calendar_api_key (as donetick_token).
+// address) and calendar_api_key (as donetick_token), linkding_enabled,
+// linkding_url, linkding_name ("" for the default) and linkding_token
+// (as donetick_token).
 func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 	if err := checkSameOrigin(r); err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
@@ -179,15 +187,20 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 		CalendarSync    *bool   `json:"calendar_sync_enabled"`
 		CalendarURL     *string `json:"calendar_url"`
 		CalendarAPIKey  *string `json:"calendar_api_key"`
+		LinkdingEnabled *bool   `json:"linkding_enabled"`
+		LinkdingURL     *string `json:"linkding_url"`
+		LinkdingName    *string `json:"linkding_name"`
+		LinkdingToken   *string `json:"linkding_token"`
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
 	if body.ClockEnabled == nil && body.ClockFormat == nil && body.DonetickEnabled == nil && body.DonetickURL == nil && body.DonetickToken == nil &&
-		body.CalendarSync == nil && body.CalendarURL == nil && body.CalendarAPIKey == nil {
+		body.CalendarSync == nil && body.CalendarURL == nil && body.CalendarAPIKey == nil &&
+		body.LinkdingEnabled == nil && body.LinkdingURL == nil && body.LinkdingName == nil && body.LinkdingToken == nil {
 		writeError(w, http.StatusBadRequest, "Nothing to save.")
 		return
 	}
@@ -229,6 +242,31 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 		}
 		calKey = k
 	}
+	var ldURL, ldToken, ldName string
+	if body.LinkdingURL != nil && strings.TrimSpace(*body.LinkdingURL) != "" {
+		u, err := linkding.NormalizeURL(*body.LinkdingURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Linkding URL: "+err.Error()+".")
+			return
+		}
+		ldURL = u
+	}
+	if body.LinkdingToken != nil {
+		t, err := linkding.CleanToken(*body.LinkdingToken)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "That doesn’t look like a Linkding API token.")
+			return
+		}
+		ldToken = t
+	}
+	if body.LinkdingName != nil {
+		n, err := linkding.CleanName(*body.LinkdingName, config.DefaultLinkdingName)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Linkding display name: "+err.Error()+".")
+			return
+		}
+		ldName = n
+	}
 
 	// As with the other settings: only these fields, retried once if a
 	// save lands in between.
@@ -261,6 +299,21 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 			if body.CalendarAPIKey != nil {
 				c.Addons.CalendarAPIKey = calKey
 			}
+			if body.LinkdingEnabled != nil {
+				c.Addons.LinkdingEnabled = *body.LinkdingEnabled
+			}
+			if body.LinkdingURL != nil {
+				c.Addons.LinkdingURL = ldURL
+			}
+			if body.LinkdingToken != nil {
+				c.Addons.LinkdingToken = ldToken
+			}
+			if body.LinkdingName != nil {
+				c.Addons.LinkdingName = ldName
+			}
+			if c.Addons.LinkdingEnabled && (c.Addons.LinkdingURL == "" || c.Addons.LinkdingToken == "") {
+				return errLinkdingIncomplete
+			}
 			if c.Addons.DonetickEnabled && (c.Addons.DonetickURL == "" || c.Addons.DonetickToken == "") {
 				return errDonetickIncomplete
 			}
@@ -273,7 +326,7 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if errors.Is(err, errDonetickIncomplete) || errors.Is(err, errCalendarIncomplete) {
+	if errors.Is(err, errDonetickIncomplete) || errors.Is(err, errCalendarIncomplete) || errors.Is(err, errLinkdingIncomplete) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -285,7 +338,9 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 	cfg := s.db.Get()
 	s.log.Info("add-ons changed", "clock", cfg.Addons.ClockEnabled, "clock_format", cfg.Addons.ClockFormat,
 		"donetick", cfg.Addons.DonetickEnabled, "donetick_url", cfg.Addons.DonetickURL, "donetick_token_set", cfg.Addons.DonetickToken != "",
-		"calendar", cfg.Addons.CalendarSyncEnabled, "calendar_url", cfg.Addons.CalendarURL, "calendar_key_set", cfg.Addons.CalendarAPIKey != "")
+		"calendar", cfg.Addons.CalendarSyncEnabled, "calendar_url", cfg.Addons.CalendarURL, "calendar_key_set", cfg.Addons.CalendarAPIKey != "",
+		"linkding", cfg.Addons.LinkdingEnabled, "linkding_url", cfg.Addons.LinkdingURL, "linkding_name", cfg.Addons.LinkdingName,
+		"linkding_token_set", cfg.Addons.LinkdingToken != "")
 	res := s.addonsResponse(cfg)
 	// Check Donetick now, so the Admin panel can say whether it works.
 	if a := cfg.Addons; a.DonetickEnabled {
@@ -322,6 +377,22 @@ func (s *Server) handleSaveAddons(w http.ResponseWriter, r *http.Request) {
 			check["days"] = days
 		}
 		res["calendar_check"] = check
+	}
+	// And Linkding: count its bookmarks.
+	s.linkding.Forget()
+	if a := cfg.Addons; a.LinkdingEnabled {
+		began := time.Now()
+		total, err := s.linkding.Check(r.Context(), a.LinkdingURL, a.LinkdingToken)
+		check := map[string]any{"ok": err == nil}
+		if err != nil {
+			s.log.Warn("linkding check failed", "url", a.LinkdingURL, "err", err)
+			check["error"] = err.Error()
+		} else {
+			s.log.Info("linkding check ok", "url", a.LinkdingURL, "bookmarks", total,
+				"elapsed", time.Since(began).Round(time.Millisecond).String())
+			check["bookmarks"] = total
+		}
+		res["linkding_check"] = check
 	}
 	// Lets an open Edit session keep saving: only these settings changed.
 	res["previous_version"] = prev

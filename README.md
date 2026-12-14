@@ -94,6 +94,15 @@ over the config file.
   "start", "end", "part"}]}, "status": "ok"|"error", "error"}`. It's public
   like the dashboard, but `404` while calendar sync is off, and it never
   contains the API key
+- `GET /api/search?q=…`: searches the Linkding bookmarks (see
+  [Linkding search](#admin-panel)). The answer is `{"query", "source"
+  (the display name), "count", "results": [{"id", "url", "title",
+  "description", "notes", "tags"}], "status": "ok"|"error", "error"}`.
+  Public like the dashboard, but `404` while Linkding search is off; it
+  never contains the token or Linkding's address. The Add-ons settings
+  above take `linkding_enabled`, `linkding_url`, `linkding_name` (`""`
+  for *Linkding*) and `linkding_token` (kept or removed like the
+  Donetick token), and answer `linkding_check` when it's on
 - `GET /api/themes`: lists the installed themes and the saved choice;
   `POST /api/themes`: uploads one (multipart field `file`, a `.css` or
   `.zip`, with optional `slug` and `name`; see [Themes](#themes))
@@ -140,7 +149,9 @@ Two files in the same folder (`/data` in Docker):
     (card animation playback; default empty = the theme's default, else
     `visible`), `addon_calendar_sync_enabled` (default `0`),
     `addon_calendar_url`, `addon_calendar_api_key` (the BeaconCal API key,
-    a secret too; schema version 10).
+    a secret too; schema version 10), `linkding_enabled` (default `0`),
+    `linkding_url`, `linkding_token` (the Linkding API token, a secret),
+    `linkding_name` (default `Linkding`; schema version 11).
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`,
     `rive_asset` (default empty), `rive_trigger` (default `hover`; replaced
@@ -394,6 +405,32 @@ the panel. These settings are in `dashboard.db`, and backups include them
     token never appears in the page, in any API answer or in the log; the
     token field shows *Saved* once it is, and **Remove saved token**
     deletes it.
+- **Linkding search**: typing in the search bar also searches the
+  bookmarks on a [Linkding](https://github.com/sissbruecker/linkding)
+  server. Matching bookmarks are listed above the cards under
+  **Bookmarks**, each with a badge showing the **Display name** (default
+  *Linkding*), its site, description, notes and tags; clicking one opens
+  it in a new tab. Enter Linkding's **URL** (for example
+  `https://bookmarks.example.com`, or `http://linkding:9090` on a shared
+  Docker network) and an **API token** (in Linkding: Settings →
+  Integrations → REST API). Saving asks Linkding straight away and says
+  how many bookmarks it has. Details:
+  - Outpost Hub reads `GET <URL>/api/bookmarks/?q=…&limit=25` with
+    `Authorization: Token <token>`, on the server: the token never
+    appears in the page, in any API answer or in the log. Linkding's own
+    search syntax works, so `#recipes` finds a tag. Bookmarks whose link
+    isn't `http` or `https` are left out.
+  - Cards are filtered at once as you type, as before; bookmarks are
+    asked for after a short pause (about 0.3 seconds, from 2 characters),
+    and a newer search cancels an older one. Each search is cached for
+    30 seconds (failures for 10), with one request to Linkding at a time
+    per search. Requests time out after 4 seconds.
+  - If Linkding is off, can't be reached, refuses the token or answers
+    with an error, card search works as usual and the Bookmarks area
+    shows a short note (the reason only when you're signed in).
+  - Everyone who can see the dashboard can search the bookmarks, notes
+    included, just as they can see the cards; turn it off if your
+    bookmarks are private.
 - **Weather** is listed as *coming soon*.
 
 Saving refreshes the dashboard when you close the panel. When every add-on
@@ -778,6 +815,7 @@ internal/store/    SQLite dashboard database: schema, import, backup, restore
 internal/addons/   header add-ons: the list, and the weather provider interface
 internal/donetick/ Donetick API client: fetch, top-3 order, cache
 internal/beaconcal/ BeaconCal API client: fetch, events by local date, cache
+internal/linkding/ Linkding API client: bookmark search, cache
 internal/caddy/    admin API client, cached host discovery
 internal/service/  merges discovered hosts with overrides, groups and sorts
 internal/server/   net/http routes, templates, JSON API, health check

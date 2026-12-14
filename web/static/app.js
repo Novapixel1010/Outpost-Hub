@@ -10,6 +10,116 @@
   var saved = stored();
   if (saved === "light" || saved === "dark") root.dataset.theme = saved;
 
+  // Linkding search: while it's on, a search also asks /api/search (the
+  // server asks Linkding; the token never reaches the page) and lists the
+  // bookmarks above the cards. Cards are filtered at once as always;
+  // bookmarks follow after a short pause, and a newer search cancels an
+  // older one. Everything from Linkding is put in as text, never markup.
+  function setupBookmarks(input) {
+    if (input.dataset.bookmarks !== "on") return null;
+    var box = document.getElementById("bookmark-results");
+    if (!box) return null;
+    var list = box.querySelector('[data-role="list"]');
+    var note = box.querySelector('[data-role="note"]');
+    var count = box.querySelector('[data-role="count"]');
+    var name = input.dataset.bookmarksName || "Linkding";
+    var timer = 0, ctrl = null, last = "";
+    var DELAY = 275, MIN = 2;
+    input.placeholder = "Search services and " + name + "…";
+
+    function el(tag, cls, text) {
+      var n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text) n.textContent = text;
+      return n;
+    }
+    function say(msg, bad) {
+      note.textContent = msg || "";
+      note.hidden = !msg;
+      note.classList.toggle("is-bad", !!bad);
+    }
+    function clear() {
+      clearTimeout(timer);
+      if (ctrl) ctrl.abort();
+      ctrl = null;
+      last = "";
+      list.textContent = "";
+      count.textContent = "";
+      say("");
+      box.hidden = true;
+      box.removeAttribute("aria-busy");
+    }
+    function host(u) {
+      try { return new URL(u).host; } catch (e) { return ""; }
+    }
+    function render(d) {
+      list.textContent = "";
+      var items = d.results || [];
+      count.textContent = items.length ? (d.count > items.length ? items.length + " of " + d.count : String(items.length)) : "";
+      items.forEach(function (b) {
+        var li = el("li", "bookmark");
+        var a = el("a", "bookmark-link");
+        a.href = b.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        var top = el("span", "bookmark-top");
+        top.appendChild(el("span", "bookmark-title", b.title || b.url));
+        top.appendChild(el("span", "source-badge", d.source || name));
+        a.appendChild(top);
+        a.appendChild(el("span", "bookmark-host", host(b.url)));
+        if (b.description) a.appendChild(el("span", "bookmark-desc", b.description));
+        if (b.notes) a.appendChild(el("span", "bookmark-notes", b.notes));
+        li.appendChild(a);
+        if (b.tags && b.tags.length) {
+          var tags = el("ul", "bookmark-tags");
+          tags.setAttribute("aria-label", "Tags");
+          b.tags.forEach(function (t) { tags.appendChild(el("li", "tag-pill", "#" + t)); });
+          li.appendChild(tags);
+        }
+        list.appendChild(li);
+      });
+      if (d.status === "error") say(d.error || ("Couldn’t search " + name + " right now."), true);
+      else if (!items.length) say("No bookmarks match.");
+      else say("");
+    }
+    function run(q) {
+      if (ctrl) ctrl.abort();
+      ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      var mine = ctrl;
+      box.setAttribute("aria-busy", "true");
+      if (!list.firstChild) say("Searching " + name + "…");
+      fetch("/api/search?q=" + encodeURIComponent(q), { headers: { Accept: "application/json" }, signal: mine ? mine.signal : undefined })
+        .then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || (name + " search isn’t available (" + r.status + ")."));
+            return d;
+          });
+        })
+        .then(function (d) {
+          if (q !== last) return; // a newer search is on its way
+          render(d);
+        }, function (err) {
+          if (err && err.name === "AbortError") return;
+          if (q !== last) return;
+          list.textContent = "";
+          count.textContent = "";
+          say(err instanceof TypeError ? "Couldn’t reach the dashboard to search " + name + "." : err.message, true);
+        })
+        .then(function () { if (q === last) box.removeAttribute("aria-busy"); });
+    }
+    return {
+      search: function (raw) {
+        var q = raw.trim().replace(/\s+/g, " ");
+        if (q.length < MIN) { clear(); return; }
+        if (q === last) return;
+        last = q;
+        box.hidden = false;
+        clearTimeout(timer);
+        timer = setTimeout(function () { run(q); }, DELAY);
+      }
+    };
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     // Theme toggle.
     var btn = document.getElementById("theme");
@@ -34,6 +144,7 @@
     if (!input) return;
     var cards = Array.prototype.slice.call(document.querySelectorAll(".card"));
     var groups = Array.prototype.slice.call(document.querySelectorAll(".group"));
+    var bookmarks = setupBookmarks(input);
     input.addEventListener("input", function () {
       var q = input.value.trim().toLowerCase();
       var shown = 0;
@@ -45,7 +156,8 @@
       groups.forEach(function (g) {
         g.hidden = !g.querySelector(".card:not([hidden])");
       });
-      if (none) none.hidden = shown !== 0 || cards.length === 0;
+      if (none) none.hidden = shown !== 0 || cards.length === 0 || !q;
+      if (bookmarks) bookmarks.search(input.value);
     });
     document.addEventListener("keydown", function (e) {
       if (e.key === "/" && document.activeElement !== input) {

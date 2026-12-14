@@ -106,7 +106,7 @@
     bar.hidden = !on && !keepError;
     editor.hidden = !on;
     dashboard.hidden = on;
-    if (search) search.disabled = on || !document.querySelector(".card");
+    if (search) search.disabled = on || (!document.querySelector(".card") && search.dataset.bookmarks !== "on");
     if (!keepError) showError("");
     if (!on) editor.innerHTML = "";
     updateAuthUI();
@@ -1366,6 +1366,13 @@
     var calOptions = form.querySelector('[data-role="calendar-options"]');
     var calClear = form.querySelector('[data-role="calendar-clear"]');
     var calCheck = form.querySelector('[data-role="calendar-check"]');
+    var ldOn = form.elements.linkding_enabled;
+    var ldName = form.elements.linkding_name;
+    var ldURL = form.elements.linkding_url;
+    var ldToken = form.elements.linkding_token;
+    var ldOptions = form.querySelector('[data-role="linkding-options"]');
+    var ldClear = form.querySelector('[data-role="linkding-clear"]');
+    var ldCheck = form.querySelector('[data-role="linkding-check"]');
     var submit = form.querySelector('[data-role="submit"]');
     var status = form.querySelector('[data-role="status"]');
     var error = form.querySelector('[data-role="error"]');
@@ -1374,7 +1381,7 @@
     // Donetick's settings come from GET /api/addons (they're not in the
     // page markup, which everyone can see).
     var saved = { clock: clock.checked, format: format.value, dtOn: false, dtURL: "", dtTokenSet: false,
-      calOn: false, calURL: "", calKeySet: false };
+      calOn: false, calURL: "", calKeySet: false, ldOn: false, ldName: "Linkding", ldURL: "", ldTokenSet: false };
 
     function say(msg) { status.textContent = msg; }
     function fail(msg) { error.textContent = msg; error.hidden = !msg; }
@@ -1387,6 +1394,12 @@
       calSection.classList.toggle("is-off", !clock.checked);
       calOn.disabled = !clock.checked;
       calOptions.classList.toggle("is-off", !clock.checked || !calOn.checked);
+      ldOptions.classList.toggle("is-off", !ldOn.checked);
+    }
+    function showLdCheck(msg, bad) {
+      ldCheck.textContent = msg || "";
+      ldCheck.hidden = !msg;
+      ldCheck.classList.toggle("is-bad", !!bad);
     }
     function showCalCheck(msg, bad) {
       calCheck.textContent = msg || "";
@@ -1411,13 +1424,20 @@
       calKey.value = ""; // never shown again once saved
       calKey.placeholder = saved.calKeySet ? "Saved — leave blank to keep it" : "Paste the BeaconCal API key";
       calClear.hidden = !saved.calKeySet;
+      ldOn.checked = saved.ldOn;
+      ldName.value = saved.ldName;
+      ldURL.value = saved.ldURL;
+      ldToken.value = ""; // never shown again once saved
+      ldToken.placeholder = saved.ldTokenSet ? "Saved — leave blank to keep it" : "Paste the Linkding API token";
+      ldClear.hidden = !saved.ldTokenSet;
       sync();
     }
     function take(d) {
       saved = {
         clock: !!d.clock_enabled, format: d.clock_format || "auto",
         dtOn: !!d.donetick_enabled, dtURL: d.donetick_url || "", dtTokenSet: !!d.donetick_token_set,
-        calOn: !!d.calendar_sync_enabled, calURL: d.calendar_url || "", calKeySet: !!d.calendar_api_key_set
+        calOn: !!d.calendar_sync_enabled, calURL: d.calendar_url || "", calKeySet: !!d.calendar_api_key_set,
+        ldOn: !!d.linkding_enabled, ldName: d.linkding_name || "Linkding", ldURL: d.linkding_url || "", ldTokenSet: !!d.linkding_token_set
       };
     }
     function reportCheck(c) {
@@ -1427,6 +1447,14 @@
           : "Connected to Donetick: " + c.tasks + " open task" + (c.tasks === 1 ? "" : "s") + ", showing the top " + c.shown + ".");
       } else {
         showCheck("Saved, but Donetick didn’t work: " + c.error + ". The dashboard leaves the tasks out until it does.", true);
+      }
+    }
+    function reportLdCheck(c) {
+      if (!c) { showLdCheck(""); return; }
+      if (c.ok) {
+        showLdCheck("Connected to Linkding: " + c.bookmarks + " bookmark" + (c.bookmarks === 1 ? "" : "s") + ".");
+      } else {
+        showLdCheck("Saved, but Linkding didn’t work: " + c.error + ". The dashboard still searches its cards.", true);
       }
     }
     function reportCalCheck(c) {
@@ -1457,10 +1485,13 @@
             reset();
             reportCheck(d.donetick_check);
             reportCalCheck(d.calendar_check);
+            reportLdCheck(d.linkding_check);
             var clockChanged = saved.clock !== shown.clock || (saved.clock && saved.format !== shown.format);
             var dtChanged = saved.dtOn !== before.dtOn || (saved.dtOn && (saved.dtURL !== before.dtURL || "donetick_token" in body));
             var calChanged = saved.calOn !== before.calOn || (saved.calOn && (saved.calURL !== before.calURL || "calendar_api_key" in body));
             if (calChanged) clockChanged = true;
+            var ldChanged = saved.ldOn !== before.ldOn || (saved.ldOn && (saved.ldURL !== before.ldURL || saved.ldName !== before.ldName || "linkding_token" in body));
+            if (ldChanged) clockChanged = true;
             if (clockChanged || dtChanged) reloadOnClose = true;
             if (state && state.version === d.previous_version) state.version = d.version;
             say("Saved." + (clockChanged || dtChanged
@@ -1496,6 +1527,12 @@
       if (!window.confirm("Remove the saved Donetick token? The tasks stop showing until you add one again.")) return;
       put({ donetick_enabled: false, donetick_token: "" });
     });
+    ldOn.addEventListener("change", function () { sync(); say(""); fail(""); showLdCheck(""); });
+    [ldName, ldURL, ldToken].forEach(function (el) { el.addEventListener("input", function () { say(""); fail(""); }); });
+    ldClear.addEventListener("click", function () {
+      if (!window.confirm("Remove the saved Linkding token? Bookmark search turns off until you add one again.")) return;
+      put({ linkding_enabled: false, linkding_token: "" });
+    });
     calOn.addEventListener("change", function () { sync(); say(""); fail(""); showCalCheck(""); });
     [calURL, calKey].forEach(function (el) { el.addEventListener("input", function () { say(""); fail(""); }); });
     calClear.addEventListener("click", function () {
@@ -1514,6 +1551,16 @@
       body.calendar_url = calURL.value.trim();
       var key = calKey.value.trim();
       if (key) body.calendar_api_key = key;
+      body.linkding_enabled = ldOn.checked;
+      body.linkding_name = ldName.value.trim();
+      body.linkding_url = ldURL.value.trim();
+      var ldTok = ldToken.value.trim();
+      if (ldTok) body.linkding_token = ldTok;
+      if (ldOn.checked) {
+        if (!body.linkding_url) { fail("Enter Linkding’s URL to turn bookmark search on."); ldURL.focus(); return; }
+        if (!/^https?:\/\//i.test(body.linkding_url)) { fail("Linkding’s URL must start with http:// or https://."); ldURL.focus(); return; }
+        if (!ldTok && !saved.ldTokenSet) { fail("Paste a Linkding API token to turn bookmark search on."); ldToken.focus(); return; }
+      }
       if (calOn.checked && clock.checked) {
         if (!body.calendar_url) { fail("Enter BeaconCal’s API URL to turn calendar sync on."); calURL.focus(); return; }
         if (!/^https?:\/\//i.test(body.calendar_url)) { fail("BeaconCal’s API URL must start with http:// or https://."); calURL.focus(); return; }
@@ -1526,6 +1573,7 @@
       }
       if (dtOn.checked) showCheck("Checking Donetick…");
       if (calOn.checked) showCalCheck("Checking BeaconCal…");
+      if (ldOn.checked) showLdCheck("Checking Linkding…");
       put(body);
     });
 
@@ -1535,6 +1583,7 @@
       fail("");
       showCheck("");
       showCalCheck("");
+      showLdCheck("");
     });
   }
 
