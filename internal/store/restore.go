@@ -80,6 +80,12 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 			s.state.Addons.CalendarSyncEnabled, s.state.Addons.CalendarURL, s.state.Addons.CalendarAPIKey
 		st.hasCalendar = true
 	}
+	if !st.hasLinkding {
+		// Backups from before Linkding search keep the current settings.
+		st.Addons.LinkdingEnabled, st.Addons.LinkdingURL, st.Addons.LinkdingToken, st.Addons.LinkdingName =
+			s.state.Addons.LinkdingEnabled, s.state.Addons.LinkdingURL, s.state.Addons.LinkdingToken, s.state.Addons.LinkdingName
+		st.hasLinkding = true
+	}
 	if !st.hasRiveLoop {
 		st.RiveLoop, st.hasRiveLoop = s.state.RiveLoop, true
 	}

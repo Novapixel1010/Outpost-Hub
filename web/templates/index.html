@@ -67,8 +67,10 @@
   </div>
   <div class="tools">
     <label class="search">
-      <span class="visually-hidden">Search services</span>
-      <input id="filter" type="search" placeholder="Search…" autocomplete="off" {{if not .Total}}disabled{{end}}>
+      <span class="visually-hidden">{{if .Bookmarks}}Search services and bookmarks{{else}}Search services{{end}}</span>
+      {{- /* With Linkding search on, app.js also asks /api/search (the token never reaches the page). */}}
+      <input id="filter" type="search" placeholder="Search…" autocomplete="off"{{if and (not .Total) (not .Bookmarks)}} disabled{{end}}
+        {{- with .Bookmarks}} data-bookmarks="on" data-bookmarks-name="{{.Name}}" aria-controls="bookmark-results"{{end}}>
     </label>
     <button id="theme" class="icon-btn" type="button" title="Toggle light/dark" aria-label="Toggle light or dark theme">
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>
@@ -395,6 +397,36 @@
         </div>
         <p class="addon-check" data-role="donetick-check" role="status" hidden></p>
       </section>
+      <section class="addon-card" aria-labelledby="addon-linkding-name">
+        <label class="check">
+          <input type="checkbox" name="linkding_enabled" aria-describedby="addon-linkding-hint">
+          <span id="addon-linkding-name">Linkding search</span>
+        </label>
+        <p id="addon-linkding-hint" class="field-hint">Searching the dashboard also searches your
+          <a href="https://github.com/sissbruecker/linkding" target="_blank" rel="noopener noreferrer">Linkding</a> bookmarks,
+          shown above the cards with their notes and tags. Create an API token in Linkding under Settings → Integrations.
+          The token stays on this server: it’s never sent to anyone’s browser. Everyone who can see the dashboard can search the bookmarks.</p>
+        <div class="addon-option" data-role="linkding-options">
+          <label class="field">
+            <span>Display name</span>
+            <input type="text" name="linkding_name" placeholder="Linkding" maxlength="40" autocomplete="off" aria-describedby="linkding-name-hint">
+          </label>
+          <p id="linkding-name-hint" class="field-hint">Shown as a badge on the bookmark results.</p>
+          <label class="field">
+            <span>Linkding URL</span>
+            <input type="url" name="linkding_url" placeholder="https://bookmarks.example.com" autocomplete="off"
+              spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300">
+          </label>
+          <label class="field">
+            <span>API token</span>
+            <input type="password" name="linkding_token" autocomplete="new-password" spellcheck="false" maxlength="512"
+              aria-describedby="linkding-token-hint">
+          </label>
+          <p id="linkding-token-hint" class="field-hint">Sent to Linkding as <code>Authorization: Token …</code>.</p>
+          <button type="button" class="btn btn-small" data-role="linkding-clear" hidden>Remove saved token</button>
+        </div>
+        <p class="addon-check" data-role="linkding-check" role="status" hidden></p>
+      </section>
       {{- range .AddonCatalog}}{{if not .Available}}
       <section class="addon-card is-soon" aria-label="{{.Name}} (coming soon)">
         <p class="addon-name">{{.Name}} <span class="tag">Coming soon</span></p>
@@ -592,6 +624,19 @@
     <details><summary>Details</summary><code>{{.Warning}}</code></details>
   </div>
 {{end}}
+
+{{- if .Bookmarks}}
+  {{- /* Linkding search results; app.js fills this in while there's a search. */}}
+  <section id="bookmark-results" class="bookmarks" aria-labelledby="bookmarks-heading" hidden>
+    <div class="bookmarks-head">
+      <h2 id="bookmarks-heading">Bookmarks</h2>
+      <span class="source-badge">{{.Bookmarks.Name}}</span>
+      <span class="bookmarks-count" data-role="count"></span>
+    </div>
+    <p class="bookmarks-note" data-role="note" role="status" hidden></p>
+    <ul class="bookmark-list" data-role="list"></ul>
+  </section>
+{{- end}}
 
 {{- with .Tasks}}
   {{- /* Donetick add-on: the top tasks, right before the first group. Never holds the API token. */}}

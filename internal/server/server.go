@@ -30,6 +30,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/donetick"
 	"github.com/novapixel1010/outpost-hub/internal/icons"
+	"github.com/novapixel1010/outpost-hub/internal/linkding"
 	"github.com/novapixel1010/outpost-hub/internal/service"
 	"github.com/novapixel1010/outpost-hub/internal/store"
 	"github.com/novapixel1010/outpost-hub/web"
@@ -74,6 +75,8 @@ type Server struct {
 	donetick *donetick.Cache
 	// calendar caches the months the Time & Date calendar shows.
 	calendar *beaconcal.Cache
+	// linkding caches Linkding bookmark searches.
+	linkding *linkding.Cache
 }
 
 // New wires routes and parses the embedded templates. db holds the
@@ -85,6 +88,10 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.donetick = donetick.NewCache(&http.Client{Timeout: donetick.Timeout})
 	s.donetick.OnError = func(base string, err error) {
 		s.log.Warn("donetick: couldn't load tasks", "url", base, "err", err)
+	}
+	s.linkding = linkding.NewCache(&http.Client{Timeout: linkding.Timeout})
+	s.linkding.OnError = func(base string, err error) {
+		s.log.Warn("linkding: search failed", "url", base, "err", err)
 	}
 	s.calendar = beaconcal.NewCache(&http.Client{Timeout: beaconcal.Timeout})
 	s.calendar.OnError = func(base string, err error) {
@@ -141,6 +148,7 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.Handle("PUT /api/addons", protected(s.handleSaveAddons))
 	s.mux.Handle("POST /api/addons", protected(s.handleSaveAddons))
 	s.mux.HandleFunc("GET /api/addons/calendar", s.handleCalendar)
+	s.mux.HandleFunc("GET /api/search", s.handleSearch)
 	s.mux.HandleFunc("GET "+themesPath+"{slug}/{file}", s.handleThemeFile)
 	s.mux.HandleFunc("GET /icons/{name}", s.handleIcon)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
@@ -205,7 +213,9 @@ type pageData struct {
 	AddonCatalog []addons.Info
 	// Tasks is the Donetick add-on's list above the first group; nil
 	// leaves it out.
-	Tasks      *taskSection
+	Tasks *taskSection
+	// Bookmarks is set while Linkding search is on.
+	Bookmarks  *bookmarkSearch
 	EnableRive bool
 	RiveTheme  string
 	RiveThemes []string
@@ -238,6 +248,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		Addons:           s.headerAddons(r.Context(), cfg),
 		AddonCatalog:     addons.Catalog,
 		Tasks:            s.taskSection(r.Context(), cfg),
+		Bookmarks:        bookmarkSearchOf(cfg.Addons),
 		Rive:             rive,
 		RiveCards:        riveCards,
 		EnableRive:       cfg.EnableRive,

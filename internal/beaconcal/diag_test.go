@@ -92,7 +92,7 @@ func TestDiagnoseUntrustedCertificate(t *testing.T) {
 	t.Cleanup(srv.Close)
 	// http.DefaultClient doesn't trust the test server's own CA.
 	fe := fetchErr(t, http.DefaultClient, srv.URL+"/api/v1/events")
-	if fe.Stage != StageTLS || !strings.Contains(fe.Msg, "isn't trusted") || !strings.Contains(fe.Msg, "SSL_CERT_FILE") {
+	if fe.Stage != StageTLS || !strings.Contains(fe.Msg, "isn't trusted") || !strings.Contains(fe.Msg, "/etc/ssl/certs") {
 		t.Fatalf("%+v", fe)
 	}
 	if fe.URL != srv.URL+EventsPath {

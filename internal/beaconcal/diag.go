@@ -289,8 +289,8 @@ func tlsMessage(err error, host string, timeout bool, limit string) string {
 			issuer = fmt.Sprintf(" (issued by %q)", unknown.Cert.Issuer.String())
 		}
 		return "BeaconCal's HTTPS certificate isn't trusted" + issuer + ": it's self-signed or from a private CA that Outpost Hub doesn't know. " +
-			"Give Outpost Hub that CA certificate: mount it into the container and set SSL_CERT_FILE to its path" + certFileNote() +
-			". Or use BeaconCal's plain http:// address inside your network"
+			"Give Outpost Hub that CA certificate: mount it into the container's /etc/ssl/certs folder (public certificates keep working)" + certFileNote() +
+			". Or use BeaconCal's plain http:// address on a shared Docker network, like http://beaconcal:8081"
 	case errors.As(err, &hostErr):
 		names := ""
 		if hostErr.Certificate != nil {
@@ -313,12 +313,20 @@ func tlsMessage(err error, host string, timeout bool, limit string) string {
 	return "the HTTPS handshake with BeaconCal failed: " + err.Error()
 }
 
-// certFileNote mentions the SSL_CERT_FILE that's already set, if any.
+// certFileNote mentions SSL_CERT_FILE or SSL_CERT_DIR when one is set,
+// since then that's where the CA certificate must be.
 func certFileNote() string {
+	var notes []string
 	if f := os.Getenv("SSL_CERT_FILE"); f != "" {
-		return fmt.Sprintf(" (it's set to %q now, which doesn't include that CA)", f)
+		notes = append(notes, fmt.Sprintf("SSL_CERT_FILE is %q", f))
 	}
-	return " (it isn't set now)"
+	if d := os.Getenv("SSL_CERT_DIR"); d != "" {
+		notes = append(notes, fmt.Sprintf("SSL_CERT_DIR is %q, so put it there instead", d))
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(notes, "; ") + ")"
 }
 
 // apiMessage returns BeaconCal's {"error":{"message"}} text, cleaned up and

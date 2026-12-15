@@ -46,8 +46,9 @@ const (
 	// version 7 the Donetick add-on, version 8 the custom_cards table,
 	// version 9 animation playback modes (settings.rive_loop and per-card
 	// rive_loop, rive_enabled, rive_state, also on custom cards), version 10
-	// the Time & Date add-on's calendar sync (addon_calendar_*).
-	schemaVersion = 10
+	// the Time & Date add-on's calendar sync (addon_calendar_*), version 11
+	// Linkding bookmark search (linkding_*).
+	schemaVersion = 11
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -77,7 +78,11 @@ var schema = []string{
 		rive_loop         TEXT    NOT NULL DEFAULT '',
 		addon_calendar_sync_enabled INTEGER NOT NULL DEFAULT 0,
 		addon_calendar_url          TEXT    NOT NULL DEFAULT '',
-		addon_calendar_api_key      TEXT    NOT NULL DEFAULT ''
+		addon_calendar_api_key      TEXT    NOT NULL DEFAULT '',
+		linkding_enabled  INTEGER NOT NULL DEFAULT 0,
+		linkding_url      TEXT    NOT NULL DEFAULT '',
+		linkding_token    TEXT    NOT NULL DEFAULT '',
+		linkding_name     TEXT    NOT NULL DEFAULT 'Linkding'
 	) STRICT`,
 	`CREATE TABLE IF NOT EXISTS services (
 		host        TEXT    PRIMARY KEY,
@@ -142,7 +147,7 @@ type State struct {
 	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
 	// state read from a database made before those columns existed (an
 	// old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar bool
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding bool
 }
 
 func stateOf(c config.Config) State {
@@ -170,6 +175,7 @@ func stateOf(c config.Config) State {
 		hasCustomCards:   true,
 		hasRiveLoop:      true,
 		hasCalendar:      true,
+		hasLinkding:      true,
 	}
 }
 
@@ -366,6 +372,10 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		{"settings", "addon_calendar_sync_enabled", "INTEGER NOT NULL DEFAULT 0"}, // version 10
 		{"settings", "addon_calendar_url", "TEXT NOT NULL DEFAULT ''"},            // version 10
 		{"settings", "addon_calendar_api_key", "TEXT NOT NULL DEFAULT ''"},        // version 10
+		{"settings", "linkding_enabled", "INTEGER NOT NULL DEFAULT 0"},            // version 11
+		{"settings", "linkding_url", "TEXT NOT NULL DEFAULT ''"},                  // version 11
+		{"settings", "linkding_token", "TEXT NOT NULL DEFAULT ''"},                // version 11
+		{"settings", "linkding_name", "TEXT NOT NULL DEFAULT 'Linkding'"},         // version 11
 	} {
 		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
@@ -506,6 +516,16 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 		err = q.QueryRowContext(ctx, `SELECT addon_calendar_sync_enabled, addon_calendar_url, addon_calendar_api_key FROM settings WHERE id = 1`).
 			Scan(&st.Addons.CalendarSyncEnabled, &st.Addons.CalendarURL, &st.Addons.CalendarAPIKey)
 	}
+	if err == nil {
+		st.hasLinkding, err = hasColumn(ctx, q, "settings", "linkding_enabled")
+	}
+	if err == nil && st.hasLinkding {
+		err = q.QueryRowContext(ctx, `SELECT linkding_enabled, linkding_url, linkding_token, linkding_name FROM settings WHERE id = 1`).
+			Scan(&st.Addons.LinkdingEnabled, &st.Addons.LinkdingURL, &st.Addons.LinkdingToken, &st.Addons.LinkdingName)
+	}
+	if st.Addons.LinkdingName == "" {
+		st.Addons.LinkdingName = config.DefaultLinkdingName
+	}
 	if !config.ValidClockFormat(st.Addons.ClockFormat) {
 		st.Addons.ClockFormat = config.ClockAuto
 	}
@@ -612,8 +632,9 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive, theme, rive_theme, snow_enabled,
 			addon_clock_enabled, addon_clock_format, addon_donetick_enabled, addon_donetick_url, addon_donetick_token, rive_loop,
-			addon_calendar_sync_enabled, addon_calendar_url, addon_calendar_api_key)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			addon_calendar_sync_enabled, addon_calendar_url, addon_calendar_api_key,
+			linkding_enabled, linkding_url, linkding_token, linkding_name)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			title = excluded.title, group_order = excluded.group_order,
 			default_group = excluded.default_group,
@@ -625,12 +646,16 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 			addon_donetick_enabled = excluded.addon_donetick_enabled, addon_donetick_url = excluded.addon_donetick_url,
 			addon_donetick_token = excluded.addon_donetick_token, rive_loop = excluded.rive_loop,
 			addon_calendar_sync_enabled = excluded.addon_calendar_sync_enabled,
-			addon_calendar_url = excluded.addon_calendar_url, addon_calendar_api_key = excluded.addon_calendar_api_key`,
+			addon_calendar_url = excluded.addon_calendar_url, addon_calendar_api_key = excluded.addon_calendar_api_key,
+			linkding_enabled = excluded.linkding_enabled, linkding_url = excluded.linkding_url,
+			linkding_token = excluded.linkding_token, linkding_name = excluded.linkding_name`,
 		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL, next.EnableRive,
 		orDefault(next.Theme, config.DefaultTheme), orDefault(next.RiveTheme, config.DefaultRiveTheme), next.SnowEnabled,
 		next.Addons.ClockEnabled, orDefault(next.Addons.ClockFormat, config.ClockAuto),
 		next.Addons.DonetickEnabled, next.Addons.DonetickURL, next.Addons.DonetickToken, next.RiveLoop,
 		next.Addons.CalendarSyncEnabled, next.Addons.CalendarURL, next.Addons.CalendarAPIKey,
+		next.Addons.LinkdingEnabled, next.Addons.LinkdingURL, next.Addons.LinkdingToken,
+		orDefault(next.Addons.LinkdingName, config.DefaultLinkdingName),
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
 	}

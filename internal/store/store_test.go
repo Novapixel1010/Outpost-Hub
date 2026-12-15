@@ -465,10 +465,27 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 // base_theme, with "classic" for the default, and no snow setting), v3
 // before themes and card animations, v2 before enable_rive, v1 before the
 // Caddy address.
+// v10 turns a current database into a schema version 10 one (no
+// Linkding search).
+func v10(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`ALTER TABLE settings DROP COLUMN linkding_enabled`,
+		`ALTER TABLE settings DROP COLUMN linkding_url`,
+		`ALTER TABLE settings DROP COLUMN linkding_token`,
+		`ALTER TABLE settings DROP COLUMN linkding_name`,
+		`PRAGMA user_version = 10`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 // v9 turns a current database into a schema version 9 one (no calendar
 // sync).
 func v9(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = v10(t, data)
 	for _, stmt := range []string{
 		`ALTER TABLE settings DROP COLUMN addon_calendar_sync_enabled`,
 		`ALTER TABLE settings DROP COLUMN addon_calendar_url`,
@@ -966,7 +983,7 @@ func TestAddons(t *testing.T) {
 	}
 
 	// Kept across restarts.
-	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock24h})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockEnabled: true, ClockFormat: config.Clock24h})
 	db.Close()
 	db = openTest(t, dir, seedBase())
 	var on bool
@@ -978,7 +995,7 @@ func TestAddons(t *testing.T) {
 
 	// Backups carry them.
 	snap := backupBytes(t, db)
-	setAddons(t, db, config.Addons{ClockFormat: config.Clock12h})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockFormat: config.Clock12h})
 	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
 		t.Fatal(err)
 	}
@@ -988,7 +1005,7 @@ func TestAddons(t *testing.T) {
 
 	// A version 5 backup has none: the current ones stay.
 	old := v5(t, backupBytes(t, db))
-	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock12h})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockEnabled: true, ClockFormat: config.Clock12h})
 	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
 		t.Fatal(err)
 	}
@@ -1022,7 +1039,7 @@ func TestUpgradeFromSchema5(t *testing.T) {
 		got.Addons.ClockEnabled || got.Addons.ClockFormat != config.ClockAuto {
 		t.Fatalf("after upgrade: v%d %q %v %+v", ver, got.Theme, got.SnowEnabled, got.Addons)
 	}
-	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock12h})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockEnabled: true, ClockFormat: config.Clock12h})
 	db.Close()
 	db = openTest(t, dir, seedBase())
 	if a := db.Get().Addons; !a.ClockEnabled || a.ClockFormat != "12h" {
@@ -1037,7 +1054,7 @@ func TestDonetickSettings(t *testing.T) {
 	if a := db.Get().Addons; a.DonetickEnabled || a.DonetickURL != "" || a.DonetickToken != "" {
 		t.Fatalf("defaults: %v", a)
 	}
-	dt := config.Addons{ClockFormat: config.ClockAuto, DonetickEnabled: true, DonetickURL: "http://donetick:2021", DonetickToken: "tok-1"}
+	dt := config.Addons{LinkdingName: config.DefaultLinkdingName, ClockFormat: config.ClockAuto, DonetickEnabled: true, DonetickURL: "http://donetick:2021", DonetickToken: "tok-1"}
 	setAddons(t, db, dt)
 	db.Close()
 	db = openTest(t, dir, seedBase())
@@ -1050,7 +1067,7 @@ func TestDonetickSettings(t *testing.T) {
 
 	// Backups carry them (VACUUM INTO copies the row as is).
 	snap := backupBytes(t, db)
-	setAddons(t, db, config.Addons{ClockFormat: config.ClockAuto})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockFormat: config.ClockAuto})
 	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
 		t.Fatal(err)
 	}
@@ -1060,7 +1077,7 @@ func TestDonetickSettings(t *testing.T) {
 
 	// A version 6 backup has no Donetick settings: the current ones stay,
 	// while its clock setting is restored.
-	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock24h})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockEnabled: true, ClockFormat: config.Clock24h})
 	old := v6(t, backupBytes(t, db))
 	setAddons(t, db, dt)
 	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
@@ -1080,7 +1097,7 @@ func TestCalendarSettings(t *testing.T) {
 	if a := db.Get().Addons; a.CalendarSyncEnabled || a.CalendarURL != "" || a.CalendarAPIKey != "" {
 		t.Fatalf("defaults: %v", a)
 	}
-	cal := config.Addons{ClockEnabled: true, ClockFormat: config.ClockAuto, CalendarSyncEnabled: true,
+	cal := config.Addons{LinkdingName: config.DefaultLinkdingName, ClockEnabled: true, ClockFormat: config.ClockAuto, CalendarSyncEnabled: true,
 		CalendarURL: "https://cal.example", CalendarAPIKey: "bcal_ro_secret"}
 	setAddons(t, db, cal)
 	db.Close()
@@ -1093,7 +1110,7 @@ func TestCalendarSettings(t *testing.T) {
 	}
 
 	snap := backupBytes(t, db)
-	setAddons(t, db, config.Addons{ClockFormat: config.ClockAuto})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockFormat: config.ClockAuto})
 	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
 		t.Fatal(err)
 	}
@@ -1102,7 +1119,7 @@ func TestCalendarSettings(t *testing.T) {
 	}
 
 	// A version 9 backup has no calendar settings: the current ones stay.
-	setAddons(t, db, config.Addons{ClockFormat: config.Clock24h})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockFormat: config.Clock24h})
 	old := v9(t, backupBytes(t, db))
 	setAddons(t, db, cal)
 	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
@@ -1127,10 +1144,58 @@ func TestCalendarSettings(t *testing.T) {
 	}
 }
 
+func TestLinkdingSettings(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if a := db.Get().Addons; a.LinkdingEnabled || a.LinkdingURL != "" || a.LinkdingToken != "" || a.LinkdingName != "Linkding" {
+		t.Fatalf("defaults: %v", a)
+	}
+	ld := config.Addons{ClockFormat: config.ClockAuto, LinkdingEnabled: true, LinkdingURL: "https://ld.example",
+		LinkdingToken: "ld-secret-token", LinkdingName: "Bookmarks"}
+	setAddons(t, db, ld)
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if a := db.Get().Addons; a != ld {
+		t.Fatalf("after restart: %v", a)
+	}
+	if s := fmt.Sprintf("%v %+v %#v", ld, ld, ld); strings.Contains(s, "ld-secret-token") {
+		t.Fatalf("token printed: %s", s)
+	}
+	snap := backupBytes(t, db)
+	setAddons(t, db, config.Addons{ClockFormat: config.ClockAuto, LinkdingName: "Linkding"})
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if a := db.Get().Addons; a != ld {
+		t.Fatalf("after restore: %v", a)
+	}
+	// A version 10 backup has no Linkding settings: the current ones stay.
+	old := v10(t, backupBytes(t, db))
+	setAddons(t, db, ld)
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	if a := db.Get().Addons; a != ld {
+		t.Fatalf("after v10 restore: %v", a)
+	}
+	// Upgrading a version 10 file adds the columns: off, named Linkding.
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	if a := db.Get().Addons; ver != schemaVersion || a.LinkdingEnabled || a.LinkdingToken != "" || a.LinkdingName != "Linkding" {
+		t.Fatalf("after upgrade: v%d %v", ver, a)
+	}
+}
+
 func TestUpgradeFromSchema6(t *testing.T) {
 	dir := t.TempDir()
 	db := openTest(t, dir, seedBase())
-	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock12h})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockEnabled: true, ClockFormat: config.Clock12h})
 	old := v6(t, backupBytes(t, db))
 	db.Close()
 	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
@@ -1245,7 +1310,7 @@ func TestCustomCards(t *testing.T) {
 func TestUpgradeFromSchema7(t *testing.T) {
 	dir := t.TempDir()
 	db := openTest(t, dir, seedBase())
-	setAddons(t, db, config.Addons{ClockEnabled: true, ClockFormat: config.Clock24h})
+	setAddons(t, db, config.Addons{LinkdingName: config.DefaultLinkdingName, ClockEnabled: true, ClockFormat: config.Clock24h})
 	old := v7(t, backupBytes(t, db))
 	db.Close()
 	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
