@@ -86,6 +86,24 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 			s.state.Addons.LinkdingEnabled, s.state.Addons.LinkdingURL, s.state.Addons.LinkdingToken, s.state.Addons.LinkdingName
 		st.hasLinkding = true
 	}
+	if !st.hasTabs {
+		// Backups from before the Tabs add-on keep the current tabs, and
+		// cards in both keep their current tab.
+		st.Tabs = s.state.Tabs.Clone()
+		for h, sv := range st.Services {
+			if cur, ok := s.state.Services[h]; ok {
+				sv.Tab = cur.Tab
+				st.Services[h] = sv
+			}
+		}
+		for id, c := range st.CustomCards {
+			if cur, ok := s.state.CustomCards[id]; ok {
+				c.Tab = cur.Tab
+				st.CustomCards[id] = c
+			}
+		}
+		st.hasTabs = true
+	}
 	if !st.hasRiveLoop {
 		st.RiveLoop, st.hasRiveLoop = s.state.RiveLoop, true
 	}

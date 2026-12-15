@@ -798,3 +798,104 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 .rive-dialog .rive-card-options .check { margin-bottom: 12px; }
 .rive-dialog .rive-card-options .icon-hint { margin: -6px 0 12px; }
 .rive-dependent .field-hint + .field { margin-top: 14px; }
+
+/* ---- Tabs add-on: the tab strip above the groups ---- */
+.dash-tabs {
+  margin-top: 24px;
+  border-bottom: 1px solid var(--border);
+}
+.dash-tablist {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  /* Room for the focus ring and the active underline. */
+  padding: 3px 3px 0;
+  margin-bottom: -1px;
+}
+.dash-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 9px 14px 10px;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: .95rem;
+  text-decoration: none;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: calc(var(--radius) * .6) calc(var(--radius) * .6) 0 0;
+  box-shadow: inset 0 -3px 0 transparent;
+  transition: color .15s, background-color .15s, box-shadow .15s;
+}
+.dash-tab:hover { color: var(--text); background: var(--surface-hover); }
+.dash-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dash-tab.is-active {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: inset 0 -3px 0 var(--accent);
+}
+.dash-tab-count {
+  min-width: 1.5em;
+  padding: 1px 7px;
+  font-size: .75rem;
+  font-weight: 650;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.dash-tab.is-active .dash-tab-count { color: var(--badge-text); background: var(--accent); border-color: var(--accent); }
+/* While searching, every tab's matches show at once: no tab is "open". */
+.dash-tabs.is-searching .dash-tab.is-active { background: transparent; border-color: transparent; box-shadow: inset 0 -3px 0 transparent; }
+.dash-tabs.is-searching .dash-tab.is-active .dash-tab-count { color: var(--muted); background: var(--bg); border-color: var(--border); }
+.dash-tabs.is-searching .dash-tab:not(.has-none) .dash-tab-count { color: var(--badge-text); background: var(--accent); border-color: var(--accent); }
+.dash-tab.has-none { opacity: .55; }
+.dash-panel-title {
+  margin: 28px 0 0;
+  padding-bottom: 6px;
+  font-size: 1.05rem;
+  border-bottom: 1px dashed var(--border);
+}
+.dash-panel-title + .group { margin-top: 14px; }
+.tab-empty { margin-block: 40px; }
+
+/* Edit mode: the same strip, plus the add-tab button and each card's tab menu. */
+.edit-tabs { margin: 4px 0 8px; }
+.edit-tabs .dash-tablist { align-items: flex-end; }
+.edit-tabs button.dash-tab { font: inherit; font-weight: 600; font-size: .95rem; background: none; cursor: pointer; }
+.edit-tabs button.dash-tab.is-active { background: var(--surface); }
+.edit-tabs .add-tab { margin: 0 0 6px 6px; flex: none; }
+.edit-tab-note { margin: 10px 0 0; color: var(--muted); font-size: .9rem; }
+.tab-select { flex-basis: 90px; }
+.group.edit-group.is-other-tab { display: none; }
+
+/* Admin panel: the Tabs add-on's list. */
+.tabs-admin-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.tabs-admin-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tabs-admin-row input[type="text"], .tabs-admin-add input[type="text"] {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.tabs-admin-row .tag, .tabs-admin-row .tab-cards { flex: none; color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.tabs-admin-add { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.tabs-form { margin-top: 18px; }
+
+@media (max-width: 520px) {
+  .dash-tab { padding: 8px 11px 9px; font-size: .9rem; }
+  .tabs-admin-row { flex-wrap: wrap; }
+  .tabs-admin-row input[type="text"], .tabs-admin-add input[type="text"] { flex-basis: 100%; }
+}

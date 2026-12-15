@@ -47,6 +47,9 @@ type Dashboarder interface {
 	CreateCard(ctx context.Context, in service.CardInput) (string, error)
 	UpdateCard(ctx context.Context, id string, in service.CardInput) error
 	DeleteCard(ctx context.Context, id, version string) error
+	// The Tabs add-on (see tabs.go).
+	Tabs(ctx context.Context) service.TabsView
+	SaveTabs(ctx context.Context, in service.TabsInput) error
 }
 
 // Server is the HTTP front end.
@@ -147,6 +150,8 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.Handle("GET /api/addons", protected(s.handleGetAddons))
 	s.mux.Handle("PUT /api/addons", protected(s.handleSaveAddons))
 	s.mux.Handle("POST /api/addons", protected(s.handleSaveAddons))
+	s.mux.Handle("GET /api/tabs", protected(s.handleGetTabs))
+	s.mux.Handle("PUT /api/tabs", protected(s.handleSaveTabs))
 	s.mux.HandleFunc("GET /api/addons/calendar", s.handleCalendar)
 	s.mux.HandleFunc("GET /api/search", s.handleSearch)
 	s.mux.HandleFunc("GET "+themesPath+"{slug}/{file}", s.handleThemeFile)
@@ -226,6 +231,10 @@ type pageData struct {
 	// RiveLoopInEffect is RiveLoop with "" resolved through the theme.
 	RiveLoopInEffect string
 	RiveLoops        []string
+	// Panels are the tabs while the Tabs add-on is on (TabsOn), else a
+	// single panel with every group.
+	TabsOn bool
+	Panels []tabPanel
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -258,6 +267,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		ThemeRiveLoop:    firstNonEmpty(theme.RiveLoop, config.DefaultRiveLoop),
 		RiveLoopInEffect: riveLoopOf(cfg, theme),
 		RiveLoops:        config.RiveLoops,
+		TabsOn:           d.Tabs != nil,
+		Panels:           tabPanels(d, r.URL.Query().Get("tab")),
 	}); err != nil {
 		s.log.Error("render index", "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -275,6 +286,11 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	d := s.dash.Dashboard(r.Context())
 	for gi := range d.Groups {
 		s.resolveIcons(d.Groups[gi].Services)
+	}
+	for ti := range d.Tabs {
+		for gi := range d.Tabs[ti].Groups {
+			s.resolveIcons(d.Tabs[ti].Groups[gi].Services)
+		}
 	}
 	writeJSON(w, http.StatusOK, d)
 }

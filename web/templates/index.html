@@ -91,7 +91,7 @@
 
 <div id="edit-bar" class="edit-bar" hidden>
   <div class="edit-bar-inner">
-    <p class="edit-hint"><strong>Editing layout.</strong> Rename groups, move cards with the arrows, the group menu or by dragging, and hide what the family doesn’t need. Nothing changes until you save.</p>
+    <p class="edit-hint"><strong>Editing layout.</strong> Rename groups, move cards with the arrows, the group menu or by dragging, and hide what the family doesn’t need.{{if .TabsOn}} Switch tabs at the top; a card’s Tab menu moves it to another tab.{{end}} Nothing changes until you save.</p>
     <div id="edit-error" class="edit-error" role="alert" hidden></div>
   </div>
 </div>
@@ -441,6 +441,35 @@
       <button type="submit" class="btn btn-primary" data-role="submit">Save add-ons</button>
     </div>
   </form>
+  <form class="admin-section tabs-form" data-role="tabs-form" novalidate>
+    <h3>Dashboard tabs</h3>
+    <section class="addon-card" aria-labelledby="addon-tabs-name">
+      <label class="check">
+        <input type="checkbox" name="tabs_enabled" aria-describedby="addon-tabs-hint">
+        <span id="addon-tabs-name">Tabs</span>
+      </label>
+      <p id="addon-tabs-hint" class="field-hint">Split the dashboard into tabs, starting with Services and Bookmarks. Every card is on one tab:
+        move cards in Edit mode with their <strong>Tab</strong> menu. Turning tabs off shows every card on one page again, and keeps the tabs for later.</p>
+      <div class="addon-option">
+        <label class="field">
+          <span>Default tab for auto-generated (Caddy) cards</span>
+          <select name="default_tab" aria-describedby="tabs-default-hint"></select>
+        </label>
+        <p id="tabs-default-hint" class="field-hint">Sites Caddy reports from now on land here. Changing it doesn’t move cards already on a tab.</p>
+        <ul class="tabs-admin-list" data-role="tab-list" aria-label="Tabs, in order"></ul>
+        <div class="tabs-admin-add">
+          <input type="text" name="new_tab" maxlength="40" placeholder="New tab name" aria-label="New tab name" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn btn-small" data-role="tab-add">Add tab</button>
+        </div>
+      </div>
+    </section>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save tabs</button>
+    </div>
+  </form>
   </div>
 
   <div id="admin-backup" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-backup" hidden>
@@ -657,9 +686,28 @@
   </section>
 {{- end}}
 
+{{- if .TabsOn}}
+  {{- /* Tabs add-on: links work without JavaScript (?tab=); app.js switches in place. */}}
+  <nav class="dash-tabs" aria-label="Dashboard tabs">
+    <div class="dash-tablist" role="tablist">
+    {{- range .Panels}}
+      <a class="dash-tab{{if .Active}} is-active{{end}}" role="tab" id="dtab-{{.ID}}" href="?tab={{.ID}}" data-tab="{{.ID}}"
+        aria-controls="dpanel-{{.ID}}" aria-selected="{{if .Active}}true{{else}}false{{end}}"{{if not .Active}} tabindex="-1"{{end}}>
+        <span class="dash-tab-name">{{.Name}}</span>
+        <span class="dash-tab-count" data-role="count" data-total="{{.Count}}">{{.Count}}</span>
+      </a>
+    {{- end}}
+    </div>
+  </nav>
+{{- end}}
+{{range $p := .Panels}}
+{{- if $.TabsOn}}
+  <section class="dash-panel" id="dpanel-{{.ID}}" role="tabpanel" aria-labelledby="dtab-{{.ID}}" data-tab-panel="{{.ID}}"{{if not .Active}} hidden{{end}}>
+  <h2 class="dash-panel-title" data-role="panel-title" hidden>{{.Name}}</h2>
+{{- end}}
 {{range .Groups}}
-  <section class="group" aria-labelledby="g-{{.Name | slug}}">
-    <h2 id="g-{{.Name | slug}}">{{.Name}}</h2>
+  <section class="group" aria-labelledby="g-{{if $.TabsOn}}{{$p.ID}}-{{end}}{{.Name | slug}}">
+    <h2 id="g-{{if $.TabsOn}}{{$p.ID}}-{{end}}{{.Name | slug}}">{{.Name}}</h2>
     <ul class="grid">
     {{range .Services}}
       {{- /* RIVE CARD ANIMATION SLOT: a card with a .riv animation (set in Edit mode, ✨) gets
@@ -682,12 +730,24 @@
     </ul>
   </section>
 {{else}}
+  {{- if $.TabsOn}}
+  <div class="empty tab-empty" data-role="tab-empty">
+    <h2>Nothing on this tab yet</h2>
+    <p>{{if $.SignedIn}}Click <strong>Edit</strong>, open this tab and use a card’s <strong>Tab</strong> menu to move cards here, or add a card while this tab is open.
+    {{- else}}Sign in with <strong>Edit</strong> to move cards to this tab or add new ones.{{end}}</p>
+  </div>
+  {{- else}}
   <div class="empty">
     <h2>No services yet</h2>
     <p>Outpost Hub lists the sites your Caddy server proxies.
     Make sure Caddy’s admin API is reachable, or add services with a
-    <code>url</code> in <code>{{.ConfigPath}}</code>.</p>
+    <code>url</code> in <code>{{$.ConfigPath}}</code>.</p>
   </div>
+  {{- end}}
+{{end}}
+{{- if $.TabsOn}}
+  </section>
+{{- end}}
 {{end}}
   <p id="no-match" class="empty" hidden>No services match your search.</p>
 </main>

@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -465,10 +467,28 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 // base_theme, with "classic" for the default, and no snow setting), v3
 // before themes and card animations, v2 before enable_rive, v1 before the
 // Caddy address.
+// v11 turns a current database into a schema version 11 one (no Tabs
+// add-on).
+func v11(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`ALTER TABLE settings DROP COLUMN tabs_enabled`,
+		`ALTER TABLE settings DROP COLUMN default_caddy_tab`,
+		`ALTER TABLE services DROP COLUMN tab_id`,
+		`ALTER TABLE custom_cards DROP COLUMN tab_id`,
+		`DROP TABLE tabs`,
+		`PRAGMA user_version = 11`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 // v10 turns a current database into a schema version 10 one (no
 // Linkding search).
 func v10(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = v11(t, data)
 	for _, stmt := range []string{
 		`ALTER TABLE settings DROP COLUMN linkding_enabled`,
 		`ALTER TABLE settings DROP COLUMN linkding_url`,
@@ -1419,5 +1439,107 @@ func TestUpgradeFromSchema8(t *testing.T) {
 	rows.Close()
 	if ver != schemaVersion || got["a.lan"] != "always" || got["b.lan"] != "hover" || got["c.lan"] != "" || db.Get().RiveLoop != "" {
 		t.Fatalf("after upgrade: v%d %v", ver, got)
+	}
+}
+
+func setTabs(t *testing.T, db *DB, fn func(*config.Config)) {
+	t.Helper()
+	if err := db.Update(context.Background(), "", func(c *config.Config) error {
+		fn(c)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTabs(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if tb := db.Get().Tabs; tb.Enabled || tb.DefaultCaddy != "services" || !slices.Equal(tb.List, config.SystemTabs()) {
+		t.Fatalf("defaults: %+v", tb)
+	}
+	want := config.Tabs{Enabled: true, DefaultCaddy: "media", List: []config.Tab{
+		{ID: "media", Name: "Media"},
+		{ID: "bookmarks", Name: "Links", System: true},
+		{ID: "services", Name: "Services", System: true},
+	}}
+	setTabs(t, db, func(c *config.Config) {
+		c.Tabs = want
+		sv := c.Services["plex.home.arpa"]
+		sv.Tab = "media"
+		c.Services["plex.home.arpa"] = sv
+		c.CustomCards = map[string]config.CustomCard{"blog": {Title: "Blog", URL: "https://blog.example", Tab: "bookmarks"}}
+	})
+	check := func(when string) {
+		t.Helper()
+		c := db.Get()
+		if !reflect.DeepEqual(c.Tabs, want) || c.Services["plex.home.arpa"].Tab != "media" || c.CustomCards["blog"].Tab != "bookmarks" {
+			t.Fatalf("%s: %+v plex=%q blog=%q", when, c.Tabs, c.Services["plex.home.arpa"].Tab, c.CustomCards["blog"].Tab)
+		}
+	}
+	check("after save")
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	check("after restart")
+
+	// Backups keep the tabs and every card's tab.
+	snap := backupBytes(t, db)
+	setTabs(t, db, func(c *config.Config) {
+		c.Tabs = config.DefaultTabs()
+		sv := c.Services["plex.home.arpa"]
+		sv.Tab = ""
+		c.Services["plex.home.arpa"] = sv
+		delete(c.CustomCards, "blog")
+	})
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	check("after restore")
+
+	// A version 11 backup has no tabs: the current ones stay, and cards
+	// in both keep their current tab.
+	old := v11(t, backupBytes(t, db))
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	check("after v11 restore")
+
+	// Upgrading a version 11 file adds the columns and seeds the built-in
+	// tabs: off, everything on the default tab.
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	c := db.Get()
+	if ver != schemaVersion || c.Tabs.Enabled || c.Tabs.DefaultCaddy != "services" || !slices.Equal(c.Tabs.List, config.SystemTabs()) ||
+		c.Services["plex.home.arpa"].Tab != "" || c.CustomCards["blog"].Tab != "" {
+		t.Fatalf("after upgrade: v%d %+v", ver, c.Tabs)
+	}
+	// Opening again is a no-op.
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if !slices.Equal(db.Get().Tabs.List, config.SystemTabs()) {
+		t.Fatalf("after reopen: %+v", db.Get().Tabs)
+	}
+
+	// The built-in tabs can't be removed, and names must be usable.
+	for name, tabs := range map[string]config.Tabs{
+		"no bookmarks": {DefaultCaddy: "services", List: config.SystemTabs()[:1]},
+		"blank name":   {DefaultCaddy: "services", List: append(config.SystemTabs(), config.Tab{ID: "x", Name: " "})},
+		"bad id":       {DefaultCaddy: "services", List: append(config.SystemTabs(), config.Tab{ID: "X Y", Name: "X"})},
+		"same name":    {DefaultCaddy: "services", List: append(config.SystemTabs(), config.Tab{ID: "x", Name: "services"})},
+		"no default":   {DefaultCaddy: "gone", List: config.SystemTabs()},
+	} {
+		err := db.Update(ctx, "", func(c *config.Config) error { c.Tabs = tabs; return nil })
+		if err == nil {
+			t.Errorf("%s: saved", name)
+		}
+	}
+	if !slices.Equal(db.Get().Tabs.List, config.SystemTabs()) {
+		t.Fatalf("a bad save changed the tabs: %+v", db.Get().Tabs)
 	}
 }

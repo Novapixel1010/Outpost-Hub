@@ -27,6 +27,9 @@ type CustomCard struct {
 	RiveLoop     string `json:"rive_loop,omitempty"`
 	RiveDisabled bool   `json:"rive_disabled,omitempty"`
 	RiveState    string `json:"rive_state,omitempty"`
+	// Tab is the id of the card's tab, as for services; "" is the
+	// default tab.
+	Tab string `json:"tab,omitempty"`
 }
 
 // CustomCardPrefix starts the key a custom card has in the dashboard and
@@ -186,6 +189,9 @@ func (c CustomCard) validate(id string) error {
 	}
 	if _, err := CleanCardDescription(c.Description); err != nil {
 		return fmt.Errorf("custom card %q: %w", id, err)
+	}
+	if err := validCardTab(fmt.Sprintf("custom card %q", id), c.Tab); err != nil {
+		return err
 	}
 	if err := c.Rive().validate(fmt.Sprintf("custom card %q", id)); err != nil {
 		return err

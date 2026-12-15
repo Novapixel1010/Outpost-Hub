@@ -19,6 +19,10 @@ type CardInput struct {
 	Icon        string `json:"icon"`
 	Description string `json:"description"`
 	Hidden      bool   `json:"hidden"`
+	// Tab is the id of the tab to put the card on (see config.Tabs); ""
+	// is the default tab for a new card and leaves an edited card's tab
+	// as it is.
+	Tab string `json:"tab,omitempty"`
 	// Order places the card within its group (see OrderStep). Nil puts a
 	// new card, or one moved to another group, last in its group and
 	// leaves an edited card where it is.
@@ -72,6 +76,10 @@ func CleanCard(in CardInput, iconOK func(ref string) bool) (config.CustomCard, e
 		c.Order = *in.Order
 	}
 	c.Hidden = in.Hidden
+	if in.Tab != "" && !config.ValidTabID(in.Tab) {
+		return c, invalidCard("there's no tab %q", in.Tab)
+	}
+	c.Tab = in.Tab
 	return c, nil
 }
 
@@ -138,6 +146,9 @@ func (a *Aggregator) CreateCard(ctx context.Context, in CardInput) (string, erro
 		if cfg.CustomCards == nil {
 			cfg.CustomCards = map[string]config.CustomCard{}
 		}
+		if card.Tab != "" && !cfg.Tabs.Has(card.Tab) {
+			return invalidCard("there's no tab %q (it may have been removed; reload the page)", card.Tab)
+		}
 		id = newCardID(cfg, card.Title)
 		if in.Order == nil {
 			card.Order = lastOrder(cfg, effectiveGroup(config.Service{Group: card.Group}, cfg), "")
@@ -175,6 +186,11 @@ func (a *Aggregator) UpdateCard(ctx context.Context, id string, in CardInput) er
 		// The card's animation is set from its ✨ button (PUT /api/layout)
 		// and stays as it is here.
 		card.SetRive(old.Rive())
+		if card.Tab == "" {
+			card.Tab = old.Tab
+		} else if card.Tab != old.Tab && !cfg.Tabs.Has(card.Tab) {
+			return invalidCard("there's no tab %q (it may have been removed; reload the page)", card.Tab)
+		}
 		listGroup(cfg, card.Group)
 		cfg.CustomCards[id] = card
 		return nil
@@ -201,6 +217,9 @@ func (a *Aggregator) Cards() []Item {
 	for id, c := range cfg.CustomCards {
 		it := customItem(id, c, def)
 		it.Hidden = c.Hidden
+		if cfg.Tabs.Enabled {
+			it.Tab = cfg.Tabs.Resolve(c.Tab)
+		}
 		out = append(out, it)
 	}
 	rank := map[string]int{}
@@ -242,5 +261,8 @@ func (a *Aggregator) CardByID(id string) (Item, bool) {
 	}
 	it := customItem(id, c, defaultGroupName(cfg))
 	it.Hidden = c.Hidden
+	if cfg.Tabs.Enabled {
+		it.Tab = cfg.Tabs.Resolve(c.Tab)
+	}
 	return it, true
 }

@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 
@@ -47,8 +48,10 @@ const (
 	// version 9 animation playback modes (settings.rive_loop and per-card
 	// rive_loop, rive_enabled, rive_state, also on custom cards), version 10
 	// the Time & Date add-on's calendar sync (addon_calendar_*), version 11
-	// Linkding bookmark search (linkding_*).
-	schemaVersion = 11
+	// Linkding bookmark search (linkding_*), version 12 the Tabs add-on
+	// (settings.tabs_enabled and default_caddy_tab, the tabs table, and
+	// tab_id on services and custom cards).
+	schemaVersion = 12
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -82,7 +85,9 @@ var schema = []string{
 		linkding_enabled  INTEGER NOT NULL DEFAULT 0,
 		linkding_url      TEXT    NOT NULL DEFAULT '',
 		linkding_token    TEXT    NOT NULL DEFAULT '',
-		linkding_name     TEXT    NOT NULL DEFAULT 'Linkding'
+		linkding_name     TEXT    NOT NULL DEFAULT 'Linkding',
+		tabs_enabled      INTEGER NOT NULL DEFAULT 0,
+		default_caddy_tab TEXT    NOT NULL DEFAULT 'services'
 	) STRICT`,
 	`CREATE TABLE IF NOT EXISTS services (
 		host        TEXT    PRIMARY KEY,
@@ -97,7 +102,8 @@ var schema = []string{
 		rive_trigger TEXT   NOT NULL DEFAULT 'hover',
 		rive_loop   TEXT    NOT NULL DEFAULT '',
 		rive_enabled INTEGER NOT NULL DEFAULT 1,
-		rive_state  TEXT    NOT NULL DEFAULT ''
+		rive_state  TEXT    NOT NULL DEFAULT '',
+		tab_id      TEXT    NOT NULL DEFAULT ''
 	) STRICT`,
 	`CREATE INDEX IF NOT EXISTS services_group_order ON services (group_name, sort_order)`,
 	// Link cards added in Edit mode. STRICT tables have no BOOLEAN type;
@@ -114,7 +120,16 @@ var schema = []string{
 		rive_asset  TEXT    NOT NULL DEFAULT '',
 		rive_loop   TEXT    NOT NULL DEFAULT '',
 		rive_enabled INTEGER NOT NULL DEFAULT 1,
-		rive_state  TEXT    NOT NULL DEFAULT ''
+		rive_state  TEXT    NOT NULL DEFAULT '',
+		tab_id      TEXT    NOT NULL DEFAULT ''
+	) STRICT`,
+	// The Tabs add-on's tabs, in sort_order. The built-in ones
+	// (is_system = 1) are seeded by initSchema and never removed.
+	`CREATE TABLE IF NOT EXISTS tabs (
+		id         TEXT    PRIMARY KEY,
+		name       TEXT    NOT NULL,
+		sort_order INTEGER NOT NULL DEFAULT 0,
+		is_system  INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1))
 	) STRICT`,
 	adminSchema,
 }
@@ -144,10 +159,12 @@ type State struct {
 	// RiveLoop is the theme-level card animation playback mode; "" follows
 	// the theme.
 	RiveLoop string
+	// Tabs is the Tabs add-on: on or off, the default tab and the tabs.
+	Tabs config.Tabs
 	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
 	// state read from a database made before those columns existed (an
 	// old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding bool
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding, hasTabs bool
 }
 
 func stateOf(c config.Config) State {
@@ -166,6 +183,7 @@ func stateOf(c config.Config) State {
 		Addons:           c.Addons,
 		CustomCards:      c.CustomCards,
 		RiveLoop:         c.RiveLoop,
+		Tabs:             c.Tabs.Clone(),
 		hasRive:          true,
 		hasTheme:         true,
 		hasCardRive:      true,
@@ -176,6 +194,7 @@ func stateOf(c config.Config) State {
 		hasRiveLoop:      true,
 		hasCalendar:      true,
 		hasLinkding:      true,
+		hasTabs:          true,
 	}
 }
 
@@ -200,6 +219,7 @@ func (st State) apply(c config.Config) config.Config {
 	}
 	c.Addons = st.Addons
 	c.RiveLoop = st.RiveLoop
+	c.Tabs = st.Tabs.Clone()
 	if c.Addons.ClockFormat == "" {
 		c.Addons.ClockFormat = config.ClockAuto
 	}
@@ -376,6 +396,10 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		{"settings", "linkding_url", "TEXT NOT NULL DEFAULT ''"},                  // version 11
 		{"settings", "linkding_token", "TEXT NOT NULL DEFAULT ''"},                // version 11
 		{"settings", "linkding_name", "TEXT NOT NULL DEFAULT 'Linkding'"},         // version 11
+		{"settings", "tabs_enabled", "INTEGER NOT NULL DEFAULT 0"},                // version 12
+		{"settings", "default_caddy_tab", "TEXT NOT NULL DEFAULT 'services'"},     // version 12
+		{"services", "tab_id", "TEXT NOT NULL DEFAULT ''"},                        // version 12
+		{"custom_cards", "tab_id", "TEXT NOT NULL DEFAULT ''"},                    // version 12
 	} {
 		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
@@ -416,6 +440,13 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		// A new database: import what config.toml had.
 		if err := writeState(ctx, tx, seed, nil, 1); err != nil {
 			return err
+		}
+	}
+	// The built-in tabs always exist (renamed or moved, perhaps).
+	for i, t := range config.SystemTabs() {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO tabs (id, name, sort_order, is_system) VALUES (?, ?, ?, 1)`,
+			t.ID, t.Name, (i+1)*tabOrderStep); err != nil {
+			return fmt.Errorf("seed tabs: %w", err)
 		}
 	}
 	// PRAGMA values can't be bound; these are constants.
@@ -523,6 +554,16 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 		err = q.QueryRowContext(ctx, `SELECT linkding_enabled, linkding_url, linkding_token, linkding_name FROM settings WHERE id = 1`).
 			Scan(&st.Addons.LinkdingEnabled, &st.Addons.LinkdingURL, &st.Addons.LinkdingToken, &st.Addons.LinkdingName)
 	}
+	if err == nil {
+		st.hasTabs, err = hasColumn(ctx, q, "settings", "tabs_enabled")
+	}
+	if err == nil && st.hasTabs {
+		err = q.QueryRowContext(ctx, `SELECT tabs_enabled, default_caddy_tab FROM settings WHERE id = 1`).
+			Scan(&st.Tabs.Enabled, &st.Tabs.DefaultCaddy)
+		if err == nil {
+			st.Tabs.List, err = loadTabs(ctx, q)
+		}
+	}
 	if st.Addons.LinkdingName == "" {
 		st.Addons.LinkdingName = config.DefaultLinkdingName
 	}
@@ -552,8 +593,14 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	case !st.hasCardRive:
 		loopCols = "'', 1, ''"
 	}
+	tabCol := "''"
+	if has, err := hasColumn(ctx, q, "services", "tab_id"); err != nil {
+		return State{}, 0, err
+	} else if has {
+		tabCol = "tab_id"
+	}
 	rows, err := q.QueryContext(ctx,
-		`SELECT host, name, group_name, sort_order, icon, description, url, hidden, `+cardRiveCols+`, `+loopCols+` FROM services`)
+		`SELECT host, name, group_name, sort_order, icon, description, url, hidden, `+cardRiveCols+`, `+loopCols+`, `+tabCol+` FROM services`)
 	if err != nil {
 		return State{}, 0, fmt.Errorf("read services: %w", err)
 	}
@@ -564,7 +611,7 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 		var sv config.Service
 		var enabled bool
 		if err := rows.Scan(&host, &sv.Name, &sv.Group, &sv.Order, &sv.Icon, &sv.Description, &sv.URL, &sv.Hidden, &sv.RiveAsset, &sv.RiveTrigger,
-			&sv.RiveLoop, &enabled, &sv.RiveState); err != nil {
+			&sv.RiveLoop, &enabled, &sv.RiveState, &sv.Tab); err != nil {
 			return State{}, 0, fmt.Errorf("read services: %w", err)
 		}
 		sv.RiveDisabled = !enabled
@@ -596,7 +643,13 @@ func loadCustomCards(ctx context.Context, q querier) (cards map[string]config.Cu
 	} else if has {
 		riveCols = "rive_asset, rive_loop, rive_enabled, rive_state"
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id, title, url, group_name, icon, description, sort_order, hidden, `+riveCols+` FROM custom_cards`)
+	tabCol := "''"
+	if has, err := hasColumn(ctx, q, "custom_cards", "tab_id"); err != nil {
+		return nil, false, err
+	} else if has {
+		tabCol = "tab_id"
+	}
+	rows, err := q.QueryContext(ctx, `SELECT id, title, url, group_name, icon, description, sort_order, hidden, `+riveCols+`, `+tabCol+` FROM custom_cards`)
 	if err != nil {
 		return nil, false, fmt.Errorf("read custom cards: %w", err)
 	}
@@ -606,7 +659,7 @@ func loadCustomCards(ctx context.Context, q querier) (cards map[string]config.Cu
 		var c config.CustomCard
 		var enabled bool
 		if err := rows.Scan(&id, &c.Title, &c.URL, &c.Group, &c.Icon, &c.Description, &c.Order, &c.Hidden,
-			&c.RiveAsset, &c.RiveLoop, &enabled, &c.RiveState); err != nil {
+			&c.RiveAsset, &c.RiveLoop, &enabled, &c.RiveState, &c.Tab); err != nil {
 			return nil, false, fmt.Errorf("read custom cards: %w", err)
 		}
 		c.RiveDisabled = !enabled
@@ -616,6 +669,47 @@ func loadCustomCards(ctx context.Context, q querier) (cards map[string]config.Cu
 		return nil, false, fmt.Errorf("read custom cards: %w", err)
 	}
 	return cards, true, nil
+}
+
+// tabOrderStep spaces the tabs' sort_order values (10, 20, 30...).
+const tabOrderStep = 10
+
+// loadTabs reads the tabs in display order. The built-in tabs are always
+// there, even if the rows were deleted by hand.
+func loadTabs(ctx context.Context, q querier) ([]config.Tab, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, name, is_system FROM tabs ORDER BY sort_order, rowid`)
+	if err != nil {
+		return nil, fmt.Errorf("read tabs: %w", err)
+	}
+	defer rows.Close()
+	var list []config.Tab
+	for rows.Next() {
+		var t config.Tab
+		if err := rows.Scan(&t.ID, &t.Name, &t.System); err != nil {
+			return nil, fmt.Errorf("read tabs: %w", err)
+		}
+		list = append(list, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read tabs: %w", err)
+	}
+	return withSystemTabs(list), nil
+}
+
+// withSystemTabs marks the built-in tabs as such and adds any missing.
+func withSystemTabs(list []config.Tab) []config.Tab {
+	for _, sys := range config.SystemTabs() {
+		found := false
+		for i := range list {
+			if list[i].ID == sys.ID {
+				list[i].System, found = true, true
+			}
+		}
+		if !found {
+			list = append(list, sys)
+		}
+	}
+	return list
 }
 
 // writeState stores next, writing only the services that differ from
@@ -633,8 +727,8 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		INSERT INTO settings (id, title, group_order, default_group, show_unconfigured, revision, caddy_admin_url, enable_rive, theme, rive_theme, snow_enabled,
 			addon_clock_enabled, addon_clock_format, addon_donetick_enabled, addon_donetick_url, addon_donetick_token, rive_loop,
 			addon_calendar_sync_enabled, addon_calendar_url, addon_calendar_api_key,
-			linkding_enabled, linkding_url, linkding_token, linkding_name)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			linkding_enabled, linkding_url, linkding_token, linkding_name, tabs_enabled, default_caddy_tab)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			title = excluded.title, group_order = excluded.group_order,
 			default_group = excluded.default_group,
@@ -648,7 +742,8 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 			addon_calendar_sync_enabled = excluded.addon_calendar_sync_enabled,
 			addon_calendar_url = excluded.addon_calendar_url, addon_calendar_api_key = excluded.addon_calendar_api_key,
 			linkding_enabled = excluded.linkding_enabled, linkding_url = excluded.linkding_url,
-			linkding_token = excluded.linkding_token, linkding_name = excluded.linkding_name`,
+			linkding_token = excluded.linkding_token, linkding_name = excluded.linkding_name,
+			tabs_enabled = excluded.tabs_enabled, default_caddy_tab = excluded.default_caddy_tab`,
 		next.Title, string(orderJSON), next.DefaultGroup, next.ShowUnconfigured, rev, next.CaddyAdminURL, next.EnableRive,
 		orDefault(next.Theme, config.DefaultTheme), orDefault(next.RiveTheme, config.DefaultRiveTheme), next.SnowEnabled,
 		next.Addons.ClockEnabled, orDefault(next.Addons.ClockFormat, config.ClockAuto),
@@ -656,8 +751,21 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		next.Addons.CalendarSyncEnabled, next.Addons.CalendarURL, next.Addons.CalendarAPIKey,
 		next.Addons.LinkdingEnabled, next.Addons.LinkdingURL, next.Addons.LinkdingToken,
 		orDefault(next.Addons.LinkdingName, config.DefaultLinkdingName),
+		next.Tabs.Enabled, orDefault(next.Tabs.DefaultCaddy, config.TabServices),
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
+	}
+	// The tabs are few: when anything about them changed, rewrite them.
+	if prev == nil || !slices.Equal(prev.Tabs.List, next.Tabs.List) {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tabs`); err != nil {
+			return fmt.Errorf("save tabs: %w", err)
+		}
+		for i, t := range next.Tabs.List {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO tabs (id, name, sort_order, is_system) VALUES (?, ?, ?, ?)`,
+				t.ID, t.Name, (i+1)*tabOrderStep, t.System); err != nil {
+				return fmt.Errorf("save tab %q: %w", t.ID, err)
+			}
+		}
 	}
 
 	hosts := make([]string, 0, len(next.Services))
@@ -674,17 +782,18 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO services (host, name, group_name, sort_order, icon, description, url, hidden, rive_asset, rive_trigger,
-				rive_loop, rive_enabled, rive_state)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				rive_loop, rive_enabled, rive_state, tab_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (host) DO UPDATE SET
 				name = excluded.name, group_name = excluded.group_name,
 				sort_order = excluded.sort_order, icon = excluded.icon,
 				description = excluded.description, url = excluded.url, hidden = excluded.hidden,
 				rive_asset = excluded.rive_asset, rive_trigger = excluded.rive_trigger,
-				rive_loop = excluded.rive_loop, rive_enabled = excluded.rive_enabled, rive_state = excluded.rive_state`,
+				rive_loop = excluded.rive_loop, rive_enabled = excluded.rive_enabled, rive_state = excluded.rive_state,
+				tab_id = excluded.tab_id`,
 			h, sv.Name, sv.Group, sv.Order, sv.Icon, sv.Description, sv.URL, sv.Hidden,
 			sv.RiveAsset, orDefault(sv.RiveTrigger, config.DefaultRiveTrigger),
-			sv.Rive().Loop, !sv.RiveDisabled, sv.RiveState,
+			sv.Rive().Loop, !sv.RiveDisabled, sv.RiveState, sv.Tab,
 		); err != nil {
 			return fmt.Errorf("save service %q: %w", h, err)
 		}
@@ -715,16 +824,17 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO custom_cards (id, title, url, group_name, icon, description, sort_order, hidden,
-				rive_asset, rive_loop, rive_enabled, rive_state)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				rive_asset, rive_loop, rive_enabled, rive_state, tab_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				title = excluded.title, url = excluded.url, group_name = excluded.group_name,
 				icon = excluded.icon, description = excluded.description,
 				sort_order = excluded.sort_order, hidden = excluded.hidden,
 				rive_asset = excluded.rive_asset, rive_loop = excluded.rive_loop,
-				rive_enabled = excluded.rive_enabled, rive_state = excluded.rive_state`,
+				rive_enabled = excluded.rive_enabled, rive_state = excluded.rive_state,
+				tab_id = excluded.tab_id`,
 			id, c.Title, c.URL, c.Group, c.Icon, c.Description, c.Order, c.Hidden,
-			c.RiveAsset, c.RiveLoop, !c.RiveDisabled, c.RiveState,
+			c.RiveAsset, c.RiveLoop, !c.RiveDisabled, c.RiveState, c.Tab,
 		); err != nil {
 			return fmt.Errorf("save custom card %q: %w", id, err)
 		}
