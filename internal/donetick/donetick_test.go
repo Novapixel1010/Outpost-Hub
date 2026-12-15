@@ -250,3 +250,51 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("timed out")
 }
+
+func TestAssignees(t *testing.T) {
+	tasks, err := Parse([]byte(`[
+		{"id": 1, "name": "Dishes", "assignedTo": 7},
+		{"id": 2, "name": "Bins", "assigned_to": "8", "assignees": [{"userId": 7}, {"userId": 8}]},
+		{"id": 3, "name": "Plants", "assignees": [{"userId": 9}, 10]},
+		{"id": 4, "name": "Anyone"}
+	]`))
+	if err != nil || len(tasks) != 4 {
+		t.Fatalf("%v %+v", err, tasks)
+	}
+	if tasks[0].AssignedTo != 7 || tasks[1].AssignedTo != 8 || len(tasks[1].Assignees) != 2 || len(tasks[2].Assignees) != 2 || tasks[2].Assignees[1] != 10 {
+		t.Fatalf("%+v", tasks)
+	}
+	for _, c := range []struct {
+		task int
+		uid  int64
+		want bool
+	}{{0, 7, true}, {0, 8, false}, {1, 7, false}, {1, 8, true}, {2, 10, true}, {2, 7, false}, {3, 7, false}} {
+		if got := tasks[c.task].For(c.uid); got != c.want {
+			t.Errorf("task %d for %d: %v", c.task, c.uid, got)
+		}
+	}
+}
+
+func TestComplete(t *testing.T) {
+	var gotPath, gotKey, gotMethod string
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotKey, gotMethod = r.URL.Path, r.Header.Get("secretkey"), r.Method
+		w.WriteHeader(status)
+		w.Write([]byte(`{"res":{}}`))
+	}))
+	defer srv.Close()
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 42); err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/eapi/v1/chore/42/complete" || gotKey != "tok" {
+		t.Fatalf("%s %s %q", gotMethod, gotPath, gotKey)
+	}
+	status = http.StatusUnauthorized
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 42); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("401: %v", err)
+	}
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 0); err == nil {
+		t.Fatal("id 0 accepted")
+	}
+}

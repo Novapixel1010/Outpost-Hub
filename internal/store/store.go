@@ -50,8 +50,9 @@ const (
 	// the Time & Date add-on's calendar sync (addon_calendar_*), version 11
 	// Linkding bookmark search (linkding_*), version 12 the Tabs add-on
 	// (settings.tabs_enabled and default_caddy_tab, the tabs table, and
-	// tab_id on services and custom cards).
-	schemaVersion = 12
+	// tab_id on services and custom cards), version 13 the /big-screen
+	// wall display (the big_screen_settings table).
+	schemaVersion = 13
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -131,6 +132,30 @@ var schema = []string{
 		sort_order INTEGER NOT NULL DEFAULT 0,
 		is_system  INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1))
 	) STRICT`,
+	// The /big-screen wall display: one row, like settings. Tokens are
+	// secrets, as in settings.
+	`CREATE TABLE IF NOT EXISTS big_screen_settings (
+		id                    INTEGER PRIMARY KEY CHECK (id = 1),
+		big_screen_enabled    INTEGER NOT NULL DEFAULT 0 CHECK (big_screen_enabled IN (0, 1)),
+		title                 TEXT    NOT NULL DEFAULT '',
+		donetick_url          TEXT    NOT NULL DEFAULT '',
+		donetick_token        TEXT    NOT NULL DEFAULT '',
+		donetick_members_json TEXT    NOT NULL DEFAULT '[]',
+		voice_ws_url          TEXT    NOT NULL DEFAULT '',
+		voice_webhook_token   TEXT    NOT NULL DEFAULT '',
+		ai_endpoint_url       TEXT    NOT NULL DEFAULT '',
+		beaconcal_url         TEXT    NOT NULL DEFAULT '',
+		beaconcal_token       TEXT    NOT NULL DEFAULT '',
+		immich_url            TEXT    NOT NULL DEFAULT '',
+		immich_token          TEXT    NOT NULL DEFAULT '',
+		immich_album          TEXT    NOT NULL DEFAULT '',
+		map_mode              TEXT    NOT NULL DEFAULT '',
+		map_config_json       TEXT    NOT NULL DEFAULT '',
+		show_calendar         INTEGER NOT NULL DEFAULT 1,
+		show_photos           INTEGER NOT NULL DEFAULT 1,
+		show_map              INTEGER NOT NULL DEFAULT 1,
+		show_timers           INTEGER NOT NULL DEFAULT 1
+	) STRICT`,
 	adminSchema,
 }
 
@@ -161,10 +186,12 @@ type State struct {
 	RiveLoop string
 	// Tabs is the Tabs add-on: on or off, the default tab and the tabs.
 	Tabs config.Tabs
+	// BigScreen is the /big-screen wall display's settings.
+	BigScreen config.BigScreen
 	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
 	// state read from a database made before those columns existed (an
 	// old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding, hasTabs bool
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding, hasTabs, hasBigScreen bool
 }
 
 func stateOf(c config.Config) State {
@@ -184,6 +211,7 @@ func stateOf(c config.Config) State {
 		CustomCards:      c.CustomCards,
 		RiveLoop:         c.RiveLoop,
 		Tabs:             c.Tabs.Clone(),
+		BigScreen:        c.BigScreen.Clone(),
 		hasRive:          true,
 		hasTheme:         true,
 		hasCardRive:      true,
@@ -195,6 +223,7 @@ func stateOf(c config.Config) State {
 		hasCalendar:      true,
 		hasLinkding:      true,
 		hasTabs:          true,
+		hasBigScreen:     true,
 	}
 }
 
@@ -220,6 +249,7 @@ func (st State) apply(c config.Config) config.Config {
 	c.Addons = st.Addons
 	c.RiveLoop = st.RiveLoop
 	c.Tabs = st.Tabs.Clone()
+	c.BigScreen = st.BigScreen.Clone()
 	if c.Addons.ClockFormat == "" {
 		c.Addons.ClockFormat = config.ClockAuto
 	}
@@ -623,6 +653,9 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	if st.CustomCards, st.hasCustomCards, err = loadCustomCards(ctx, q); err != nil {
 		return State{}, 0, err
 	}
+	if st.BigScreen, st.hasBigScreen, err = loadBigScreen(ctx, q); err != nil {
+		return State{}, 0, err
+	}
 	return st, rev, nil
 }
 
@@ -669,6 +702,80 @@ func loadCustomCards(ctx context.Context, q querier) (cards map[string]config.Cu
 		return nil, false, fmt.Errorf("read custom cards: %w", err)
 	}
 	return cards, true, nil
+}
+
+// loadBigScreen reads the big_screen_settings row; ok is false for a
+// database made before the table existed (an old backup). A table
+// without its row holds the defaults.
+func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool, err error) {
+	b = config.DefaultBigScreen()
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'big_screen_settings'`).Scan(&n); err != nil {
+		return b, false, fmt.Errorf("read big screen settings: %w", err)
+	}
+	if n == 0 {
+		return b, false, nil
+	}
+	var members string
+	err = q.QueryRowContext(ctx, `SELECT big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
+			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
+			immich_url, immich_token, immich_album, map_mode, map_config_json,
+			show_calendar, show_photos, show_map, show_timers
+		FROM big_screen_settings WHERE id = 1`).Scan(
+		&b.Enabled, &b.Title, &b.DonetickURL, &b.DonetickToken, &members,
+		&b.VoiceWSURL, &b.VoiceWebhookToken, &b.AIEndpointURL, &b.BeaconCalURL, &b.BeaconCalToken,
+		&b.ImmichURL, &b.ImmichToken, &b.ImmichAlbum, &b.MapMode, &b.MapConfigJSON,
+		&b.ShowCalendar, &b.ShowPhotos, &b.ShowMap, &b.ShowTimers)
+	if errors.Is(err, sql.ErrNoRows) {
+		return config.DefaultBigScreen(), true, nil
+	}
+	if err != nil {
+		return b, false, fmt.Errorf("read big screen settings: %w", err)
+	}
+	if err := json.Unmarshal([]byte(members), &b.Members); err != nil {
+		return b, false, fmt.Errorf("big_screen_settings.donetick_members_json is not a JSON list of people: %w", err)
+	}
+	if len(b.Members) == 0 {
+		b.Members = nil
+	}
+	return b, true, nil
+}
+
+// writeBigScreen stores the big_screen_settings row.
+func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
+	members := b.Members
+	if members == nil {
+		members = []config.Member{}
+	}
+	membersJSON, err := json.Marshal(members)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO big_screen_settings (id, big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
+			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
+			immich_url, immich_token, immich_album, map_mode, map_config_json,
+			show_calendar, show_photos, show_map, show_timers)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			big_screen_enabled = excluded.big_screen_enabled, title = excluded.title,
+			donetick_url = excluded.donetick_url, donetick_token = excluded.donetick_token,
+			donetick_members_json = excluded.donetick_members_json,
+			voice_ws_url = excluded.voice_ws_url, voice_webhook_token = excluded.voice_webhook_token,
+			ai_endpoint_url = excluded.ai_endpoint_url,
+			beaconcal_url = excluded.beaconcal_url, beaconcal_token = excluded.beaconcal_token,
+			immich_url = excluded.immich_url, immich_token = excluded.immich_token, immich_album = excluded.immich_album,
+			map_mode = excluded.map_mode, map_config_json = excluded.map_config_json,
+			show_calendar = excluded.show_calendar, show_photos = excluded.show_photos,
+			show_map = excluded.show_map, show_timers = excluded.show_timers`,
+		b.Enabled, b.Title, b.DonetickURL, b.DonetickToken, string(membersJSON),
+		b.VoiceWSURL, b.VoiceWebhookToken, b.AIEndpointURL, b.BeaconCalURL, b.BeaconCalToken,
+		b.ImmichURL, b.ImmichToken, b.ImmichAlbum, b.MapMode, b.MapConfigJSON,
+		b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers,
+	); err != nil {
+		return fmt.Errorf("save big screen settings: %w", err)
+	}
+	return nil
 }
 
 // tabOrderStep spaces the tabs' sort_order values (10, 20, 30...).
@@ -754,6 +861,11 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		next.Tabs.Enabled, orDefault(next.Tabs.DefaultCaddy, config.TabServices),
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
+	}
+	if prev == nil || !prev.BigScreen.Equal(next.BigScreen) {
+		if err := writeBigScreen(ctx, tx, next.BigScreen); err != nil {
+			return err
+		}
 	}
 	// The tabs are few: when anything about them changed, rewrite them.
 	if prev == nil || !slices.Equal(prev.Tabs.List, next.Tabs.List) {

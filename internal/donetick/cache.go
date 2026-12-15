@@ -25,6 +25,10 @@ type Cache struct {
 	Client *http.Client
 	// OnError is told about failed refreshes (without the token).
 	OnError func(base string, err error)
+	// Limit is how many tasks are kept (in Top's order); 0 means TopN.
+	Limit int
+	// MaxAge is how long a good answer is used; 0 means TTL.
+	MaxAge time.Duration
 	// now is time.Now, replaceable in tests.
 	now func() time.Time
 
@@ -57,7 +61,7 @@ func (c *Cache) Top(ctx context.Context, base, token string, wait time.Duration)
 	tasks, err, fetched, pending := c.tasks, c.err, c.fetched, c.pending
 	c.mu.RUnlock()
 
-	ttl := TTL
+	ttl := c.maxAge()
 	if err != nil {
 		ttl = ErrorTTL
 	}
@@ -92,7 +96,7 @@ func (c *Cache) Top(ctx context.Context, base, token string, wait time.Duration)
 // Used when the settings are saved, to report problems straight away.
 func (c *Cache) Check(ctx context.Context, base, token string) ([]Task, int, error) {
 	all, err := Fetch(ctx, c.Client, base, token)
-	top := Top(all, TopN)
+	top := Top(all, c.limit())
 	c.store(cacheKey(base, token), top, err)
 	if err != nil {
 		return nil, 0, err
@@ -129,9 +133,23 @@ func (c *Cache) refresh(base, token string, key [32]byte) chan struct{} {
 		if err != nil && c.OnError != nil {
 			c.OnError(base, err)
 		}
-		c.store(key, Top(all, TopN), err)
+		c.store(key, Top(all, c.limit()), err)
 	}()
 	return done
+}
+
+func (c *Cache) limit() int {
+	if c.Limit > 0 {
+		return c.Limit
+	}
+	return TopN
+}
+
+func (c *Cache) maxAge() time.Duration {
+	if c.MaxAge > 0 {
+		return c.MaxAge
+	}
+	return TTL
 }
 
 func (c *Cache) store(key [32]byte, top []Task, err error) {
@@ -140,7 +158,7 @@ func (c *Cache) store(key [32]byte, top []Task, err error) {
 	if err != nil && c.have && c.key == key && c.err == nil {
 		// Keep showing the last good list through a hiccup, but stop
 		// asking for a while.
-		c.fetched = c.now().Add(ErrorTTL - TTL)
+		c.fetched = c.now().Add(ErrorTTL - c.maxAge())
 		return
 	}
 	c.key, c.have, c.tasks, c.err, c.fetched = key, true, top, err, c.now()

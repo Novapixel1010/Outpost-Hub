@@ -149,8 +149,16 @@
   </form>
 </dialog>
 
-<dialog id="admin-dialog" class="modal modal-wide" aria-labelledby="admin-title">
-  <h2 id="admin-title">Admin panel</h2>
+<dialog id="admin-dialog" class="modal modal-wide" aria-labelledby="admin-title" data-context="main">
+  <div class="admin-head">
+    <h2 id="admin-title">Admin panel</h2>
+    <span class="context-badge" data-role="context-badge">Main Dashboard</span>
+  </div>
+  <div class="admin-context" role="group" aria-label="Which settings to edit">
+    <button type="button" class="context-btn" data-context="main" aria-pressed="true">Main Dashboard</button>
+    <button type="button" class="context-btn" data-context="big" aria-pressed="false">Big Screen <span class="context-path">(/big-screen)</span></button>
+  </div>
+  <div class="admin-pane" data-context-pane="main">
   <div class="tabs" role="tablist" aria-label="Admin panel sections">
     <button type="button" class="tab" role="tab" id="admin-tab-general" aria-controls="admin-general" aria-selected="true">General</button>
     <button type="button" class="tab" role="tab" id="admin-tab-theme" aria-controls="admin-theme" aria-selected="false" tabindex="-1">Theme</button>
@@ -505,6 +513,134 @@
       <p class="icon-status" data-role="restore-status" role="status"></p>
       <p class="edit-error" data-role="restore-error" role="alert" hidden></p>
     </section>
+  </div>
+
+  </div>
+
+  <div class="admin-pane" data-context-pane="big" hidden>
+  <div class="tabs tabs-wrap" role="tablist" aria-label="Big Screen settings sections">
+    <button type="button" class="tab" role="tab" id="big-tab-general" aria-controls="big-general" aria-selected="true">General &amp; Roster</button>
+    <button type="button" class="tab" role="tab" id="big-tab-donetick" aria-controls="big-donetick" aria-selected="false" tabindex="-1">Donetick</button>
+    <button type="button" class="tab" role="tab" id="big-tab-voice" aria-controls="big-voice" aria-selected="false" tabindex="-1">Voice &amp; AI</button>
+    <button type="button" class="tab" role="tab" id="big-tab-soon" aria-controls="big-soon" aria-selected="false" tabindex="-1">Calendar · Immich · Map</button>
+  </div>
+  <form class="big-form" data-role="big-form" novalidate>
+  <div id="big-general" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-general">
+    <section class="addon-card">
+      <label class="check">
+        <input type="checkbox" name="enabled" aria-describedby="big-enabled-hint">
+        <span>Turn on the wall display</span>
+      </label>
+      <p id="big-enabled-hint" class="field-hint">Opens at <a href="/big-screen" target="_blank" rel="noopener">/big-screen</a>, a full-screen family hub
+        for a 1080p touch monitor: clock, timers, everyone’s tasks and a Talk to AI button. Like the dashboard, anyone who can reach this server can see it
+        and tick off tasks; its settings and tokens stay here.</p>
+      <p class="field-hint" data-role="big-displays"></p>
+    </section>
+    <label class="field big-field">
+      <span>Title on the screen</span>
+      <input type="text" name="title" maxlength="100" placeholder="Family Hub" autocomplete="off">
+    </label>
+    <fieldset class="big-roster">
+      <legend>Family roster</legend>
+      <p class="field-hint">Each person gets a choice in the Tasks card’s menu, showing the Donetick tasks assigned to their Donetick user.
+        Find the user id in Donetick (Settings → Circle shows each member). Leave it 0 for someone without an account: they see unassigned tasks.</p>
+      <ul class="big-member-list" data-role="member-list" aria-label="Family members"></ul>
+      <button type="button" class="btn btn-small" data-role="member-add">Add person</button>
+    </fieldset>
+    <fieldset class="big-widgets">
+      <legend>Cards on the screen</legend>
+      <label class="check"><input type="checkbox" name="show_calendar"> <span>Calendar</span></label>
+      <label class="check"><input type="checkbox" name="show_timers"> <span>Timers</span></label>
+      <label class="check"><input type="checkbox" name="show_photos"> <span>Photos</span></label>
+      <label class="check"><input type="checkbox" name="show_map"> <span>House map</span></label>
+      <p class="field-hint">A hidden card leaves its spot empty, so the others never move around.</p>
+    </fieldset>
+  </div>
+
+  <div id="big-donetick" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-donetick" hidden>
+    <p class="field-hint big-lead" data-role="big-dt-source"></p>
+    <label class="field big-field">
+      <span>Donetick address <span class="field-optional">(blank: use the dashboard’s Donetick add-on)</span></span>
+      <input type="url" name="donetick_url" placeholder="https://donetick.example.com" autocomplete="off"
+        spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300">
+    </label>
+    <label class="field big-field">
+      <span>API token</span>
+      <input type="password" name="donetick_token" autocomplete="new-password" spellcheck="false" maxlength="512" aria-describedby="big-dt-token-hint">
+    </label>
+    <p id="big-dt-token-hint" class="field-hint">Sent to Donetick in the <code>secretkey</code> header, from this server only: never to the wall display.</p>
+    <button type="button" class="btn btn-small" data-role="big-dt-clear" hidden>Remove saved token</button>
+    <p class="addon-check" data-role="big-dt-check" role="status" hidden></p>
+  </div>
+
+  <div id="big-voice" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-voice" hidden>
+    <label class="field big-field">
+      <span>Voice assistant WebSocket <span class="field-optional">(optional)</span></span>
+      <input type="url" name="voice_ws_url" placeholder="ws://127.0.0.1:6055" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300" aria-describedby="big-ws-hint">
+    </label>
+    <p id="big-ws-hint" class="field-hint">The wall display’s browser connects here (it must be reachable from the screen) for the assistant’s state:
+      <code>idle</code>, <code>listening</code>, <code>thinking</code> or <code>speaking</code>, as plain text or <code>{"state":"listening"}</code>.
+      Tapping Talk sends <code>{"type":"talk","action":"start"}</code>.</p>
+    <label class="field big-field">
+      <span>AI endpoint <span class="field-optional">(optional)</span></span>
+      <input type="url" name="ai_endpoint_url" placeholder="http://192.168.1.20:8123/api/webhook/talk" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300" aria-describedby="big-ai-hint">
+    </label>
+    <p id="big-ai-hint" class="field-hint">When there’s no WebSocket, tapping Talk makes this server POST <code>{"source":"outpost-hub","action":"talk"}</code> here.</p>
+    <section class="addon-card big-webhook">
+      <p class="addon-name">Voice webhook</p>
+      <p class="field-hint">Let the assistant (or Home Assistant) start timers, make announcements and refresh the screen:</p>
+      <pre class="big-code" data-role="big-hook-example"></pre>
+      <p class="field-hint" data-role="big-hook-state"></p>
+      <div class="big-token-reveal" data-role="big-hook-new" hidden>
+        <p class="field-hint"><strong>Copy this token now: it isn’t shown again.</strong></p>
+        <input type="text" readonly data-role="big-hook-token" aria-label="New webhook token" spellcheck="false">
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-small" data-role="big-hook-generate">Generate token</button>
+        <button type="button" class="btn btn-small" data-role="big-hook-clear" hidden>Turn off webhook</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="big-soon" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-soon" hidden>
+    <p class="field-hint big-lead">These cards hold their place on the screen with a <span class="tag">Coming soon</span> badge. Settings saved here are kept for when they’re wired up.</p>
+    <section class="addon-card is-soon">
+      <p class="addon-name">Calendar (BeaconCal) <span class="tag">Coming soon</span></p>
+      <label class="field big-field"><span>BeaconCal address</span>
+        <input type="url" name="beaconcal_url" placeholder="http://beaconcal:8081" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
+      <label class="field big-field"><span>API key</span>
+        <input type="password" name="beaconcal_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+      <button type="button" class="btn btn-small" data-role="big-clear" data-token="beaconcal_token" hidden>Remove saved key</button>
+    </section>
+    <section class="addon-card is-soon">
+      <p class="addon-name">Photos (Immich) <span class="tag">Coming soon</span></p>
+      <label class="field big-field"><span>Immich address</span>
+        <input type="url" name="immich_url" placeholder="https://photos.example.com" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
+      <label class="field big-field"><span>API key</span>
+        <input type="password" name="immich_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+      <button type="button" class="btn btn-small" data-role="big-clear" data-token="immich_token" hidden>Remove saved key</button>
+      <label class="field big-field"><span>Album</span>
+        <input type="text" name="immich_album" maxlength="100" placeholder="Family favourites" autocomplete="off"></label>
+    </section>
+    <section class="addon-card is-soon">
+      <p class="addon-name">House map <span class="tag">Coming soon</span></p>
+      <label class="field big-field"><span>Map type</span>
+        <select name="map_mode">
+          <option value="floorplan">Floor plan (an SVG of the house)</option>
+          <option value="tiles">Map tiles</option>
+        </select></label>
+      <label class="field big-field"><span>Map settings (JSON)</span>
+        <textarea name="map_config_json" rows="3" maxlength="16384" spellcheck="false" placeholder='{"svg": "/icons/floor.svg"}'></textarea></label>
+    </section>
+  </div>
+  <p class="icon-status" data-role="status" role="status"></p>
+  <p class="edit-error" data-role="error" role="alert" hidden></p>
+  <div class="dialog-actions">
+    <a class="btn btn-small" href="/big-screen" target="_blank" rel="noopener">Open /big-screen</a>
+    <span class="spacer"></span>
+    <button type="submit" class="btn btn-primary" data-role="submit">Save Big Screen</button>
+  </div>
+  </form>
   </div>
 
   <div class="dialog-actions dialog-foot">

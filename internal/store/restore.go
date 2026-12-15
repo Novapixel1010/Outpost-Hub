@@ -86,6 +86,10 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 			s.state.Addons.LinkdingEnabled, s.state.Addons.LinkdingURL, s.state.Addons.LinkdingToken, s.state.Addons.LinkdingName
 		st.hasLinkding = true
 	}
+	if !st.hasBigScreen {
+		// Backups from before the Big Screen keep its current settings.
+		st.BigScreen, st.hasBigScreen = s.state.BigScreen.Clone(), true
+	}
 	if !st.hasTabs {
 		// Backups from before the Tabs add-on keep the current tabs, and
 		// cards in both keep their current tab.

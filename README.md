@@ -112,6 +112,22 @@ over the config file.
   above take `linkding_enabled`, `linkding_url`, `linkding_name` (`""`
   for *Linkding*) and `linkding_token` (kept or removed like the
   Donetick token), and answer `linkding_check` when it's on
+- `GET /big-screen`: the [Big Screen](#big-screen) family wall display
+  (public while it's on, a `404` page while it's off)
+- `GET /api/big-screen/settings`, `PUT /api/big-screen/settings`: its
+  settings (admin session; tokens only as `*_token_set`, see
+  [Big Screen](#big-screen))
+- `GET /api/big-screen/tasks?member=<id>|all`: Donetick tasks for the wall
+  display, `{"status": "ok"|"unconfigured"|"loading"|"error", "member",
+  "total", "tasks": [{"id", "name", "due", "due_label", "overdue",
+  "priority", "who", "who_color"}]}`; `POST
+  /api/big-screen/tasks/<id>/complete` marks one done (same-origin JSON, a
+  task on the list, one per second per client)
+- `GET /api/big-screen/events`: the wall display's Server-Sent Events
+  (timers, announcements, refreshes, voice state)
+- `POST /api/big-screen/voice/webhook`: actions from a voice assistant,
+  with `Authorization: Bearer <webhook token>`; `POST
+  /api/big-screen/voice/talk`: the Talk button's fallback (same-origin)
 - `GET /api/themes`: lists the installed themes and the saved choice;
   `POST /api/themes`: uploads one (multipart field `file`, a `.css` or
   `.zip`, with optional `slug` and `name`; see [Themes](#themes))
@@ -135,8 +151,10 @@ over the config file.
 
 Everything that changes the dashboard, the editor's data (`/api/layout`,
 `/api/cards`),
-the Caddy connection endpoints, the theme list, backups and theme and animation uploads need a signed-in session; without one these return `401`. The
-dashboard, `/api/services` and `/healthz` stay public.
+the Caddy connection endpoints, the theme list, backups, theme and animation uploads and the Big Screen settings need a signed-in session; without one these return `401`. The
+dashboard, `/api/services` and `/healthz` stay public, as do `/big-screen`
+and its tasks and events while it's on. The voice webhook takes only its own
+Bearer token, not the session.
 
 ## Where settings live
 
@@ -181,6 +199,15 @@ Two files in the same folder (`/data` in Docker):
     or `kids-2`; the key), `name`, `sort_order` and `is_system` (`1` for
     the built-in *Services* and *Bookmarks* tabs, which are seeded at
     startup when missing and can't be removed).
+  - `big_screen_settings`: one row (schema version 13) for the
+    [Big Screen](#big-screen): `big_screen_enabled` (default `0`),
+    `title`, `donetick_url`, `donetick_token`, `donetick_members_json`
+    (the roster: `[{"id", "name", "donetick_user_id", "color"}]`),
+    `voice_ws_url`, `voice_webhook_token`, `ai_endpoint_url`,
+    `beaconcal_url`, `beaconcal_token`, `immich_url`, `immich_token`,
+    `immich_album`, `map_mode` (`floorplan` or `tiles`), `map_config_json`,
+    and `show_calendar`, `show_photos`, `show_map`, `show_timers` (default
+    `1`). The four tokens are secrets.
 
   Older databases get the new columns and tables, with their defaults, at
   startup (schema version 9; a card that already had an animation keeps
@@ -757,6 +784,84 @@ restoring one switches to it.
 editing. Signing out leaves edit mode, asking first if there are unsaved
 changes.
 
+## Big Screen
+
+`/big-screen` is a family wall display for a 1920×1080 touch monitor (it
+also works on a tablet or phone): a warm, dark glass layout with the date,
+a large clock and running timers along the top, a fixed grid of cards, and
+a dock with a big **Talk to AI** button and a small link back to the
+dashboard. It has its own settings, separate from the dashboard's.
+
+**Admin panel.** The switch at the top of the Admin panel chooses what you
+edit: **Main Dashboard** (General, Theme, Add-ons, Backup & Restore) or
+**Big Screen (/big-screen)**; the badge next to the title says which. The
+Big Screen tabs are:
+
+- **General & Roster**: turn the display on, its title, the family roster
+  (a name, the person's Donetick user id and a colour; up to 12 people),
+  and which cards to show. A hidden card leaves its place empty.
+- **Donetick**: the address and API token. Leave both blank to use the
+  dashboard's Donetick add-on.
+- **Voice & AI**: the voice assistant's WebSocket, the AI endpoint, and
+  the webhook token (generated here, shown once).
+- **Calendar · Immich · Map**: settings for the cards marked *Coming soon*
+  (BeaconCal, an Immich album, a floor plan or map tiles), kept for when
+  they're wired up.
+
+Saved tokens are never sent back to the browser: the fields say *Saved*,
+leaving one blank keeps it, and **Remove** deletes it. The wall display
+never sees a token or Donetick's address.
+
+**Tasks.** The Tasks card lists open Donetick chores, the soonest due
+first (overdue in red), with a menu for **Everyone** or one person, which
+the screen remembers. A person sees the chores assigned to their Donetick
+user, plus the ones they take turns at; someone with user id 0 sees the
+chores no one is assigned. **Done** marks a chore complete in Donetick
+(the server does it with the token), and every open display reloads its
+list. Without Donetick the card explains how to connect it; if Donetick
+doesn't answer, it says so and tries again.
+
+**Voice assistant.** Two ways to connect one, e.g.
+[Linux Voice Assistant](https://github.com/OHF-Voice/linux-voice-assistant)
+or Home Assistant:
+
+- **WebSocket** (optional): the display's browser connects to
+  `voice_ws_url` (such as `ws://127.0.0.1:6055` when the assistant runs on
+  the display's own computer) and shows its state on the Talk button:
+  `idle`, `listening`, `thinking` or `speaking`, sent as plain text or JSON
+  such as `{"state":"listening"}`. Tapping Talk sends
+  `{"type":"talk","action":"start","source":"outpost-hub"}`.
+- **AI endpoint** (optional): without an open WebSocket, tapping Talk
+  makes the server POST `{"source":"outpost-hub","action":"talk"}` to
+  `ai_endpoint_url` (at most once every 3 seconds).
+
+The **webhook** lets the assistant act on every open display at once:
+
+```bash
+curl -X POST http://outpost.lan:8080/api/big-screen/voice/webhook \
+  -H "Authorization: Bearer $WEBHOOK_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"action":"start_timer","seconds":300,"label":"Pasta"}'
+```
+
+| Action | Fields | Effect |
+|---|---|---|
+| `start_timer` | `seconds` (1–86400), `label` | Adds a countdown to the header and the Timers card; it chimes and flashes when done. At most 10 run at once. |
+| `cancel_timer` | `id` or `label`; neither cancels all | Removes timers. |
+| `announce` | `text` (up to 280 characters), `seconds` (default 12, up to 300) | Shows the text full screen; a tap dismisses it. |
+| `refresh` | `target`: `tasks` (default) or `page` | Reloads the task list, or the whole page. |
+| `voice_state` | `state`: `idle`, `listening`, `thinking`, `speaking` | Shows the assistant's state on the Talk button. |
+
+The answer is `{"ok": true, "event": {…}, "displays": <open displays>}`.
+The webhook answers `404` while the Big Screen is off, `403` until a token
+is generated, `401` for a missing or wrong token and `400` for a bad
+action. Timers live in memory: a restart clears them.
+
+Displays get these as Server-Sent Events from `/api/big-screen/events`
+(the current timers and voice state first, then each change), and
+reconnect by themselves. The Big Screen settings are in `dashboard.db` and
+in backups; restoring a backup from before the Big Screen existed keeps the
+current settings.
+
 ## Edit mode
 
 Click **Edit** at the top right (you'll be asked to sign in first). While
@@ -869,7 +974,8 @@ cmd/server/        entry point: flags/env, wiring, graceful shutdown, config wat
 internal/config/   TOML schema, thread-safe store, default file, atomic writes
 internal/store/    SQLite dashboard database: schema, import, backup, restore
 internal/addons/   header add-ons: the list, and the weather provider interface
-internal/donetick/ Donetick API client: fetch, top-3 order, cache
+internal/donetick/ Donetick API client: fetch, top-3 order, complete, cache
+internal/bigscreen/ the Big Screen's live state: timers, announcements, voice state, event subscribers
 internal/beaconcal/ BeaconCal API client: fetch, events by local date, cache
 internal/linkding/ Linkding API client: bookmark search, cache
 internal/caddy/    admin API client, cached host discovery
