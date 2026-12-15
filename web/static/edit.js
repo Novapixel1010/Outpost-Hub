@@ -129,9 +129,16 @@
   // ---- state ----
 
   function fromServer(d) {
+    var tabs = d.tabs && d.tabs.enabled ? {
+      list: (d.tabs.tabs || []).map(function (t) { return { id: t.id, name: t.name }; }),
+      def: d.tabs.default_tab
+    } : null;
     return {
       version: d.version,
       defaultGroup: d.default_group,
+      tabs: tabs,
+      // The tab being edited: the one open on the dashboard.
+      activeTab: tabs ? openTab(tabs) : "",
       showHidden: false,
       groups: (d.groups || []).map(function (g) {
         return { id: nextGroupId++, orig: g.name, name: g.name, items: g.services.map(item) };
@@ -146,8 +153,165 @@
       riveAsset: s.rive_asset || "", riveLoop: s.rive_loop || "", riveEnabled: s.rive_enabled !== false,
       riveState: s.rive_state || "", riveChanged: false,
       description: s.description || "", group: s.group,
-      custom: !!s.custom, id: s.id || "", url: s.url || "", domain: s.domain || ""
+      custom: !!s.custom, id: s.id || "", url: s.url || "", domain: s.domain || "",
+      tab: s.tab || "", origTab: s.tab || ""
     };
+  }
+
+  // ---- tabs (the Tabs add-on) ----
+  //
+  // Groups are shared by all tabs; Edit mode shows the cards on one tab at
+  // a time, with the groups that have cards there (and empty ones). Each
+  // card's Tab menu moves it to another tab.
+
+  function openTab(tabs) {
+    var open = document.querySelector(".dash-tab.is-active");
+    var id = open ? open.dataset.tab : "";
+    return tabs.list.some(function (t) { return t.id === id; }) ? id : (tabs.list[0] ? tabs.list[0].id : "");
+  }
+
+  function onTab(it) { return !state.tabs || it.tab === state.activeTab; }
+
+  function tabItems(g) { return state.tabs ? g.items.filter(onTab) : g.items; }
+
+  // Groups shown on the open tab: those with cards there, and empty ones.
+  function shownGroups() {
+    if (!state.tabs) return state.groups;
+    return state.groups.filter(function (g) { return !g.items.length || g.items.some(onTab); });
+  }
+
+  function tabName(id) {
+    var t = state.tabs && state.tabs.list.filter(function (x) { return x.id === id; })[0];
+    return t ? t.name : id;
+  }
+
+  function switchTab(id, focusKey) {
+    state.activeTab = id;
+    render(focusKey || "tab:" + id);
+  }
+
+  function changedTabs() {
+    var out = {};
+    if (!state.tabs) return out;
+    allItems().forEach(function (it) {
+      if (it.tab !== it.origTab) out[it.host] = it.tab;
+    });
+    return out;
+  }
+
+  function tabStrip() {
+    var counts = {};
+    state.groups.forEach(function (g) {
+      g.items.forEach(function (it) { counts[it.tab] = (counts[it.tab] || 0) + 1; });
+    });
+    var list = el("div", { class: "dash-tablist", role: "tablist", "aria-label": "Tabs" });
+    state.tabs.list.forEach(function (t, i) {
+      var on = t.id === state.activeTab;
+      var b = el("button", {
+        type: "button", role: "tab", class: "dash-tab" + (on ? " is-active" : ""), "aria-selected": String(on),
+        "data-focus": "tab:" + t.id, tabindex: on ? "0" : "-1"
+      }, [el("span", { class: "dash-tab-name" }, t.name), el("span", { class: "dash-tab-count" }, String(counts[t.id] || 0))]);
+      b.addEventListener("click", function () { switchTab(t.id); });
+      b.addEventListener("keydown", function (e) {
+        var n = state.tabs.list.length;
+        var to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : null;
+        if (to === null) return;
+        e.preventDefault();
+        switchTab(state.tabs.list[(to + n) % n].id);
+      });
+      list.appendChild(b);
+    });
+
+    // + New tab: saved straight away, like custom cards.
+    var add = el("button", { type: "button", class: "btn btn-small add-tab", "data-focus": "addtab" }, "+ New tab");
+    add.addEventListener("click", function () {
+      var form = el("form", { class: "tabs-admin-add add-tab" });
+      var input = el("input", { type: "text", maxlength: "40", "aria-label": "Name of the new tab", placeholder: "Tab name",
+        "data-focus": "newtab", spellcheck: "false", class: "group-name" });
+      var ok = el("button", { type: "submit", class: "btn btn-small btn-primary" }, "Add");
+      var no = el("button", { type: "button", class: "btn btn-small" }, "Cancel");
+      no.addEventListener("click", function () { render("addtab"); });
+      input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); render("addtab"); } });
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        addTab(input.value, [input, ok, no]);
+      });
+      form.appendChild(input);
+      form.appendChild(ok);
+      form.appendChild(no);
+      add.replaceWith(form);
+      input.focus();
+    });
+    list.appendChild(add);
+
+    return el("nav", { class: "dash-tabs edit-tabs", "aria-label": "Tabs" }, [
+      list
+    ]);
+  }
+
+  function addTab(raw, controls) {
+    var name = raw.trim();
+    if (!name) { showError("Give the new tab a name."); return; }
+    if (name.length > 40) { showError("Tab names can be 40 characters at most."); return; }
+    if (state.tabs.list.some(function (t) { return t.name.toLowerCase() === name.toLowerCase(); })) {
+      showError("There’s already a tab called “" + name + "”.");
+      return;
+    }
+    controls.forEach(function (c) { c.disabled = true; });
+    var before = state.tabs.list.map(function (t) { return t.id; });
+    var body = {
+      version: state.version,
+      tabs: state.tabs.list.map(function (t) { return { id: t.id, name: t.name }; }).concat([{ name: name }])
+    };
+    fetch("/api/tabs", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body)
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (r.status === 401) {
+            setSignedIn(false);
+            openSignIn(null);
+            throw new Error("Your session ended. Sign in again, then add the tab once more.");
+          }
+          if (!r.ok) {
+            var e = new Error(d.error || "Couldn’t add the tab (" + r.status + ").");
+            e.conflict = r.status === 409;
+            throw e;
+          }
+          return d;
+        });
+      })
+      .then(function (d) {
+        if (!state) return;
+        state.version = d.version;
+        cardsSaved = true; // Cancel reloads, so the dashboard shows the new tab
+        state.tabs.list = d.tabs.map(function (t) { return { id: t.id, name: t.name }; });
+        var added = state.tabs.list.filter(function (t) { return before.indexOf(t.id) < 0; })[0];
+        switchTab(added ? added.id : state.activeTab);
+        showNotice("Tab “" + name + "” added. Move cards here with their Tab menu, or add a card.");
+      })
+      .catch(function (err) {
+        controls.forEach(function (c) { c.disabled = false; });
+        showError(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so the tab wasn’t added." : err.message, err.conflict);
+      });
+  }
+
+  function tabSelect(it) {
+    var s = el("select", { class: "group-select tab-select", "aria-label": "Move “" + it.name + "” to tab", "data-focus": "tabsel:" + it.host,
+      title: "Tab" });
+    state.tabs.list.forEach(function (t) {
+      var opt = el("option", { value: t.id }, "Tab: " + t.name);
+      if (t.id === it.tab) opt.selected = true;
+      s.appendChild(opt);
+    });
+    s.addEventListener("change", function () {
+      it.tab = s.value;
+      changed("tab:" + state.activeTab);
+      showNotice("Moved “" + it.name + "” to the " + tabName(it.tab) + " tab. Save changes to keep it there.");
+    });
+    return s;
   }
 
   function findItem(host) {
@@ -181,6 +345,8 @@
     var it = at.list.splice(at.index, 1)[0];
     var list = g ? g.items : state.hidden;
     if (g) it.group = g.name;
+    // Cards are only moved into a group on the tab being edited.
+    if (g && state.tabs) it.tab = state.activeTab;
     if (index == null || index > list.length) index = list.length;
     list.splice(index, 0, it);
   }
@@ -188,10 +354,13 @@
   function shift(host, delta) {
     var at = findItem(host);
     var to = at.index + delta;
+    // Step over cards on other tabs: they aren't on screen.
+    while (state.tabs && to >= 0 && to < at.list.length && !onTab(at.list[to])) to += delta;
     if (to < 0 || to >= at.list.length) return;
     var it = at.list.splice(at.index, 1)[0];
     at.list.splice(to, 0, it);
-    changed(focusKeyFor(delta < 0 ? "up" : "down", host, to, at.list.length));
+    var shown = at.group ? tabItems(at.group) : at.list;
+    changed(focusKeyFor(delta < 0 ? "up" : "down", host, shown.indexOf(it), shown.length));
   }
 
   // After a move, keep focus on the same control, or its twin at the edge.
@@ -202,14 +371,18 @@
   }
 
   function shiftGroup(g, delta) {
-    var i = state.groups.indexOf(g);
-    var to = i + delta;
-    if (to < 0 || to >= state.groups.length) return;
-    state.groups.splice(i, 1);
+    // Groups are shared by all tabs: swap places with the next group
+    // shown on this tab.
+    var shown = shownGroups();
+    var si = shown.indexOf(g);
+    var other = shown[si + delta];
+    if (!other) return;
+    var to = state.groups.indexOf(other);
+    state.groups.splice(state.groups.indexOf(g), 1);
     state.groups.splice(to, 0, g);
     var dir = delta < 0 ? "gup" : "gdown";
-    if (to === 0) dir = "gdown";
-    if (to === state.groups.length - 1) dir = "gup";
+    if (si + delta === 0) dir = "gdown";
+    if (si + delta === shown.length - 1) dir = "gup";
     changed(dir + ":" + g.id);
   }
 
@@ -286,7 +459,8 @@
       hidden: state.hidden.map(function (it) { return it.host; }),
       icons: changedIcons(),
       names: changedNames(),
-      rive: changedRive()
+      rive: changedRive(),
+      tabs: changedTabs()
     };
 
     saving = true;
@@ -301,6 +475,10 @@
         return r.json().catch(function () { return {}; }).then(function (data) {
           if (r.ok) {
             dirty = false;
+            if (state.tabs) {
+              // Come back to the tab that was being edited.
+              try { history.replaceState(null, "", "?tab=" + encodeURIComponent(state.activeTab)); } catch (e) {}
+            }
             location.reload();
             return;
           }
@@ -329,8 +507,11 @@
   function render(focusKey) {
     var frag = document.createDocumentFragment();
     var groupOptions = state.groups.map(function (g) { return { id: g.id, name: g.name.trim() || "(unnamed)" }; });
+    var groups = shownGroups();
+    if (state.tabs) frag.appendChild(tabStrip());
 
-    state.groups.forEach(function (g, gi) {
+    groups.forEach(function (g, gi) {
+      var items = tabItems(g);
       var nameInput = el("input", {
         type: "text", class: "group-name", value: g.name, maxlength: "64",
         "aria-label": "Group name", "data-focus": "gname:" + g.id, spellcheck: "false"
@@ -354,16 +535,16 @@
 
       var head = el("div", { class: "group-head" }, [
         nameInput,
-        el("span", { class: "group-count" }, g.items.length + (g.items.length === 1 ? " card" : " cards")),
+        el("span", { class: "group-count" }, items.length + (items.length === 1 ? " card" : " cards")),
         iconButton("↑", "Move group “" + g.name + "” up", "gup:" + g.id, gi === 0, function () { shiftGroup(g, -1); }),
-        iconButton("↓", "Move group “" + g.name + "” down", "gdown:" + g.id, gi === state.groups.length - 1, function () { shiftGroup(g, 1); })
+        iconButton("↓", "Move group “" + g.name + "” down", "gdown:" + g.id, gi === groups.length - 1, function () { shiftGroup(g, 1); })
       ]);
 
       var grid = el("ul", { class: "grid edit-grid", "aria-label": "Cards in " + (g.name || "group") });
-      g.items.forEach(function (it, i) {
-        grid.appendChild(cardEditor(it, g, i, groupOptions));
+      items.forEach(function (it, i) {
+        grid.appendChild(cardEditor(it, g, i, groupOptions, items));
       });
-      if (!g.items.length) {
+      if (!items.length) {
         grid.appendChild(el("li", { class: "drop-empty" },
           g.orig === null ? "Drag cards here, or pick this group in a card’s menu."
             : "Empty. This group disappears when you save."));
@@ -372,6 +553,12 @@
 
       frag.appendChild(el("section", { class: "group edit-group" }, [head, grid]));
     });
+
+    if (state.tabs && !groups.some(function (g) { return g.items.length; })) {
+      frag.appendChild(el("p", { class: "edit-tab-note" },
+        "No cards on the " + tabName(state.activeTab) + " tab yet. Open another tab and pick “Tab: " + tabName(state.activeTab) +
+        "” in a card’s menu, or add a card here."));
+    }
 
     var addBtn = el("button", { type: "button", class: "btn add-group", "data-focus": "addgroup" }, "+ Add group");
     addBtn.addEventListener("click", addGroup);
@@ -398,7 +585,8 @@
     frag.appendChild(hiddenSection);
 
     // Add card: always last, below everything else in Edit mode.
-    var addCard = el("button", { type: "button", id: "add-card", class: "btn btn-primary add-card", "data-focus": "addcard" }, "+ Add card");
+    var addCard = el("button", { type: "button", id: "add-card", class: "btn btn-primary add-card", "data-focus": "addcard" },
+      state.tabs ? "+ Add card to " + tabName(state.activeTab) : "+ Add card");
     addCard.addEventListener("click", function () { openCardDialog(null); });
     frag.appendChild(el("div", { class: "add-card-row" }, [addCard]));
 
@@ -412,7 +600,7 @@
     }
   }
 
-  function cardEditor(it, g, i, groupOptions) {
+  function cardEditor(it, g, i, groupOptions, shown) {
     var select = groupSelect(groupOptions, g.id, "Move “" + it.name + "” to group", "group:" + it.host);
     select.addEventListener("change", function () {
       var target = groupById(Number(select.value));
@@ -426,7 +614,8 @@
     hide.addEventListener("click", function () {
       moveTo(it.host, null);
       // Focus the next card's Hide button so hiding several is quick.
-      var next = g.items[i] || g.items[i - 1];
+      var rest = tabItems(g);
+      var next = rest[i] || rest[i - 1];
       changed(next ? "hide:" + next.host : "togglehidden");
     });
 
@@ -434,10 +623,11 @@
       cardBody(it, true),
       el("div", { class: "card-controls" }, [
         iconButton("↑", "Move “" + it.name + "” up", "up:" + it.host, i === 0, function () { shift(it.host, -1); }),
-        iconButton("↓", "Move “" + it.name + "” down", "down:" + it.host, i === g.items.length - 1, function () { shift(it.host, 1); }),
+        iconButton("↓", "Move “" + it.name + "” down", "down:" + it.host, i === shown.length - 1, function () { shift(it.host, 1); }),
         riveButton(it),
         it.custom ? cardEditButton(it) : null,
         select,
+        state.tabs ? tabSelect(it) : null,
         hide
       ])
     ]);
@@ -698,6 +888,7 @@
       version: state.version
     };
     var editing = cardItem;
+    if (!editing && state.tabs) body.tab = state.activeTab;
     setCardBusy(true);
     cardStatus("Saving…");
     cardRequest(editing ? "PUT" : "POST", editing ? "/api/cards/" + encodeURIComponent(editing.id) : "/api/cards", body)
@@ -745,6 +936,7 @@
   function placeCard(c, old) {
     var it = item(c);
     it.icon = c.icon || "";
+    if (old && old.tab !== old.origTab) it.tab = old.tab; // an unsaved move to another tab
     var at = old ? findItem(old.host) : null;
     var target = null;
     if (!c.hidden) {
@@ -1627,6 +1819,180 @@
     });
   }
 
+  // ---- Admin panel: the Tabs add-on ----
+
+  var tabsAdmin = null;
+
+  function setupTabsAdmin() {
+    var form = adminDlg.querySelector('[data-role="tabs-form"]');
+    if (!form) return;
+    var on = form.elements.tabs_enabled;
+    var def = form.elements.default_tab;
+    var listEl = form.querySelector('[data-role="tab-list"]');
+    var newName = form.elements.new_tab;
+    var addBtn = form.querySelector('[data-role="tab-add"]');
+    var submit = form.querySelector('[data-role="submit"]');
+    var status = form.querySelector('[data-role="status"]');
+    var error = form.querySelector('[data-role="error"]');
+    var rows = []; // {id ("" for new), name, system, cards}
+    var loaded = false;
+
+    function say(msg) { status.textContent = msg || ""; }
+    function fail(msg) { error.textContent = msg || ""; error.hidden = !msg; }
+    function touched() { say(""); fail(""); }
+
+    function take(d) {
+      on.checked = !!d.enabled;
+      rows = (d.tabs || []).map(function (t) { return { id: t.id, name: t.name, system: !!t.system, cards: t.cards || 0 }; });
+      draw(d.default_tab);
+      loaded = true;
+    }
+
+    function draw(selected, focus) {
+      var keep = selected || def.value;
+      def.textContent = "";
+      rows.forEach(function (r) {
+        if (!r.id) return; // a new tab can be the default once it's saved
+        var o = el("option", { value: r.id }, r.name.trim() || r.id);
+        if (r.id === keep) o.selected = true;
+        def.appendChild(o);
+      });
+      listEl.textContent = "";
+      rows.forEach(function (r, i) {
+        var name = el("input", { type: "text", maxlength: "40", value: r.name, spellcheck: "false", autocomplete: "off",
+          "aria-label": "Name of tab " + (i + 1), "data-focus": "tname:" + i });
+        name.addEventListener("input", function () {
+          r.name = name.value;
+          touched();
+          var o = r.id && def.querySelector('option[value="' + r.id + '"]');
+          if (o) o.textContent = r.name.trim() || r.id;
+        });
+        var info = r.system ? el("span", { class: "tag" }, "Built in")
+          : !r.id ? el("span", { class: "tag" }, "New")
+          : el("span", { class: "tab-cards" }, r.cards + (r.cards === 1 ? " card" : " cards"));
+        var up = iconButton("↑", "Move tab “" + r.name + "” up", "tup:" + i, i === 0, function () { move(i, -1); });
+        var down = iconButton("↓", "Move tab “" + r.name + "” down", "tdown:" + i, i === rows.length - 1, function () { move(i, 1); });
+        var parts = [name, info, up, down];
+        if (!r.system) {
+          var del = el("button", { type: "button", class: "btn btn-small", "data-focus": "tdel:" + i, "aria-label": "Remove tab “" + r.name + "”" }, "Remove");
+          del.addEventListener("click", function () { remove(i); });
+          parts.push(del);
+        }
+        listEl.appendChild(el("li", { class: "tabs-admin-row" }, parts));
+      });
+      if (focus) {
+        var f = listEl.querySelector('[data-focus="' + focus + '"]');
+        if (f && !f.disabled) f.focus();
+      }
+    }
+
+    function move(i, delta) {
+      var to = i + delta;
+      if (to < 0 || to >= rows.length) return;
+      var r = rows.splice(i, 1)[0];
+      rows.splice(to, 0, r);
+      touched();
+      var dir = delta < 0 ? "tup:" : "tdown:";
+      if (to === 0) dir = "tdown:";
+      if (to === rows.length - 1) dir = "tup:";
+      draw(null, dir + to);
+    }
+
+    function remove(i) {
+      var r = rows[i];
+      if (r.id && r.cards && !window.confirm("Remove the “" + r.name + "” tab? Its " + r.cards + " card" + (r.cards === 1 ? "" : "s") +
+        " move to the default tab when you save.")) return;
+      rows.splice(i, 1);
+      touched();
+      draw(null, rows.length ? "tname:" + Math.min(i, rows.length - 1) : null);
+    }
+
+    function add() {
+      var name = newName.value.trim();
+      touched();
+      if (!name) { fail("Type a name for the new tab."); newName.focus(); return; }
+      if (rows.some(function (r) { return r.name.trim().toLowerCase() === name.toLowerCase(); })) {
+        fail("There’s already a tab called “" + name + "”.");
+        newName.focus();
+        return;
+      }
+      rows.push({ id: "", name: name, system: false, cards: 0 });
+      newName.value = "";
+      draw(null);
+      newName.focus();
+      say("“" + name + "” is added when you save.");
+    }
+
+    addBtn.addEventListener("click", add);
+    newName.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); add(); }
+    });
+    on.addEventListener("change", touched);
+    def.addEventListener("change", touched);
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (!loaded) return;
+      fail("");
+      var seen = {};
+      for (var i = 0; i < rows.length; i++) {
+        var n = rows[i].name.trim();
+        var problem = !n ? "Tab names can’t be blank."
+          : seen[n.toLowerCase()] ? "There are two tabs called “" + n + "”. Rename one of them."
+          : "";
+        if (problem) {
+          fail(problem);
+          var input = listEl.querySelector('[data-focus="tname:' + i + '"]');
+          if (input) input.focus();
+          return;
+        }
+        seen[n.toLowerCase()] = true;
+      }
+      var body = {
+        enabled: on.checked,
+        default_tab: def.value,
+        tabs: rows.map(function (r) { return r.id ? { id: r.id, name: r.name.trim() } : { name: r.name.trim() }; })
+      };
+      submit.disabled = true;
+      say("Saving…");
+      fetch("/api/tabs", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body)
+      })
+        .then(function (r) {
+          if (r.status === 401) { say(""); reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t save the tabs (" + r.status + ").");
+            take(d);
+            reloadOnClose = true;
+            say("Saved." + (state ? " Save or cancel your layout changes, then reload the page to see the tabs."
+              : " The dashboard updates when you close this panel."));
+          });
+        })
+        .catch(function (err) {
+          say("");
+          fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+        })
+        .then(function () { submit.disabled = false; });
+    });
+
+    tabsAdmin = {
+      load: function () {
+        touched();
+        return fetch("/api/tabs", { headers: { Accept: "application/json" }, cache: "no-store" })
+          .then(function (r) {
+            if (r.status === 401) { reauth(); return; }
+            if (!r.ok) throw new Error("Couldn’t load the tabs (" + r.status + ").");
+            return r.json().then(take);
+          })
+          .catch(function (err) {
+            fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub to load the tabs." : err.message);
+          });
+      }
+    };
+  }
+
   function setupAdmin() {
     adminDlg = document.getElementById("admin-dialog");
     var form = dialogPart(adminDlg, "form");
@@ -1640,6 +2006,7 @@
     setupCaddy();
     setupTheme();
     setupAddons();
+    setupTabsAdmin();
     adminDlg.addEventListener("close", function () {
       // Show the change, unless an edit session is open.
       if (reloadOnClose && !state) window.location.reload();
@@ -1697,6 +2064,7 @@
     if (caddy) caddy.check();
     if (themeTab) themeTab.load();
     if (addonsTab) addonsTab.load();
+    if (tabsAdmin) tabsAdmin.load();
     var tab = adminDlg.querySelector('[role="tab"][aria-selected="true"]');
     if (tab && tab.id === "admin-tab-general") {
       input.focus();

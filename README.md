@@ -86,6 +86,15 @@ over the config file.
   (kept or removed like the Donetick token; `GET` only says
   `calendar_api_key_set`), and with it on the answer includes
   `calendar_check`
+- `GET /api/tabs`: the [Tabs](#tabs) add-on: `{"version", "enabled",
+  "default_tab", "tabs": [{"id", "name", "system", "cards"}]}`;
+  `PUT /api/tabs`: changes it. Every field is optional: `enabled`,
+  `default_tab` (a tab id), `tabs` (the complete list in order: existing
+  tabs as `{"id", "name"}`, new ones as `{"name"}`; a custom tab left out is
+  removed) and `version` (a stale one gets `409`). Bad input gets `400`.
+  Both need the admin session (`401` otherwise). In `PUT /api/layout`,
+  `"tabs": {"<host or custom/id>": "<tab id>"}` moves cards to other tabs,
+  and `POST /api/cards` takes a `tab`
 - `GET /api/addons/calendar?month=YYYY-MM&tz=Area/City`: one month of
   events from BeaconCal by local date, for the Time & Date calendar (see
   [Add-ons](#admin-panel)); `month` defaults to the current one, and
@@ -151,20 +160,27 @@ Two files in the same folder (`/data` in Docker):
     `addon_calendar_url`, `addon_calendar_api_key` (the BeaconCal API key,
     a secret too; schema version 10), `linkding_enabled` (default `0`),
     `linkding_url`, `linkding_token` (the Linkding API token, a secret),
-    `linkding_name` (default `Linkding`; schema version 11).
+    `linkding_name` (default `Linkding`; schema version 11),
+    `tabs_enabled` (default `0`), `default_caddy_tab` (the tab cards
+    without one of their own go to, new hosts from Caddy among them;
+    default `services`; schema version 12).
   - `services`: one row per host with `host` (the key), `name`,
     `group_name`, `sort_order`, `icon`, `description`, `url`, `hidden`,
     `rive_asset` (default empty), `rive_trigger` (default `hover`; replaced
     by `rive_loop` since schema version 9), `rive_loop` (default empty =
     follow the theme), `rive_enabled` (default `1`), `rive_state` (default
-    empty = `card`).
+    empty = `card`), `tab_id` (the card's tab; empty = the default tab).
   - `custom_cards`: one row per card added with **Add card**: `id` (a
     slug made from the title, such as `my-blog`), `title`, `url`,
     `group_name` (empty = the default group), `icon`, `description`,
     `sort_order`, `hidden` (`0` or `1`; the table is `STRICT`, which has no
     `BOOLEAN` type), and the same animation columns as `services`
-    (`rive_asset`, `rive_loop`, `rive_enabled`, `rive_state`). Saving these
-    rows never adds or removes a `services` row.
+    (`rive_asset`, `rive_loop`, `rive_enabled`, `rive_state`) and `tab_id`.
+    Saving these rows never adds or removes a `services` row.
+  - `tabs`: the [Tabs](#tabs) add-on's tabs: `id` (a slug such as `media`
+    or `kids-2`; the key), `name`, `sort_order` and `is_system` (`1` for
+    the built-in *Services* and *Bookmarks* tabs, which are seeded at
+    startup when missing and can't be removed).
 
   Older databases get the new columns and tables, with their defaults, at
   startup (schema version 9; a card that already had an animation keeps
@@ -432,11 +448,49 @@ the panel. These settings are in `dashboard.db`, and backups include them
     included, just as they can see the cards; turn it off if your
     bookmarks are private.
 - **Weather** is listed as *coming soon*.
+- **Tabs**: see [Tabs](#tabs) below; it has its own **Save tabs** button.
 
 Saving refreshes the dashboard when you close the panel. When every add-on
 is off, nothing is added to the page. The settings are in `dashboard.db` and
 in backups; restoring a backup made before Add-ons existed keeps the
 current ones.
+
+### Tabs
+
+The **Dashboard tabs** section of the Add-ons tab splits the dashboard into
+top-level tabs. It starts with two built-in tabs, **Services** and
+**Bookmarks**, and you can add your own (up to 24).
+
+- **Tabs** turns the tab bar on. While it's off, every visible card is on
+  one page as before; the tabs and each card's tab are kept for next time.
+- **Default tab for auto-generated (Caddy) cards** is where a site Caddy
+  reports for the first time goes, and any card you haven't moved to a tab.
+  Changing it doesn't move cards already on the dashboard: they're pinned
+  to the tab they were on, and only sites that appear from now on use the
+  new default.
+- The list renames tabs (names are required, at most 40 characters, and
+  can't repeat), reorders them with ↑ ↓, and **Remove**s custom tabs. A
+  removed tab's cards move to the default tab (to Services if the removed
+  tab was the default), so no card is ever lost. **Add tab** adds one; its
+  id is a slug of its name (`Media & TV` → `media-tv`, then `-2`, `-3`… if
+  it's taken).
+
+On the dashboard, the tab bar sits above the groups and shows how many cards
+each tab has. The tabs are plain links (`?tab=media`), so a tab can be
+bookmarked and they work without JavaScript; with it, they switch in place
+and the arrow keys move between them. A tab with no cards says how to fill
+it. **Search covers every tab**: while you type, the matches from all tabs
+are shown under each tab's name and each tab shows its number of matches;
+clicking a tab clears the search and opens it.
+
+In Edit mode, the same tab bar switches between tabs: you edit one tab's
+cards at a time. Each card has a **Tab** menu that moves it to another tab;
+↑ ↓, dragging and the group menu move cards within the open tab (groups are
+shared by all tabs, so a group shows on every tab that has cards in it).
+**+ New tab** adds a tab straight away, and **+ Add card** puts the new
+card on the open tab. Renaming, reordering and removing tabs is done in the
+Admin panel. Tab settings are in `dashboard.db` and in backups; restoring a
+backup from before tabs existed keeps the current tabs.
 
 For developers, `internal/addons` holds the add-on list and the extension
 point for weather: a `WeatherProvider` (`Weather(ctx) (WeatherStatus,
@@ -715,6 +769,8 @@ editing, cards don't open their links. In edit mode you can:
 - **Move a card** with its ↑ ↓ buttons, its group menu, or by dragging it.
   All of these work with the keyboard except dragging. **+ Add group** makes
   a new group.
+- **Move a card to another tab** with its **Tab** menu, while the
+  [Tabs](#tabs) add-on is on.
 - **Hide a card** with **Hide**. **Show hidden** lists hidden cards, plus
   hosts kept off the dashboard by `show_unconfigured = false`. **Unhide**
   puts a card back in the chosen group.
@@ -733,7 +789,7 @@ your edits.
 
 What a save writes, in one database transaction: the group order and, for
 each card, its group, position (10, 20, 30…), whether it's hidden, and its
-name, icon or animation if you changed them.
+name, icon, animation or tab if you changed them.
 
 What can go wrong:
 

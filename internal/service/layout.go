@@ -20,6 +20,9 @@ type Editor struct {
 	// and hosts without an entry when show_unconfigured is off.
 	Hidden  []Item `json:"hidden"`
 	Warning string `json:"warning,omitempty"`
+	// Tabs is set while the Tabs add-on is on; every card then has its
+	// Tab.
+	Tabs *TabsView `json:"tabs,omitempty"`
 }
 
 // BuildEditor returns the editor view for cfg and the discovered hosts.
@@ -66,6 +69,10 @@ func BuildEditor(cfg config.Config, version string, hosts []caddy.Host, discover
 	if ed.Hidden == nil {
 		ed.Hidden = []Item{}
 	}
+	if cfg.Tabs.Enabled {
+		v := tabsView(cfg, version, visible.Tabs)
+		ed.Tabs = &v
+	}
 	return ed
 }
 
@@ -89,6 +96,9 @@ type Layout struct {
 	// Rive sets the Rive animation of the given hosts' cards; an empty
 	// asset removes it.
 	Rive map[string]CardRive `json:"rive,omitempty"`
+	// Tabs moves the given hosts' cards to another tab (by id); ""
+	// puts a card back on the default tab.
+	Tabs map[string]string `json:"tabs,omitempty"`
 }
 
 // CardRive is a card's Rive animation: a .riv reference (see
@@ -276,6 +286,21 @@ func ApplyLayout(cfg *config.Config, l Layout, knownHost func(host string) bool,
 		setRive[h] = r
 	}
 
+	setTabs := map[string]string{}
+	for raw, tab := range l.Tabs {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if h == "" {
+			return invalid("empty service host")
+		}
+		if !known(h) {
+			return invalid("unknown service %q", h)
+		}
+		if tab != "" && !cfg.Tabs.Has(tab) {
+			return invalid("there's no tab %q (it may have been removed; reload the page)", tab)
+		}
+		setTabs[h] = tab
+	}
+
 	if err := cfg.RenameGroups(renames); err != nil {
 		return invalid("%v", err)
 	}
@@ -339,6 +364,20 @@ func ApplyLayout(cfg *config.Config, l Layout, knownHost func(host string) bool,
 			continue // nothing to remove
 		}
 		s.SetRive(cr)
+		cfg.Services[h] = s
+	}
+	for h, tab := range setTabs {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.Tab = tab
+			cfg.CustomCards[id] = c
+			continue
+		}
+		s, ok := cfg.Services[h]
+		if !ok && (tab == "" || !cfg.Defaults.ShowUnconfigured) {
+			continue // nothing to change, or it would show a card that's off
+		}
+		s.Tab = tab
 		cfg.Services[h] = s
 	}
 	for h, ref := range setIcons {

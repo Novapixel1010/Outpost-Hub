@@ -45,7 +45,10 @@ type Item struct {
 	Custom bool   `json:"custom,omitempty"`
 	ID     string `json:"id,omitempty"`
 	Domain string `json:"domain,omitempty"`
-	order  int
+	// Tab is the id of the tab the card is shown on, while the Tabs
+	// add-on is on (see config.Tabs.Resolve); "" otherwise.
+	Tab   string `json:"tab,omitempty"`
+	order int
 }
 
 // Group is a titled set of cards.
@@ -62,6 +65,19 @@ type Dashboard struct {
 	Built  time.Time `json:"built"`
 	// Warning describes a discovery failure; stale results may still be shown.
 	Warning string `json:"warning,omitempty"`
+	// Tabs is set while the Tabs add-on is on: every tab in order, each
+	// with the groups and cards on it. Groups still holds every card.
+	Tabs []TabView `json:"tabs,omitempty"`
+}
+
+// TabView is one tab of the dashboard and the cards on it, grouped as in
+// Dashboard.Groups.
+type TabView struct {
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	System bool    `json:"system"`
+	Count  int     `json:"count"`
+	Groups []Group `json:"groups"`
 }
 
 // Build combines discovery results with cfg.
@@ -91,6 +107,17 @@ func Build(cfg config.Config, hosts []caddy.Host, discoveryErr error) Dashboard 
 		items[config.CustomCardKey(id)] = customItem(id, c, defaultGroup)
 	}
 
+	if cfg.Tabs.Enabled {
+		for key, it := range items {
+			if it.Custom {
+				it.Tab = cfg.Tabs.Resolve(cfg.CustomCards[it.ID].Tab)
+			} else {
+				it.Tab = cfg.Tabs.Resolve(cfg.Services[key].Tab)
+			}
+			items[key] = it
+		}
+	}
+
 	byGroup := map[string][]Item{}
 	for _, it := range items {
 		byGroup[it.Group] = append(byGroup[it.Group], it)
@@ -113,7 +140,32 @@ func Build(cfg config.Config, hosts []caddy.Host, discoveryErr error) Dashboard 
 	if discoveryErr != nil {
 		d.Warning = discoveryErr.Error()
 	}
+	if cfg.Tabs.Enabled {
+		d.Tabs = tabViews(cfg.Tabs, d.Groups)
+	}
 	return d
+}
+
+// tabViews splits groups by tab, keeping the order of groups and cards.
+func tabViews(tabs config.Tabs, groups []Group) []TabView {
+	out := make([]TabView, 0, len(tabs.List))
+	for _, t := range tabs.List {
+		v := TabView{ID: t.ID, Name: t.Name, System: t.System, Groups: []Group{}}
+		for _, g := range groups {
+			var svcs []Item
+			for _, it := range g.Services {
+				if it.Tab == t.ID {
+					svcs = append(svcs, it)
+				}
+			}
+			if len(svcs) > 0 {
+				v.Groups = append(v.Groups, Group{Name: g.Name, Services: svcs})
+				v.Count += len(svcs)
+			}
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func apply(it Item, ov config.Service, defaultGroup string) Item {

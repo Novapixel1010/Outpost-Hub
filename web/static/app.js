@@ -120,6 +120,76 @@
     };
   }
 
+  // Tabs add-on: the tab links work as plain links (?tab=); here they
+  // switch panels in place. While searching, every tab's matches are
+  // shown under the tab's name, and each tab shows how many it has.
+  function setupTabs(onPick) {
+    var bar = document.querySelector(".dash-tabs");
+    if (!bar) return null;
+    var tabs = Array.prototype.slice.call(bar.querySelectorAll("[data-tab]"));
+    var panels = Array.prototype.slice.call(document.querySelectorAll("[data-tab-panel]"));
+    var active = (tabs.filter(function (t) { return t.getAttribute("aria-selected") === "true"; })[0] || tabs[0]).dataset.tab;
+    var searching = false;
+
+    function panel(id) {
+      for (var i = 0; i < panels.length; i++) if (panels[i].dataset.tabPanel === id) return panels[i];
+      return null;
+    }
+    function show() {
+      tabs.forEach(function (t) {
+        var on = t.dataset.tab === active;
+        t.classList.toggle("is-active", on);
+        t.setAttribute("aria-selected", on ? "true" : "false");
+        t.tabIndex = on ? 0 : -1;
+      });
+      if (!searching) panels.forEach(function (p) { p.hidden = p.dataset.tabPanel !== active; });
+    }
+    function pick(id, focus) {
+      active = id;
+      if (searching && onPick) onPick(); // leaving the search for one tab
+      show();
+      try { history.replaceState(null, "", "?tab=" + encodeURIComponent(id)); } catch (e) {}
+      if (focus) {
+        var t = tabs.filter(function (x) { return x.dataset.tab === id; })[0];
+        if (t) t.focus();
+      }
+    }
+    tabs.forEach(function (t, i) {
+      t.addEventListener("click", function (e) {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.button > 0) return; // new tab/window
+        e.preventDefault();
+        pick(t.dataset.tab, false);
+      });
+      t.addEventListener("keydown", function (e) {
+        var to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1
+          : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : null;
+        if (to === null) return;
+        e.preventDefault();
+        pick(tabs[(to + tabs.length) % tabs.length].dataset.tab, true);
+      });
+    });
+    return {
+      // filtered tells the tabs a search ran (q = "" when it was cleared).
+      filtered: function (q) {
+        searching = !!q;
+        bar.classList.toggle("is-searching", searching);
+        panels.forEach(function (p) {
+          var hits = p.querySelectorAll(".card:not([hidden])").length;
+          var t = tabs.filter(function (x) { return x.dataset.tab === p.dataset.tabPanel; })[0];
+          var count = t && t.querySelector('[data-role="count"]');
+          if (count) count.textContent = searching ? String(hits) : count.dataset.total;
+          if (t) t.classList.toggle("has-none", searching && !hits);
+          var title = p.querySelector('[data-role="panel-title"]');
+          if (title) title.hidden = !searching;
+          var empty = p.querySelector('[data-role="tab-empty"]');
+          if (empty) empty.hidden = searching;
+          p.hidden = searching ? !hits : p.dataset.tabPanel !== active;
+        });
+        if (!searching) show();
+      }
+    };
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     // Theme toggle.
     var btn = document.getElementById("theme");
@@ -141,6 +211,12 @@
     // Live search across cards.
     var input = document.getElementById("filter");
     var none = document.getElementById("no-match");
+    var tabs = setupTabs(function () {
+      // Picking a tab while searching clears the search.
+      if (!input || !input.value) return;
+      input.value = "";
+      input.dispatchEvent(new Event("input"));
+    });
     if (!input) return;
     var cards = Array.prototype.slice.call(document.querySelectorAll(".card"));
     var groups = Array.prototype.slice.call(document.querySelectorAll(".group"));
@@ -157,6 +233,7 @@
         g.hidden = !g.querySelector(".card:not([hidden])");
       });
       if (none) none.hidden = shown !== 0 || cards.length === 0 || !q;
+      if (tabs) tabs.filtered(q);
       if (bookmarks) bookmarks.search(input.value);
     });
     document.addEventListener("keydown", function (e) {

@@ -51,6 +51,8 @@ type Config struct {
 	// CustomCards are the link cards added in Edit mode, keyed by id
 	// (see CustomCard); kept in dashboard.db, not config.toml.
 	CustomCards map[string]CustomCard `toml:"-"`
+	// Tabs is the Tabs add-on (see Tabs); kept in dashboard.db.
+	Tabs Tabs `toml:"-"`
 }
 
 // Auth holds the admin password. The OUTPOST_ADMIN_PASSWORD_HASH and
@@ -121,6 +123,9 @@ type Service struct {
 	RiveDisabled bool `toml:"rive_disabled,omitempty"`
 	// RiveState names the state machine to play; "" = "card".
 	RiveState string `toml:"rive_state,omitempty"`
+	// Tab is the id of the tab the card is on (see Tabs); "" puts it on
+	// the default tab for discovered cards.
+	Tab string `toml:"tab,omitempty"`
 }
 
 // Default returns the configuration used when no file exists and as the
@@ -139,6 +144,7 @@ func Default() Config {
 		Theme:     DefaultTheme,
 		Addons:    Addons{ClockFormat: ClockAuto, LinkdingName: DefaultLinkdingName},
 		RiveTheme: DefaultRiveTheme,
+		Tabs:      DefaultTabs(),
 	}
 }
 
@@ -340,6 +346,9 @@ func (c *Config) Validate() error {
 		if err := s.Rive().validate(fmt.Sprintf("services.%q.", host)); err != nil {
 			return err
 		}
+		if err := validCardTab(fmt.Sprintf("services.%q", host), s.Tab); err != nil {
+			return err
+		}
 		if s.RiveTrigger != "" && !ValidRiveTrigger(s.RiveTrigger) {
 			return fmt.Errorf("services.%q.rive_trigger %q must be one of %s", host, s.RiveTrigger, strings.Join(RiveTriggers, ", "))
 		}
@@ -347,6 +356,11 @@ func (c *Config) Validate() error {
 	for id, card := range c.CustomCards {
 		if err := card.validate(id); err != nil {
 			return err
+		}
+	}
+	if len(c.Tabs.List) > 0 {
+		if err := c.Tabs.validate(); err != nil {
+			return fmt.Errorf("tabs: %w", err)
 		}
 	}
 	if c.Theme != "" && !ValidThemeSlug(c.Theme) {
@@ -451,6 +465,7 @@ func (c Config) Clone() Config {
 		out.SnowEnabled = &v
 	}
 	out.Defaults.GroupOrder = append([]string(nil), c.Defaults.GroupOrder...)
+	out.Tabs = c.Tabs.Clone()
 	out.Services = make(map[string]Service, len(c.Services))
 	for k, v := range c.Services {
 		out.Services[k] = v
