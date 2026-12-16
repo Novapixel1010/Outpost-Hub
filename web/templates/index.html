@@ -544,7 +544,17 @@
       <legend>Family roster</legend>
       <p class="field-hint">Each person gets a tile on the Tasks card with a progress ring (done today of what’s due today) and their Donetick points;
         tapping it shows their list, and tasks ticked off there are credited to them.
-        Find the user id in Donetick (Settings → Circle shows each member). Leave it 0 for someone without an account: they see unassigned tasks.</p>
+        Pick each person’s <b>Donetick account</b> (loaded from your circle and matched by name where it can be; check the highlighted ones):
+        a chore assigned to that account goes on their list and only they can tick it off, a chore assigned to no one can be ticked off by anyone,
+        and their points and today’s jobs come from it. <i>No Donetick account</i> means they only get unassigned tasks.
+        Without Donetick Plus the list can’t load, so type the user id instead (Donetick’s Settings → Circle shows each member).</p>
+      <p class="field-hint">Give each person <b>their own Donetick API token</b> (made in Donetick while signed in as them): their list is read and their chores ticked off with it, never with someone else’s. Their <b>4-digit PIN</b> is asked
+        for on the wall before a chore is ticked off or an event added; after 3 wrong PINs the pad rests for 10 seconds. Tokens and PINs are never shown
+        again once saved (PINs are kept only as a bcrypt hash) and never reach the wall display.</p>
+      <div class="big-dt-accounts">
+        <button type="button" class="btn btn-small" data-role="big-dt-accounts-load">Load Donetick accounts</button>
+        <span class="field-hint" data-role="big-dt-accounts-status" role="status"></span>
+      </div>
       <ul class="big-member-list" data-role="member-list" aria-label="Family members"></ul>
       <button type="button" class="btn btn-small" data-role="member-add">Add person</button>
     </fieldset>
@@ -582,14 +592,18 @@
         spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300">
     </label>
     <label class="field big-field">
-      <span>API token</span>
+      <span>Household token <span class="field-optional">(optional; reads Everyone’s list and points)</span></span>
       <input type="password" name="donetick_token" autocomplete="new-password" spellcheck="false" maxlength="512" aria-describedby="big-dt-token-hint">
     </label>
     <p id="big-dt-token-hint" class="field-hint">Sent to Donetick in the <code>secretkey</code> header, from this server only: never to the wall display.
-      For the people board give the token the <code>chores:read</code> and <code>circle:read</code> scopes (points and who did what today), plus
-      <code>chores:write</code> to tick tasks off.</p>
+      It fills the Everyone view and the people board. Ticking a chore off always uses that person’s own token from the roster
+      (General &amp; Roster), so Donetick credits them; without one, their tile says so instead of borrowing someone else’s.
+      Donetick only lets API tokens tick chores off and read circle points on a <b>Plus</b> account.</p>
     <button type="button" class="btn btn-small" data-role="big-dt-clear" hidden>Remove saved token</button>
     <p class="addon-check" data-role="big-dt-check" role="status" hidden></p>
+    <label class="check big-dt-unassigned"><input type="checkbox" name="show_unassigned" aria-describedby="big-dt-unassigned-hint"> <span>Show unassigned tasks</span></label>
+    <p id="big-dt-unassigned-hint" class="field-hint">Chores no one is assigned to in Donetick appear in Everyone’s list and on each person’s list,
+      and anyone on the roster can tick them off. Turn this off to show only chores assigned to someone.</p>
   </div>
 
   <div id="big-voice" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-voice" hidden>
@@ -622,14 +636,26 @@
   </div>
 
   <div id="big-soon" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-soon" hidden>
-    <p class="field-hint big-lead">Immich gives the screen its picture of the day. The calendar and house map hold their place with a <span class="tag">Coming soon</span> badge; their settings are kept for when they’re wired up.</p>
-    <section class="addon-card is-soon">
-      <p class="addon-name">Calendar (BeaconCal) <span class="tag">Coming soon</span></p>
+    <p class="field-hint big-lead">BeaconCal fills the Calendar card and Immich gives the screen its picture of the day. The house map holds its place with a <span class="tag">Coming soon</span> badge.</p>
+    <section class="addon-card">
+      <p class="addon-name">Calendar (BeaconCal)</p>
+      <p class="field-hint">BeaconCal’s events show on the Calendar card. Events added on the wall (with a PIN) go to the BeaconCal calendar you
+        choose below, and from there to your CalDAV calendar; that needs a BeaconCal API key with <b>Read &amp; Write</b> access (BeaconCal → Admin →
+        API Keys). Choose <i>Keep them in Outpost Hub</i> to store them here instead (and in Outpost Hub’s backups) with a read-only key.
+        Without BeaconCal the calendar still works with those.</p>
       <label class="field big-field"><span>BeaconCal address</span>
         <input type="url" name="beaconcal_url" placeholder="http://beaconcal:8081" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
       <label class="field big-field"><span>API key</span>
         <input type="password" name="beaconcal_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+      <label class="field big-field"><span>Calendar ids <span class="field-optional">(optional; blank shows every calendar)</span></span>
+        <input type="text" name="beaconcal_calendar_id" placeholder="3, 7" autocomplete="off" spellcheck="false" inputmode="numeric" maxlength="200"></label>
       <button type="button" class="btn btn-small" data-role="big-clear" data-token="beaconcal_token" hidden>Remove saved key</button>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Save events added on the wall to</span>
+          <select name="beaconcal_write_calendar_id" aria-describedby="big-bcal-status"><option value="0">Keep them in Outpost Hub</option></select></label>
+        <button type="button" class="btn btn-small" data-role="big-bcal-load">Load calendars</button>
+      </div>
+      <p class="field-hint" id="big-bcal-status" data-role="big-bcal-status" role="status"></p>
     </section>
     <section class="addon-card">
       <p class="addon-name">Picture of the day (Immich)</p>

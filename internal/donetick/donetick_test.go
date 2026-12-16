@@ -371,3 +371,23 @@ func TestBoard(t *testing.T) {
 		t.Fatalf("completedBy: %v %q", err, gotComplete)
 	}
 }
+
+func TestCompleteRefused(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"error":"User is not assigned to chore"}`:     "Ada isn't assigned",
+		`{"error":"Chore is out of completion window"}`: "too early",
+		`{"message":"Something else"}`:                  "didn't take that: Something else",
+		`not json`:                                      "Donetick didn't take that.",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(body))
+		}))
+		err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 7, 0)
+		srv.Close()
+		var refused *RefusedError
+		if !errors.As(err, &refused) || !strings.Contains(refused.Friendly("Ada"), want) {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}

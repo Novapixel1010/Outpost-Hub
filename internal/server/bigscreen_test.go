@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"github.com/novapixel1010/outpost-hub/internal/config"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,31 +11,62 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/novapixel1010/outpost-hub/internal/auth"
+	"github.com/novapixel1010/outpost-hub/internal/config"
 )
 
-var lastCompletedBy atomic.Value
+var lastCompletedBy, lastCompleteToken atomic.Value
+
+// Each person's own Donetick token sees some of the circle's chores: Ada's
+// sees 11, 13 and 14, Bo's 12, 13 and 14; the household token sees all.
+const (
+	adaToken = "ada-own-TOKEN-1"
+	boToken  = "bo-own-TOKEN-2"
+)
+
+var tokenSees = map[string]map[int]bool{
+	dtToken:  {11: true, 12: true, 13: true, 14: true},
+	adaToken: {11: true, 13: true, 14: true},
+	boToken:  {12: true, 13: true, 14: true},
+}
 
 // fakeBigScreenDonetick serves chores assigned to users 1 and 2 (and one
 // unassigned) and counts completions.
 func fakeBigScreenDonetick(t *testing.T, completed *atomic.Int64) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("secretkey") != dtToken {
+		tok := r.Header.Get("secretkey")
+		sees, ok := tokenSees[tok]
+		if !ok {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/eapi/v1/chore":
-			w.Write([]byte(`[
-			  {"id": 11, "name": "Feed the cat", "nextDueDate": "2020-01-01T08:00:00Z", "assignedTo": 1, "isActive": true},
-			  {"id": 12, "name": "Homework <b>", "nextDueDate": "2099-01-01T08:00:00Z", "assignedTo": 2, "isActive": true},
-			  {"id": 13, "name": "Dishes", "assignees": [{"userId": 1}, {"userId": 2}], "isActive": true},
-			  {"id": 14, "name": "Water plants", "isActive": true}
-			]`))
+			all := map[int]string{
+				11: `{"id": 11, "name": "Feed the cat", "nextDueDate": "2020-01-01T08:00:00Z", "assignedTo": 1, "isActive": true}`,
+				12: `{"id": 12, "name": "Homework <b>", "nextDueDate": "2099-01-01T08:00:00Z", "assignedTo": 2, "isActive": true}`,
+				13: `{"id": 13, "name": "Dishes", "assignees": [{"userId": 1}, {"userId": 2}], "isActive": true}`,
+				14: `{"id": 14, "name": "Water plants", "isActive": true}`,
+			}
+			var parts []string
+			for _, id := range []int{11, 12, 13, 14} {
+				if sees[id] {
+					parts = append(parts, all[id])
+				}
+			}
+			w.Write([]byte("[" + strings.Join(parts, ",") + "]"))
 		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/eapi/v1/chore/") && strings.HasSuffix(r.URL.Path, "/complete"):
+			if strings.HasSuffix(r.URL.Path, "/12/complete") {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":"Chore is out of completion window"}`))
+				return
+			}
 			completed.Add(1)
 			lastCompletedBy.Store(r.URL.Query().Get("completedBy"))
+			lastCompleteToken.Store(tok)
 			w.Write([]byte(`{}`))
 		case r.Method == "GET" && r.URL.Path == "/eapi/v1/circle/members":
 			w.Write([]byte(`{"res":[{"userId":1,"displayName":"Ada L","points":50,"pointsRedeemed":8},{"userId":2,"displayName":"Bo","points":3}]}`))
@@ -208,13 +238,14 @@ func TestBigScreenTasks(t *testing.T) {
 
 	// Without any Donetick: "unconfigured", not an error.
 	var res struct {
-		Status string          `json:"status"`
-		Error  string          `json:"error"`
-		Total  int             `json:"total"`
-		Tasks  []bigScreenTask `json:"tasks"`
+		Status  string          `json:"status"`
+		Error   string          `json:"error"`
+		Message string          `json:"message"`
+		Total   int             `json:"total"`
+		Tasks   []bigScreenTask `json:"tasks"`
 	}
 	get := func(path string, cookies ...*http.Cookie) int {
-		res.Status, res.Error, res.Tasks = "", "", nil
+		res.Status, res.Error, res.Message, res.Tasks = "", "", "", nil
 		rec := send(onLAN(s), "GET", path, "", "", cookies...)
 		json.Unmarshal(rec.Body.Bytes(), &res)
 		return rec.Code
@@ -222,21 +253,76 @@ func TestBigScreenTasks(t *testing.T) {
 	if get("/api/big-screen/tasks"); res.Status != "unconfigured" {
 		t.Fatalf("unconfigured: %+v", res)
 	}
-	// It falls back to the main Donetick add-on's settings.
+	// It falls back to the main Donetick add-on's address and token (the
+	// household token: it only reads).
 	if rec := putAddons(s, `{"donetick_url":"`+dt.URL+`","donetick_token":"`+dtToken+`"}`); rec.Code != 200 {
 		t.Fatal(rec.Body)
 	}
 	if get("/api/big-screen/tasks"); res.Status != "ok" || len(res.Tasks) != 4 {
 		t.Fatalf("fallback: %+v", res)
 	}
-	if res.Tasks[0].ID != 11 || !res.Tasks[0].Overdue || res.Tasks[0].Who != "Ada" || res.Tasks[0].WhoColor != "#112233" {
+	if res.Tasks[0].ID != 11 || !res.Tasks[0].Overdue || res.Tasks[0].Who != "Ada" || res.Tasks[0].WhoID != "ada" || res.Tasks[0].WhoColor != "#112233" {
 		t.Fatalf("first task: %+v", res.Tasks[0])
 	}
+	// Without their own token, a person's list says so rather than
+	// borrowing anyone else's.
+	if get("/api/big-screen/tasks?member=ada"); res.Status != "no_token" || !strings.Contains(res.Message, "Ada doesn't have a Donetick token") || len(res.Tasks) != 0 {
+		t.Fatalf("no token: %+v", res)
+	}
+
+	// Each person's own token and PIN.
+	if rec := putBigScreen(s, `{"members":[
+		{"id":"ada","name":"Ada","donetick_user_id":1,"color":"#112233","donetick_token":"`+adaToken+`","pin":"1234"},
+		{"id":"bo","name":"Bo","donetick_user_id":2,"donetick_token":"`+boToken+`","pin":"0007"},
+		{"id":"guest","name":"Guest"}]}`); rec.Code != 200 {
+		t.Fatal(rec.Body)
+	} else if body := rec.Body.String(); strings.Contains(body, adaToken) || strings.Contains(body, "1234") || strings.Contains(body, "$2") ||
+		!strings.Contains(body, `"pin_set": true`) || !strings.Contains(body, `"donetick_token_set": true`) {
+		t.Fatalf("settings show a secret, or don't say it's set: %s", body)
+	}
+	b := db.Get().BigScreen
+	if b.Members[0].DonetickToken != adaToken || bcrypt.CompareHashAndPassword([]byte(b.Members[0].PinHash), []byte("1234")) != nil || strings.Contains(b.Members[0].PinHash, "1234") {
+		t.Fatalf("stored: %v", b.Members[0].PinHash)
+	}
+	// Saving the roster again without the secrets keeps them.
+	if rec := putBigScreen(s, `{"members":[{"id":"ada","name":"Ada","donetick_user_id":1,"color":"#112233"},
+		{"id":"bo","name":"Bo","donetick_user_id":2,"donetick_token":"`+boToken+`"},{"id":"guest","name":"Guest"}]}`); rec.Code != 200 {
+		t.Fatal(rec.Body)
+	}
+	if b := db.Get().BigScreen; b.Members[0].DonetickToken != adaToken || b.Members[0].PinHash == "" || b.Members[1].PinHash == "" {
+		t.Fatal("secrets lost on a save without them")
+	}
+	// Two people can't share a Donetick account.
+	if rec := putBigScreen(s, `{"members":[{"id":"ada","name":"Ada","donetick_user_id":1},{"id":"bo","name":"Bo","donetick_user_id":1},{"id":"guest","name":"Guest"}]}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "same Donetick account") {
+		t.Errorf("shared account: %d %s", rec.Code, rec.Body)
+	}
+	if b := db.Get().BigScreen; b.Members[1].DonetickUserID != 2 {
+		t.Fatal("a refused save changed the roster")
+	}
+	// The roster's account picker: admin only, ids and names, no token.
+	if c := send(s, "POST", "/api/big-screen/donetick/members", "application/json", `{}`).Code; c != 401 {
+		t.Errorf("anonymous account list: %d", c)
+	}
+	if rec := send(s, "POST", "/api/big-screen/donetick/members", "application/json", `{}`, signedIn()); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), `"name": "Ada L"`) || !strings.Contains(rec.Body.String(), `"id": 2`) ||
+		strings.Contains(rec.Body.String(), adaToken) || strings.Contains(rec.Body.String(), dtToken) || strings.Contains(rec.Body.String(), "points") {
+		t.Errorf("account list: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send(s, "POST", "/api/big-screen/donetick/members", "application/json", `{"donetick_token":"not-a-real-token"}`, signedIn()); rec.Code != 502 || !strings.Contains(rec.Body.String(), "Plus") {
+		t.Errorf("refused token: %d %s", rec.Code, rec.Body)
+	}
+	if c := send(s, "POST", "/api/big-screen/donetick/members", "text/plain", `{}`, signedIn()).Code; c != 415 {
+		t.Errorf("form post: %d", c)
+	}
+	for _, bad := range []string{`"pin":"12345"`, `"pin":"12a4"`, `"pin":" 12"`} {
+		if rec := putBigScreen(s, `{"members":[{"id":"ada","name":"Ada",`+bad+`}]}`); rec.Code != 400 {
+			t.Errorf("PIN %s: %d", bad, rec.Code)
+		}
+	}
 	for path, want := range map[string][]int64{
-		"/api/big-screen/tasks?member=all":   {11, 12, 13, 14},
-		"/api/big-screen/tasks?member=ada":   {11, 13},
-		"/api/big-screen/tasks?member=bo":    {12, 13},
-		"/api/big-screen/tasks?member=guest": {14},
+		"/api/big-screen/tasks?member=all": {11, 12, 13, 14},
+		"/api/big-screen/tasks?member=ada": {11, 13, 14},
+		"/api/big-screen/tasks?member=bo":  {12, 13, 14},
 	} {
 		if get(path); res.Status != "ok" || len(res.Tasks) != len(want) {
 			t.Errorf("%s: %+v", path, res)
@@ -248,42 +334,113 @@ func TestBigScreenTasks(t *testing.T) {
 			}
 		}
 	}
+	// Who can tick it off follows Donetick's assignment; no one assigned
+	// means anyone with a token.
+	get("/api/big-screen/tasks")
+	for i, want := range [][]string{{"ada"}, {"bo"}, {"ada", "bo"}, {"ada", "bo"}} {
+		if got := res.Tasks[i].Members; strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("who can tick off %s: %v, want %v", res.Tasks[i].Name, got, want)
+		}
+	}
+	// Hiding unassigned chores takes them off every list.
+	if rec := putBigScreen(s, `{"show_unassigned":false}`); rec.Code != 200 {
+		t.Fatal(rec.Body)
+	}
+	for path, want := range map[string]int{"/api/big-screen/tasks": 3, "/api/big-screen/tasks?member=ada": 2, "/api/big-screen/tasks?member=bo": 2} {
+		if get(path); len(res.Tasks) != want {
+			t.Errorf("%s with unassigned hidden: %+v", path, res.Tasks)
+		}
+		for _, tk := range res.Tasks {
+			if tk.ID == 14 {
+				t.Errorf("%s still lists the unassigned chore", path)
+			}
+		}
+	}
+	if rec := putBigScreen(s, `{"show_unassigned":true}`); rec.Code != 200 {
+		t.Fatal(rec.Body)
+	}
+	if get("/api/big-screen/tasks?member=guest"); res.Status != "no_token" {
+		t.Errorf("guest: %+v", res)
+	}
 	if code := get("/api/big-screen/tasks?member=nobody"); code != 404 {
 		t.Errorf("unknown member: %d", code)
 	}
 
-	// Completing: same-origin JSON only, known ids only.
-	post := func(path, ctype string, h map[string]string) int {
-		req := httptest.NewRequest("POST", path, strings.NewReader(`{}`))
-		if ctype != "" {
-			req.Header.Set("Content-Type", ctype)
-		}
+	// Completing: same-origin JSON, the right PIN, a chore on that
+	// person's own list; Donetick is told with their own token.
+	post := func(body string, h map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/big-screen/tasks/complete", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
 		for k, v := range h {
 			req.Header.Set(k, v)
 		}
 		rec := httptest.NewRecorder()
 		onLAN(s).ServeHTTP(rec, req)
-		return rec.Code
+		return rec
 	}
-	if c := post("/api/big-screen/tasks/11/complete", "text/plain", nil); c != 415 {
+	if c := post(`{"member_id":"ada","chore_id":11,"pin":"1234"}`, map[string]string{"Content-Type": "text/plain"}).Code; c != 415 {
 		t.Errorf("form post: %d", c)
 	}
-	if c := post("/api/big-screen/tasks/11/complete", "application/json", map[string]string{"Origin": "https://evil.example"}); c != 403 {
+	if c := post(`{"member_id":"ada","chore_id":11,"pin":"1234"}`, map[string]string{"Origin": "https://evil.example"}).Code; c != 403 {
 		t.Errorf("cross-origin: %d", c)
 	}
-	if c := post("/api/big-screen/tasks/999/complete", "application/json", nil); c != 404 {
-		t.Errorf("unknown task: %d", c)
+	if c := post(`{"member_id":"ada","chore_id":11,"pin":"1234","extra":1}`, nil).Code; c != 400 {
+		t.Errorf("unknown field: %d", c)
 	}
-	if c := post("/api/big-screen/tasks/abc/complete", "application/json", nil); c != 400 {
-		t.Errorf("bad id: %d", c)
+	if c := post(`{"member_id":"guest","chore_id":14,"pin":"1234"}`, nil); c.Code != 409 || !strings.Contains(c.Body.String(), "no_token") {
+		t.Errorf("no token: %d %s", c.Code, c.Body)
+	}
+	if c := post(`{"member_id":"nobody","chore_id":11,"pin":"1234"}`, nil).Code; c != 404 {
+		t.Errorf("unknown member: %d", c)
+	}
+	if c := post(`{"member_id":"ada","chore_id":11,"pin":"12"}`, nil).Code; c != 400 {
+		t.Errorf("short PIN: %d", c)
+	}
+	// Three wrong PINs rest the pad for 10 seconds, whatever is typed.
+	var refusal struct {
+		Code    string `json:"code"`
+		Left    int    `json:"attempts_left"`
+		RetryIn int    `json:"retry_in"`
+	}
+	for i, want := range []int{403, 403, 429, 429} {
+		rec := post(`{"member_id":"ada","chore_id":11,"pin":"9999"}`, nil)
+		refusal = struct {
+			Code    string `json:"code"`
+			Left    int    `json:"attempts_left"`
+			RetryIn int    `json:"retry_in"`
+		}{}
+		json.Unmarshal(rec.Body.Bytes(), &refusal)
+		if rec.Code != want || (i == 0 && (refusal.Code != "wrong_pin" || refusal.Left != 2)) || (i >= 2 && (refusal.Code != "locked" || refusal.RetryIn < 9 || refusal.RetryIn > 10)) {
+			t.Fatalf("wrong PIN %d: %d %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	if c := post(`{"member_id":"ada","chore_id":11,"pin":"1234"}`, nil).Code; c != 429 {
+		t.Fatalf("the right PIN while resting: %d", c)
+	}
+	if c := post(`{"member_id":"bo","chore_id":12,"pin":"1111"}`, nil).Code; c != 403 {
+		t.Fatalf("Bo's pad isn't Ada's: %d", c)
 	}
 	if completed.Load() != 0 {
 		t.Fatal("a refused request completed a task")
 	}
+	s.big.pins.now = func() time.Time { return time.Now().Add(pinLockout + time.Second) }
+	// Chore 11 is assigned to Ada in Donetick, so Bo can't tick it off.
+	if c := post(`{"member_id":"bo","chore_id":11,"pin":"0007"}`, nil).Code; c != 403 {
+		t.Errorf("someone else's chore: %d", c)
+	}
+	if c := post(`{"member_id":"bo","chore_id":999,"pin":"0007"}`, nil).Code; c != 404 {
+		t.Errorf("unknown chore: %d", c)
+	}
 	ch, _, cancel, _ := s.big.hub.Subscribe()
 	defer cancel()
-	if c := post("/api/big-screen/tasks/11/complete", "application/json", nil); c != 200 || completed.Load() != 1 {
-		t.Fatalf("complete: %d %d", c, completed.Load())
+	if rec := post(`{"member_id":"ada","chore_id":11,"pin":"1234"}`, nil); rec.Code != 200 || completed.Load() != 1 {
+		t.Fatalf("complete: %d %s %d", rec.Code, rec.Body, completed.Load())
+	}
+	if tok, _ := lastCompleteToken.Load().(string); tok != adaToken {
+		t.Fatalf("completed with %q, not Ada's own token", tok)
+	}
+	if got, _ := lastCompletedBy.Load().(string); got != "" {
+		t.Errorf("sent completedBy=%q; the token's own account is credited", got)
 	}
 	select {
 	case msg := <-ch:
@@ -293,30 +450,25 @@ func TestBigScreenTasks(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("no refresh broadcast")
 	}
-	if c := post("/api/big-screen/tasks/12/complete", "application/json", nil); c != 429 {
+	if c := post(`{"member_id":"ada","chore_id":13,"pin":"1234"}`, nil).Code; c != 429 {
 		t.Errorf("second complete straight away: %d", c)
 	}
-	if got, _ := lastCompletedBy.Load().(string); got != "1" {
-		t.Errorf("credited to %q, want the assignee 1", got)
-	}
-	// Ticked off from Bo's list: Bo gets the credit for a shared chore.
 	time.Sleep(completeGap)
-	postBody := func(path, body string) int {
-		req := httptest.NewRequest("POST", path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		onLAN(s).ServeHTTP(rec, req)
-		return rec.Code
-	}
-	if c := postBody("/api/big-screen/tasks/13/complete", `{"member":"bo"}`); c != 200 {
+	if c := post(`{"member_id":"bo","chore_id":13,"pin":"0007"}`, nil).Code; c != 200 {
 		t.Fatalf("complete for bo: %d", c)
 	}
-	if got, _ := lastCompletedBy.Load().(string); got != "2" {
-		t.Errorf("credited to %q, want Bo (2)", got)
+	if tok, _ := lastCompleteToken.Load().(string); tok != boToken {
+		t.Errorf("completed with %q, not Bo's own token", tok)
 	}
+	// Anyone may tick off a chore no one is assigned (14).
 	time.Sleep(completeGap)
-	if c := postBody("/api/big-screen/tasks/13/complete", `{"member":"nobody"}`); c != 404 {
-		t.Errorf("unknown member: %d", c)
+	if c := post(`{"member_id":"ada","chore_id":14,"pin":"1234"}`, nil).Code; c != 200 {
+		t.Errorf("unassigned chore: %d", c)
+	}
+	// Donetick's own refusal reaches the pad in plain words.
+	time.Sleep(completeGap)
+	if rec := post(`{"member_id":"bo","chore_id":12,"pin":"0007"}`, nil); rec.Code != 409 || !strings.Contains(rec.Body.String(), "too early") {
+		t.Errorf("refused by Donetick: %d %s", rec.Code, rec.Body)
 	}
 
 	// The people board: open/due/done counts and spendable points.
@@ -343,7 +495,8 @@ func TestBigScreenTasks(t *testing.T) {
 	}
 
 	// Errors: details only for the admin, and the token never shows.
-	putBigScreen(s, `{"donetick_url":"`+dt.URL+`","donetick_token":"wrong-token"}`)
+	putBigScreen(s, `{"donetick_url":"`+dt.URL+`","donetick_token":"wrong-token","members":[
+		{"id":"ada","name":"Ada","donetick_user_id":1,"donetick_token":"wrong-ada"},{"id":"bo","name":"Bo","donetick_user_id":2,"donetick_token":""}]}`)
 	deadline := time.Now().Add(3 * time.Second)
 	for get("/api/big-screen/tasks"); res.Status != "error" && time.Now().Before(deadline); get("/api/big-screen/tasks") {
 		time.Sleep(50 * time.Millisecond)
@@ -351,7 +504,7 @@ func TestBigScreenTasks(t *testing.T) {
 	if res.Status != "error" || res.Error != "" {
 		t.Fatalf("anonymous error: %+v", res)
 	}
-	if get("/api/big-screen/tasks", signedIn()); res.Status != "error" || res.Error == "" || strings.Contains(res.Error, "wrong-token") {
+	if get("/api/big-screen/tasks", signedIn()); res.Status != "error" || !strings.Contains(res.Error, "Ada's token") || strings.Contains(res.Error, "wrong-") {
 		t.Fatalf("admin error: %+v", res)
 	}
 	_ = db

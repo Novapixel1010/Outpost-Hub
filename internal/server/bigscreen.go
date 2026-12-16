@@ -9,18 +9,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/novapixel1010/outpost-hub/internal/auth"
+	"github.com/novapixel1010/outpost-hub/internal/beaconcal"
 	"github.com/novapixel1010/outpost-hub/internal/bigscreen"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/donetick"
@@ -60,6 +58,11 @@ type bigScreen struct {
 	photo *photoOfDay
 	talk  *http.Client
 	limit limiter
+	// caches holds a task list per address and token (each person's own).
+	caches   map[[32]byte]*donetick.Cache
+	cachesMu sync.Mutex
+	pins     pinGuard
+	cal      *calendarCache
 	// done is closed when the server shuts down, ending event streams.
 	done     chan struct{}
 	doneOnce sync.Once
@@ -73,6 +76,7 @@ func newBigScreen(onError func(base string, err error)) *bigScreen {
 		tasks: c,
 		board: donetick.NewBoardCache(c.Client),
 		photo: newPhotoOfDay(),
+		cal:   newCalendarCache(),
 		talk:  &http.Client{Timeout: talkTimeout},
 		done:  make(chan struct{}),
 	}
@@ -129,7 +133,7 @@ type bigScreenPage struct {
 	SignedIn bool
 	Version  string
 	Title    string
-	Members  []config.Member
+	Members  []wallMember
 	// VoiceWS is the voice assistant's state feed, Talk whether the Talk
 	// button can ask the AI endpoint.
 	VoiceWS string
@@ -142,6 +146,13 @@ type bigScreenPage struct {
 	// ShowNote shows The Note; Photo is whether an Immich album is chosen
 	// (the picture of the day).
 	ShowNote, Photo bool
+}
+
+// wallMember is what the public page knows of a roster member: never
+// their Donetick token or PIN hash, only whether each is set.
+type wallMember struct {
+	ID, Name, Color string
+	PIN, Tasks      bool
 }
 
 // wsHost is what a WebSocket host may look like in the page's CSP.
@@ -174,12 +185,16 @@ func (s *Server) handleBigScreen(w http.ResponseWriter, r *http.Request) {
 	}
 	ws := ""
 	if b.Enabled {
-		page.Members = b.Members
+		anyToken := token != ""
+		for _, m := range b.Members {
+			page.Members = append(page.Members, wallMember{ID: m.ID, Name: m.Name, Color: m.Color, PIN: m.HasPIN(), Tasks: m.DonetickToken != ""})
+			anyToken = anyToken || m.DonetickToken != ""
+		}
 		page.Talk = b.AIEndpointURL != ""
 		page.Newspaper = b.NewspaperMinutes
 		page.ShowNote = b.ShowNote
 		_, page.Photo = s.big.photo.immichClient(b)
-		page.Tasks = base != "" && token != ""
+		page.Tasks = base != "" && anyToken
 		page.ShowCalendar, page.ShowPhotos, page.ShowMap, page.ShowTimers = b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers
 		if ws = wsOrigin(b.VoiceWSURL); ws != "" {
 			page.VoiceWS = b.VoiceWSURL
@@ -204,19 +219,6 @@ func (s *Server) handleBigScreen(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Tasks ---------------------------------------------------------------
-
-type bigScreenTask struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Due      string `json:"due,omitempty"` // RFC 3339
-	DueLabel string `json:"due_label,omitempty"`
-	Overdue  bool   `json:"overdue"`
-	Priority int    `json:"priority,omitempty"`
-	// Who is the roster member it's assigned to ("" when no one is, or
-	// they aren't on the roster), with their colour.
-	Who      string `json:"who,omitempty"`
-	WhoColor string `json:"who_color,omitempty"`
-}
 
 // bigScreenPerson is one roster member's tile on the people board.
 type bigScreenPerson struct {
@@ -284,207 +286,45 @@ func bigScreenPeople(roster []config.Member, tasks []donetick.Task, board doneti
 	return out
 }
 
-// handleBigScreenTasks lists Donetick tasks for ?member= (a roster id, or
-// "all"/nothing for everyone). status is "ok", "unconfigured", "loading"
-// or "error"; the error's details are only for the signed-in admin.
-func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	cfg := s.db.Get()
-	b := cfg.BigScreen
-	if !b.Enabled {
-		writeError(w, http.StatusNotFound, "The Big Screen is turned off.")
-		return
-	}
-	if !s.wallAllowed(r, b, true) {
-		writeError(w, http.StatusForbidden, wallRefused)
-		return
-	}
-	var member *config.Member
-	if id := r.URL.Query().Get("member"); id != "" && id != "all" {
-		for i := range b.Members {
-			if b.Members[i].ID == id {
-				member = &b.Members[i]
-			}
-		}
-		if member == nil {
-			writeError(w, http.StatusNotFound, "There's no one with that id on the roster.")
-			return
-		}
-	}
-	res := map[string]any{"member": "all", "tasks": []bigScreenTask{}}
-	if member != nil {
-		res["member"] = member.ID
-	}
-	base, token, _ := bigScreenDonetick(cfg)
-	if base == "" || token == "" {
-		res["status"] = "unconfigured"
-		writeJSON(w, http.StatusOK, res)
-		return
-	}
-	tasks, err, ok := s.big.tasks.Top(r.Context(), base, token, bigScreenTaskWait)
-	switch {
-	case err != nil:
-		res["status"] = "error"
-		if s.auth.Authenticated(r) {
-			res["error"] = err.Error()
-		}
-		writeJSON(w, http.StatusOK, res)
-		return
-	case !ok:
-		res["status"] = "loading"
-		writeJSON(w, http.StatusOK, res)
-		return
-	}
-	now := time.Now()
-	board := s.big.board.Get(r.Context(), base, token)
-	res["people"] = bigScreenPeople(b.Members, tasks, board, now)
-	res["done_today"] = len(board.Done)
-	if s.auth.Authenticated(r) {
-		var notes []string
-		if board.MembersErr != nil {
-			notes = append(notes, "points: "+board.MembersErr.Error()+" (the token needs circle:read)")
-		}
-		if board.DoneErr != nil {
-			notes = append(notes, "done today: "+board.DoneErr.Error()+" (the token needs chores:read)")
-		}
-		if len(notes) > 0 {
-			res["board_error"] = strings.Join(notes, "; ")
-		}
-	}
-	who := map[int64]config.Member{}
-	for _, m := range b.Members {
-		if m.DonetickUserID > 0 {
-			who[m.DonetickUserID] = m
-		}
-	}
-	var picked []donetick.Task
-	for _, t := range tasks {
-		if member == nil || taskFor(t, member.DonetickUserID) {
-			picked = append(picked, t)
-		}
-	}
-	// Soonest first: overdue chores at the top, undated ones last.
-	sort.SliceStable(picked, func(i, j int) bool {
-		a, b := picked[i], picked[j]
-		if a.Due.IsZero() != b.Due.IsZero() {
-			return !a.Due.IsZero()
-		}
-		return a.Due.Before(b.Due)
-	})
-	res["total"] = len(picked)
-	if len(picked) > bigScreenTasksShown {
-		picked = picked[:bigScreenTasksShown]
-	}
-	out := make([]bigScreenTask, 0, len(picked))
-	for _, t := range picked {
-		it := bigScreenTask{ID: t.ID, Name: t.Name, Priority: t.Priority}
-		if !t.Due.IsZero() {
-			due := t.Due.In(now.Location())
-			it.Due, it.Overdue, it.DueLabel = due.Format(time.RFC3339), due.Before(now), dueLabel(due, now)
-		}
-		if m, ok := who[t.AssignedTo]; ok && t.AssignedTo != 0 {
-			it.Who, it.WhoColor = m.Name, m.Color
-		}
-		out = append(out, it)
-	}
-	res["status"], res["tasks"] = "ok", out
-	writeJSON(w, http.StatusOK, res)
-}
-
 // taskFor reports whether t is the Donetick user uid's; uid 0 (a roster
 // member without a Donetick account) gets the tasks no one is assigned.
 func taskFor(t donetick.Task, uid int64) bool {
 	if uid == 0 {
-		return t.AssignedTo == 0 && len(t.Assignees) == 0
+		return unassigned(t)
 	}
 	return t.For(uid)
 }
 
-// handleBigScreenComplete marks a task done from the wall display. Like
-// the page, it doesn't need signing in, but it must come from the page
-// itself (same origin, JSON) and name a task the display is showing.
-func (s *Server) handleBigScreenComplete(w http.ResponseWriter, r *http.Request) {
-	if err := checkSameOrigin(r); err != nil {
-		writeError(w, http.StatusForbidden, err.Error())
-		return
+// unassigned reports whether no one is assigned t in Donetick.
+func unassigned(t donetick.Task) bool {
+	return t.AssignedTo == 0 && len(t.Assignees) == 0
+}
+
+// onListOf reports whether t belongs on someone's own list: theirs in
+// Donetick, or (when the wall shows them) one no one is assigned.
+func onListOf(t donetick.Task, uid int64, showUnassigned bool) bool {
+	if unassigned(t) {
+		return showUnassigned
 	}
-	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "expected application/json")
-		return
-	}
-	cfg := s.db.Get()
-	if !cfg.BigScreen.Enabled {
-		writeError(w, http.StatusNotFound, "The Big Screen is turned off.")
-		return
-	}
-	if !s.wallAllowed(r, cfg.BigScreen, true) {
-		writeError(w, http.StatusForbidden, wallRefused)
-		return
-	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "That isn't a task id.")
-		return
-	}
-	base, token, _ := bigScreenDonetick(cfg)
-	if base == "" || token == "" {
-		writeError(w, http.StatusConflict, "Donetick isn't set up for the Big Screen.")
-		return
-	}
-	var in struct {
-		Member string `json:"member"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
-		return
-	}
-	var by *config.Member
-	if in.Member != "" && in.Member != "all" {
-		for i := range cfg.BigScreen.Members {
-			if cfg.BigScreen.Members[i].ID == in.Member {
-				by = &cfg.BigScreen.Members[i]
-			}
-		}
-		if by == nil {
-			writeError(w, http.StatusNotFound, "There's no one with that id on the roster.")
-			return
+	return uid > 0 && t.For(uid)
+}
+
+// mayComplete reports whether m may tick t off from the wall: the chore is
+// assigned to their Donetick account, or to no one at all.
+func mayComplete(t donetick.Task, m config.Member) bool {
+	return unassigned(t) || (m.DonetickUserID > 0 && t.For(m.DonetickUserID))
+}
+
+// whoCan lists the roster ids that may tick t off: everyone it's assigned
+// to who has a token, or everyone with a token when no one is assigned.
+func whoCan(t donetick.Task, roster []config.Member) []string {
+	out := []string{}
+	for _, m := range roster {
+		if m.DonetickToken != "" && mayComplete(t, m) {
+			out = append(out, m.ID)
 		}
 	}
-	tasks, _, ok := s.big.tasks.Top(r.Context(), base, token, bigScreenTaskWait)
-	var task *donetick.Task
-	for i := range tasks {
-		if tasks[i].ID == id {
-			task = &tasks[i]
-		}
-	}
-	if !ok || task == nil {
-		writeError(w, http.StatusNotFound, "That task isn't on the list any more.")
-		return
-	}
-	if !s.big.limit.allow("complete "+auth.ClientKey(r), completeGap) {
-		writeError(w, http.StatusTooManyRequests, "One moment…")
-		return
-	}
-	// Credit whoever's list it was ticked off from, else its assignee.
-	completedBy := task.AssignedTo
-	if by != nil && by.DonetickUserID > 0 {
-		completedBy = by.DonetickUserID
-	}
-	if err := donetick.Complete(r.Context(), s.big.tasks.Client, base, token, id, completedBy); err != nil {
-		s.log.Warn("big screen: couldn't complete a task", "url", base, "task", id, "err", err)
-		msg := "Donetick didn't take that. Try again in a moment."
-		if s.auth.Authenticated(r) {
-			msg += " (" + err.Error() + ")"
-		}
-		writeError(w, http.StatusBadGateway, msg)
-		return
-	}
-	s.log.Info("big screen: task completed", "task", id, "by", completedBy)
-	s.big.tasks.Forget()
-	s.big.board.Forget()
-	// Other displays reload their list too.
-	_, _ = s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "tasks"})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	return out
 }
 
 // --- Live events ---------------------------------------------------------
@@ -590,7 +430,10 @@ func (s *Server) handleVoiceWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ev.Type == "refresh" && ev.Target == "tasks" {
-		s.big.tasks.Forget()
+		s.big.forgetTasks()
+	}
+	if ev.Type == "refresh" && ev.Target == "calendar" {
+		s.big.cal.forget()
 	}
 	s.log.Info("big screen: voice webhook", "action", a.Action, "displays", s.big.hub.Subscribers())
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "event": ev, "displays": s.big.hub.Subscribers()})
@@ -651,39 +494,46 @@ func (s *Server) handleVoiceTalk(w http.ResponseWriter, r *http.Request) {
 func (s *Server) bigScreenSettings(r *http.Request, cfg config.Config) map[string]any {
 	b := cfg.BigScreen
 	_, _, shared := bigScreenDonetick(cfg)
-	members := b.Members
-	if members == nil {
-		members = []config.Member{}
+	// Each person's token and PIN are only ever reported as set or not.
+	members := make([]map[string]any, 0, len(b.Members))
+	for _, m := range b.Members {
+		members = append(members, map[string]any{
+			"id": m.ID, "name": m.Name, "donetick_user_id": m.DonetickUserID, "color": m.Color,
+			"donetick_token_set": m.DonetickToken != "", "pin_set": m.HasPIN(),
+		})
 	}
 	return map[string]any{
-		"enabled":                  b.Enabled,
-		"title":                    b.Title,
-		"default_title":            config.DefaultBigScreenTitle,
-		"donetick_url":             b.DonetickURL,
-		"donetick_token_set":       b.DonetickToken != "",
-		"uses_main_donetick":       shared,
-		"main_donetick_configured": cfg.Addons.DonetickURL != "" && cfg.Addons.DonetickToken != "",
-		"members":                  members,
-		"max_members":              config.MaxMembers,
-		"voice_ws_url":             b.VoiceWSURL,
-		"voice_webhook_token_set":  b.VoiceWebhookToken != "",
-		"ai_endpoint_url":          b.AIEndpointURL,
-		"beaconcal_url":            b.BeaconCalURL,
-		"beaconcal_token_set":      b.BeaconCalToken != "",
-		"immich_url":               b.ImmichURL,
-		"immich_token_set":         b.ImmichToken != "",
-		"immich_album":             b.ImmichAlbum,
-		"map_mode":                 firstNonEmpty(b.MapMode, config.MapModeFloorplan),
-		"map_config_json":          b.MapConfigJSON,
-		"show_calendar":            b.ShowCalendar,
-		"show_photos":              b.ShowPhotos,
-		"show_map":                 b.ShowMap,
-		"show_timers":              b.ShowTimers,
-		"show_note":                b.ShowNote,
-		"wall_nets":                b.WallNets,
-		"newspaper_minutes":        b.NewspaperMinutes,
-		"your_address_trusted":     wallClientTrusted(r, bigScreenNets(b)),
-		"displays":                 s.big.hub.Subscribers(),
+		"enabled":                     b.Enabled,
+		"title":                       b.Title,
+		"default_title":               config.DefaultBigScreenTitle,
+		"donetick_url":                b.DonetickURL,
+		"donetick_token_set":          b.DonetickToken != "",
+		"uses_main_donetick":          shared,
+		"main_donetick_configured":    cfg.Addons.DonetickURL != "" && cfg.Addons.DonetickToken != "",
+		"members":                     members,
+		"max_members":                 config.MaxMembers,
+		"voice_ws_url":                b.VoiceWSURL,
+		"voice_webhook_token_set":     b.VoiceWebhookToken != "",
+		"ai_endpoint_url":             b.AIEndpointURL,
+		"beaconcal_url":               b.BeaconCalURL,
+		"beaconcal_token_set":         b.BeaconCalToken != "",
+		"beaconcal_calendar_id":       b.BeaconCalCalendarID,
+		"beaconcal_write_calendar_id": b.BeaconCalWriteCalendarID,
+		"immich_url":                  b.ImmichURL,
+		"immich_token_set":            b.ImmichToken != "",
+		"immich_album":                b.ImmichAlbum,
+		"map_mode":                    firstNonEmpty(b.MapMode, config.MapModeFloorplan),
+		"map_config_json":             b.MapConfigJSON,
+		"show_calendar":               b.ShowCalendar,
+		"show_photos":                 b.ShowPhotos,
+		"show_map":                    b.ShowMap,
+		"show_timers":                 b.ShowTimers,
+		"show_note":                   b.ShowNote,
+		"show_unassigned":             b.ShowUnassigned,
+		"wall_nets":                   b.WallNets,
+		"newspaper_minutes":           b.NewspaperMinutes,
+		"your_address_trusted":        wallClientTrusted(r, bigScreenNets(b)),
+		"displays":                    s.big.hub.Subscribers(),
 	}
 }
 
@@ -695,29 +545,89 @@ func (s *Server) handleGetBigScreen(w http.ResponseWriter, r *http.Request) {
 // bigScreenInput is a settings save: every field is optional and left
 // alone when missing. Tokens: a value sets it, "" removes it.
 type bigScreenInput struct {
-	Enabled              *bool            `json:"enabled"`
-	Title                *string          `json:"title"`
-	DonetickURL          *string          `json:"donetick_url"`
-	DonetickToken        *string          `json:"donetick_token"`
-	Members              *[]config.Member `json:"members"`
-	VoiceWSURL           *string          `json:"voice_ws_url"`
-	VoiceWebhookToken    *string          `json:"voice_webhook_token"`
-	GenerateWebhookToken bool             `json:"generate_webhook_token"`
-	AIEndpointURL        *string          `json:"ai_endpoint_url"`
-	BeaconCalURL         *string          `json:"beaconcal_url"`
-	BeaconCalToken       *string          `json:"beaconcal_token"`
-	ImmichURL            *string          `json:"immich_url"`
-	ImmichToken          *string          `json:"immich_token"`
-	ImmichAlbum          *string          `json:"immich_album"`
-	MapMode              *string          `json:"map_mode"`
-	MapConfigJSON        *string          `json:"map_config_json"`
-	ShowCalendar         *bool            `json:"show_calendar"`
-	ShowPhotos           *bool            `json:"show_photos"`
-	ShowMap              *bool            `json:"show_map"`
-	ShowTimers           *bool            `json:"show_timers"`
-	ShowNote             *bool            `json:"show_note"`
-	WallNets             *string          `json:"wall_nets"`
-	NewspaperMinutes     *int             `json:"newspaper_minutes"`
+	Enabled                  *bool          `json:"enabled"`
+	Title                    *string        `json:"title"`
+	DonetickURL              *string        `json:"donetick_url"`
+	DonetickToken            *string        `json:"donetick_token"`
+	Members                  *[]memberInput `json:"members"`
+	VoiceWSURL               *string        `json:"voice_ws_url"`
+	VoiceWebhookToken        *string        `json:"voice_webhook_token"`
+	GenerateWebhookToken     bool           `json:"generate_webhook_token"`
+	AIEndpointURL            *string        `json:"ai_endpoint_url"`
+	BeaconCalURL             *string        `json:"beaconcal_url"`
+	BeaconCalToken           *string        `json:"beaconcal_token"`
+	BeaconCalCalendarID      *string        `json:"beaconcal_calendar_id"`
+	BeaconCalWriteCalendarID *int64         `json:"beaconcal_write_calendar_id"`
+	ImmichURL                *string        `json:"immich_url"`
+	ImmichToken              *string        `json:"immich_token"`
+	ImmichAlbum              *string        `json:"immich_album"`
+	MapMode                  *string        `json:"map_mode"`
+	MapConfigJSON            *string        `json:"map_config_json"`
+	ShowCalendar             *bool          `json:"show_calendar"`
+	ShowPhotos               *bool          `json:"show_photos"`
+	ShowMap                  *bool          `json:"show_map"`
+	ShowTimers               *bool          `json:"show_timers"`
+	ShowNote                 *bool          `json:"show_note"`
+	ShowUnassigned           *bool          `json:"show_unassigned"`
+	WallNets                 *string        `json:"wall_nets"`
+	NewspaperMinutes         *int           `json:"newspaper_minutes"`
+}
+
+// memberInput is one person as the Admin panel sends them. A token or PIN
+// left out keeps the saved one; "" removes it. A PIN is hashed with
+// bcrypt here and never stored or sent back.
+type memberInput struct {
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	DonetickUserID int64   `json:"donetick_user_id"`
+	Color          string  `json:"color"`
+	DonetickToken  *string `json:"donetick_token"`
+	PIN            *string `json:"pin"`
+}
+
+// members turns the Admin panel's roster into config members, keeping
+// each saved person's token and PIN unless they were changed.
+func membersFrom(in []memberInput, saved []config.Member) ([]config.Member, error) {
+	old := map[string]config.Member{}
+	for _, m := range saved {
+		old[m.ID] = m
+	}
+	out := make([]config.Member, 0, len(in))
+	account := map[int64]string{} // Donetick user id -> who has it
+	for _, mi := range in {
+		m := config.Member{ID: mi.ID, Name: mi.Name, DonetickUserID: mi.DonetickUserID, Color: mi.Color}
+		if who, ok := account[mi.DonetickUserID]; ok && mi.DonetickUserID > 0 {
+			return nil, fmt.Errorf("%s and %s have the same Donetick account; each person needs their own", who, strings.TrimSpace(mi.Name))
+		}
+		account[mi.DonetickUserID] = strings.TrimSpace(mi.Name)
+		if prev, ok := old[mi.ID]; ok && mi.ID != "" {
+			m.DonetickToken, m.PinHash = prev.DonetickToken, prev.PinHash
+		}
+		name := strings.TrimSpace(mi.Name)
+		if mi.DonetickToken != nil {
+			t, err := config.CleanBigScreenSecret(name+"'s Donetick token", *mi.DonetickToken)
+			if err != nil {
+				return nil, err
+			}
+			m.DonetickToken = t
+		}
+		if mi.PIN != nil {
+			switch pin := strings.TrimSpace(*mi.PIN); {
+			case pin == "":
+				m.PinHash = ""
+			case !pinPattern.MatchString(pin):
+				return nil, fmt.Errorf("%s's PIN must be exactly 4 digits", name)
+			default:
+				h, err := hashPIN(pin)
+				if err != nil {
+					return nil, err
+				}
+				m.PinHash = h
+			}
+		}
+		out = append(out, m)
+	}
+	return config.CleanMembers(out)
 }
 
 // apply cleans in onto b, returning the first problem.
@@ -770,7 +680,13 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 		setURL(&b.VoiceWSURL, in.VoiceWSURL, config.CleanVoiceWSURL),
 		setSecret(&b.VoiceWebhookToken, in.VoiceWebhookToken, "the webhook token"),
 		setURL(&b.AIEndpointURL, in.AIEndpointURL, service("the AI endpoint")),
-		setURL(&b.BeaconCalURL, in.BeaconCalURL, service("the BeaconCal address")),
+		setURL(&b.BeaconCalURL, in.BeaconCalURL, func(s string) (string, error) {
+			u, err := service("the BeaconCal address")(s)
+			if err != nil || u == "" {
+				return u, err
+			}
+			return beaconcal.NormalizeURL(u) // "…/api/v1" is a common paste
+		}),
 		setSecret(&b.BeaconCalToken, in.BeaconCalToken, "the BeaconCal token"),
 		setURL(&b.ImmichURL, in.ImmichURL, func(s string) (string, error) {
 			u, err := service("the Immich address")(s)
@@ -789,11 +705,24 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 		return fmt.Errorf("the webhook token must be at least %d characters (or generate one)", config.MinWebhookTokenLen)
 	}
 	if in.Members != nil {
-		m, err := config.CleanMembers(*in.Members)
+		m, err := membersFrom(*in.Members, b.Members)
 		if err != nil {
 			return err
 		}
 		b.Members = m
+	}
+	if in.BeaconCalCalendarID != nil {
+		c, err := config.CleanCalendarIDs(*in.BeaconCalCalendarID)
+		if err != nil {
+			return err
+		}
+		b.BeaconCalCalendarID = c
+	}
+	if in.BeaconCalWriteCalendarID != nil {
+		if *in.BeaconCalWriteCalendarID < 0 {
+			return badInput{errors.New("pick a BeaconCal calendar for new events, or none")}
+		}
+		b.BeaconCalWriteCalendarID = *in.BeaconCalWriteCalendarID
 	}
 	if in.ImmichAlbum != nil {
 		a, err := config.CleanTitle("the Immich album", *in.ImmichAlbum)
@@ -833,7 +762,7 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 	for _, f := range []struct {
 		dst *bool
 		src *bool
-	}{{&b.ShowCalendar, in.ShowCalendar}, {&b.ShowPhotos, in.ShowPhotos}, {&b.ShowMap, in.ShowMap}, {&b.ShowTimers, in.ShowTimers}, {&b.ShowNote, in.ShowNote}} {
+	}{{&b.ShowCalendar, in.ShowCalendar}, {&b.ShowPhotos, in.ShowPhotos}, {&b.ShowMap, in.ShowMap}, {&b.ShowTimers, in.ShowTimers}, {&b.ShowNote, in.ShowNote}, {&b.ShowUnassigned, in.ShowUnassigned}} {
 		if f.src != nil {
 			*f.dst = *f.src
 		}
@@ -912,8 +841,14 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 		res["new_webhook_token"] = newToken // shown once, in the Admin panel
 	}
 	s.big.photo.forget()
+	s.big.cal.forget()
 	// Check Donetick now, so the Admin panel can say whether it works.
-	s.big.tasks.Forget()
+	s.big.forgetTasks()
+	if base, _, _ := bigScreenDonetick(cfg); cfg.BigScreen.Enabled && base != "" {
+		if checks := s.checkMemberTokens(r.Context(), base, cfg.BigScreen.Members); len(checks) > 0 {
+			res["member_checks"] = checks
+		}
+	}
 	if base, token, _ := bigScreenDonetick(cfg); cfg.BigScreen.Enabled && base != "" && token != "" {
 		_, total, err := s.big.tasks.Check(r.Context(), base, token)
 		check := map[string]any{"ok": err == nil}
@@ -935,6 +870,9 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 		}
 		res["donetick_check"] = check
 	}
+	if c := s.checkBeaconCalWrites(r.Context(), cfg.BigScreen); c != nil {
+		res["beaconcal_check"] = c
+	}
 	if !cfg.BigScreen.Enabled {
 		// Close open displays' streams: the page now says it's off.
 		_, _ = s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "page"})
@@ -942,4 +880,34 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 	res["previous_version"] = prev
 	res["version"] = s.db.Version()
 	writeJSON(w, http.StatusOK, res)
+}
+
+// checkMemberTokens asks Donetick with each person's own token, so the
+// Admin panel can say whose works.
+func (s *Server) checkMemberTokens(ctx context.Context, base string, members []config.Member) []map[string]any {
+	var out []map[string]any
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, m := range members {
+		if m.DonetickToken == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(m config.Member) {
+			defer wg.Done()
+			_, total, err := s.big.cacheFor(base, m.DonetickToken).Check(ctx, base, m.DonetickToken)
+			c := map[string]any{"id": m.ID, "name": m.Name, "ok": err == nil}
+			if err != nil {
+				c["error"] = err.Error()
+			} else {
+				c["tasks"] = total
+			}
+			mu.Lock()
+			out = append(out, c)
+			mu.Unlock()
+		}(m)
+	}
+	wg.Wait()
+	sort.Slice(out, func(i, j int) bool { return out[i]["name"].(string) < out[j]["name"].(string) })
+	return out
 }
