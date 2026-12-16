@@ -31,6 +31,9 @@ type BigScreen struct {
 	// completion use that person's token (Member.DonetickToken).
 	DonetickURL   string
 	DonetickToken string
+	// ShowUnassigned lists the chores no one is assigned in Donetick (anyone
+	// on the roster can tick those off). On by default.
+	ShowUnassigned bool
 	// Members is the family roster: each person's Donetick user id and
 	// token, and the hash of their 4-digit PIN.
 	Members []Member
@@ -117,7 +120,7 @@ const (
 // DefaultBigScreen is a new dashboard's Big Screen: off, every widget card
 // shown.
 func DefaultBigScreen() BigScreen {
-	return BigScreen{ShowCalendar: true, ShowPhotos: true, ShowMap: true, ShowTimers: true, ShowNote: true,
+	return BigScreen{ShowCalendar: true, ShowPhotos: true, ShowMap: true, ShowTimers: true, ShowNote: true, ShowUnassigned: true,
 		WallNets: DefaultWallNets, NewspaperMinutes: DefaultNewspaperMinutes}
 }
 
@@ -152,10 +155,10 @@ func (b BigScreen) String() string {
 			pins++
 		}
 	}
-	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d member_tokens:%d member_pins:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s beaconcal_calendar:%q beaconcal_write:%d immich:%q immich_token:%s album:%q map:%q nets:%q newspaper:%d}",
+	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d member_tokens:%d member_pins:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s beaconcal_calendar:%q beaconcal_write:%d immich:%q immich_token:%s album:%q map:%q nets:%q newspaper:%d unassigned:%v}",
 		b.Enabled, b.Title, b.DonetickURL, set(b.DonetickToken), len(b.Members), tokens, pins, b.VoiceWSURL, set(b.VoiceWebhookToken),
 		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.BeaconCalCalendarID, b.BeaconCalWriteCalendarID, b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.MapMode,
-		b.WallNets, b.NewspaperMinutes)
+		b.WallNets, b.NewspaperMinutes, b.ShowUnassigned)
 }
 
 // GoString is String, so %#v doesn't print the secrets either.

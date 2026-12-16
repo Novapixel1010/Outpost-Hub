@@ -2323,7 +2323,7 @@
       f.enabled.checked = !!d.enabled;
       f.title.value = d.title || "";
       f.title.placeholder = d.default_title || "Family Hub";
-      ["show_calendar", "show_timers", "show_note", "show_photos", "show_map"].forEach(function (k) { f[k].checked = !!d[k]; });
+      ["show_calendar", "show_timers", "show_note", "show_photos", "show_map", "show_unassigned"].forEach(function (k) { f[k].checked = !!d[k]; });
       memberList.textContent = "";
       (d.members || []).forEach(function (m) { memberList.append(memberRow(m)); });
       syncAdd();
@@ -2382,8 +2382,8 @@
             var msg = "Connected to Donetick: " + c.tasks + " open task" + (c.tasks === 1 ? "" : "s") + ".";
             var missing = [];
             if (c.members_ok) msg += " " + c.members + " circle member" + (c.members === 1 ? "" : "s") + " with points.";
-            else missing.push("points (" + c.members_error + "; the token needs circle:read)");
-            if (!c.history_ok) missing.push("done-today counts (" + c.history_error + "; the token needs chores:read)");
+            else missing.push("points (" + c.members_error + "; that needs a Donetick Plus account)");
+            if (!c.history_ok) missing.push("done-today counts (" + c.history_error + ")");
             if (missing.length) msg += " The people board can’t show " + missing.join(" or ") + ".";
             showCheck(msg, missing.length > 0);
           }
@@ -2462,6 +2462,7 @@
         show_calendar: f.show_calendar.checked,
         show_timers: f.show_timers.checked,
         show_note: f.show_note.checked,
+        show_unassigned: f.show_unassigned.checked,
         show_photos: f.show_photos.checked,
         show_map: f.show_map.checked,
         donetick_url: f.donetick_url.value.trim(),

@@ -170,16 +170,62 @@ func Complete(ctx context.Context, client *http.Client, base, token string, id, 
 		return fmt.Errorf("couldn't reach Donetick: %v", err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return ErrUnauthorized
 	case resp.StatusCode == http.StatusNotFound:
 		return errors.New("Donetick doesn't know that task any more")
+	case resp.StatusCode == http.StatusBadRequest:
+		return &RefusedError{Message: errorMessage(body)}
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
 		return fmt.Errorf("Donetick answered %s", resp.Status)
 	}
 	return nil
+}
+
+// RefusedError is Donetick turning a completion down (400), such as
+// "User is not assigned to chore" or "Chore is out of completion window".
+type RefusedError struct{ Message string }
+
+func (e *RefusedError) Error() string {
+	if e.Message == "" {
+		return "Donetick refused it"
+	}
+	return "Donetick refused it: " + e.Message
+}
+
+// Friendly says why, in words for the wall, for the person named who.
+func (e *RefusedError) Friendly(who string) string {
+	m := strings.ToLower(e.Message)
+	switch {
+	case strings.Contains(m, "not assigned"):
+		return "Donetick says " + who + " isn't assigned to that task."
+	case strings.Contains(m, "completion window"):
+		return "It's too early to tick that off. Donetick will allow it closer to when it's due."
+	case e.Message != "":
+		return "Donetick didn't take that: " + e.Message
+	}
+	return "Donetick didn't take that."
+}
+
+// errorMessage pulls the message out of a Donetick error body
+// ({"error": "..."} or {"message": "..."}), keeping it short.
+func errorMessage(body []byte) string {
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) != nil {
+		return ""
+	}
+	for _, k := range []string{"error", "message", "msg"} {
+		if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
+			v = strings.TrimSpace(v)
+			if len(v) > 160 {
+				v = v[:160]
+			}
+			return v
+		}
+	}
+	return ""
 }
 
 // Parse reads a chore list, keeping the active, unfinished ones.

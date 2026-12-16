@@ -892,15 +892,24 @@ in their colour, a ring that fills as they finish today's chores (*2 of 3
 today* counts what they finished since midnight against what was due by
 tonight, overdue included), and a ★ badge with the Donetick points they
 have to spend. Tap a tile for that person's list (the chores assigned to
-their Donetick user, plus the ones they take turns at; someone with user
-id 0 sees the chores no one is assigned); tap it again, tap **Everyone**,
+their Donetick user, the ones they take turns at, and the chores no one is
+assigned); tap it again, tap **Everyone**,
 or leave the screen alone for three minutes to go back to everyone's list.
 The list is soonest due first, overdue in red.
 
+**Who can tick a chore off** follows Donetick's *assigned to*: a chore
+assigned to someone can only be ticked off by the roster person whose
+Donetick user id matches, and a chore assigned to no one can be ticked off
+by anyone on the roster. That's what each person's **user id** is for: it
+links their tile to their Donetick account (it also matches their points
+and what they did today). **Show unassigned tasks** (Donetick tab, on by
+default) can hide the chores no one is assigned, from every list.
+
 **Each person's own Donetick token.** Make a Donetick API token while
-signed in as each person (`chores:read` and `chores:write`) and paste it in
+signed in as each person and paste it in
 their roster row. Their list is read with their token, and their chores are
-ticked off with it, so Donetick records it as them; nobody's token is used
+ticked off with it, so Donetick records it as them (no `completedBy` is
+sent, so it can't credit anyone else); nobody's token is used
 for anyone else. A person without a token gets a clear *add a token in
 Admin* message on their tile instead of someone else's list. The household
 token, if you set one, fills **Everyone** and the people board; without it
@@ -909,15 +918,17 @@ token, if you set one, fills **Everyone** and the people board; without it
 **PINs.** **Done** asks who did it (the people who have that chore,
 preselected when it's obvious) and their 4-digit PIN on a big keypad with
 four dots, **Clear** and **Back**. The server checks the PIN (a bcrypt
-hash; PINs go in the JSON body, never a URL) before it calls Donetick.
+hash; PINs go in the JSON body, never a URL) and that the chore is theirs
+(or no one's) before it calls Donetick. If Donetick turns it down, the pad
+says why (*not assigned to that task*, or *too early: it's outside the
+completion window*).
 After 3 wrong PINs that person's pad rests for 10 seconds, with a live
 *Try again in 10s* countdown; even the right PIN waits it out. Every open
 display reloads after a chore is ticked off.
 
-The board needs more of the token than the plain list does. In Donetick
-give it the `chores:read` scope (the list and today's history), `circle:read`
-(members and points) and `chores:write` (ticking off). Without one of these
-the board still works and leaves that part out; the signed-in admin sees
+Donetick only lets API tokens tick chores off and read the circle's
+members and points on a **Plus** account. Without that the list still
+works and the board leaves points out; the signed-in admin sees
 why on the screen and in the Admin panel's check. Without Donetick the card
 explains how to connect it; if Donetick doesn't answer, it says so and
 tries again.

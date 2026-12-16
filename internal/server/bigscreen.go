@@ -290,9 +290,41 @@ func bigScreenPeople(roster []config.Member, tasks []donetick.Task, board doneti
 // member without a Donetick account) gets the tasks no one is assigned.
 func taskFor(t donetick.Task, uid int64) bool {
 	if uid == 0 {
-		return t.AssignedTo == 0 && len(t.Assignees) == 0
+		return unassigned(t)
 	}
 	return t.For(uid)
+}
+
+// unassigned reports whether no one is assigned t in Donetick.
+func unassigned(t donetick.Task) bool {
+	return t.AssignedTo == 0 && len(t.Assignees) == 0
+}
+
+// onListOf reports whether t belongs on someone's own list: theirs in
+// Donetick, or (when the wall shows them) one no one is assigned.
+func onListOf(t donetick.Task, uid int64, showUnassigned bool) bool {
+	if unassigned(t) {
+		return showUnassigned
+	}
+	return uid > 0 && t.For(uid)
+}
+
+// mayComplete reports whether m may tick t off from the wall: the chore is
+// assigned to their Donetick account, or to no one at all.
+func mayComplete(t donetick.Task, m config.Member) bool {
+	return unassigned(t) || (m.DonetickUserID > 0 && t.For(m.DonetickUserID))
+}
+
+// whoCan lists the roster ids that may tick t off: everyone it's assigned
+// to who has a token, or everyone with a token when no one is assigned.
+func whoCan(t donetick.Task, roster []config.Member) []string {
+	out := []string{}
+	for _, m := range roster {
+		if m.DonetickToken != "" && mayComplete(t, m) {
+			out = append(out, m.ID)
+		}
+	}
+	return out
 }
 
 // --- Live events ---------------------------------------------------------
@@ -497,6 +529,7 @@ func (s *Server) bigScreenSettings(r *http.Request, cfg config.Config) map[strin
 		"show_map":                    b.ShowMap,
 		"show_timers":                 b.ShowTimers,
 		"show_note":                   b.ShowNote,
+		"show_unassigned":             b.ShowUnassigned,
 		"wall_nets":                   b.WallNets,
 		"newspaper_minutes":           b.NewspaperMinutes,
 		"your_address_trusted":        wallClientTrusted(r, bigScreenNets(b)),
@@ -535,6 +568,7 @@ type bigScreenInput struct {
 	ShowMap                  *bool          `json:"show_map"`
 	ShowTimers               *bool          `json:"show_timers"`
 	ShowNote                 *bool          `json:"show_note"`
+	ShowUnassigned           *bool          `json:"show_unassigned"`
 	WallNets                 *string        `json:"wall_nets"`
 	NewspaperMinutes         *int           `json:"newspaper_minutes"`
 }
@@ -723,7 +757,7 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 	for _, f := range []struct {
 		dst *bool
 		src *bool
-	}{{&b.ShowCalendar, in.ShowCalendar}, {&b.ShowPhotos, in.ShowPhotos}, {&b.ShowMap, in.ShowMap}, {&b.ShowTimers, in.ShowTimers}, {&b.ShowNote, in.ShowNote}} {
+	}{{&b.ShowCalendar, in.ShowCalendar}, {&b.ShowPhotos, in.ShowPhotos}, {&b.ShowMap, in.ShowMap}, {&b.ShowTimers, in.ShowTimers}, {&b.ShowNote, in.ShowNote}, {&b.ShowUnassigned, in.ShowUnassigned}} {
 		if f.src != nil {
 			*f.dst = *f.src
 		}

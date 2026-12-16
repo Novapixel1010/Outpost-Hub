@@ -59,6 +59,11 @@ func fakeBigScreenDonetick(t *testing.T, completed *atomic.Int64) *httptest.Serv
 			}
 			w.Write([]byte("[" + strings.Join(parts, ",") + "]"))
 		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/eapi/v1/chore/") && strings.HasSuffix(r.URL.Path, "/complete"):
+			if strings.HasSuffix(r.URL.Path, "/12/complete") {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":"Chore is out of completion window"}`))
+				return
+			}
 			completed.Add(1)
 			lastCompletedBy.Store(r.URL.Query().Get("completedBy"))
 			lastCompleteToken.Store(tok)
@@ -294,8 +299,8 @@ func TestBigScreenTasks(t *testing.T) {
 	}
 	for path, want := range map[string][]int64{
 		"/api/big-screen/tasks?member=all": {11, 12, 13, 14},
-		"/api/big-screen/tasks?member=ada": {11, 13},
-		"/api/big-screen/tasks?member=bo":  {12, 13},
+		"/api/big-screen/tasks?member=ada": {11, 13, 14},
+		"/api/big-screen/tasks?member=bo":  {12, 13, 14},
 	} {
 		if get(path); res.Status != "ok" || len(res.Tasks) != len(want) {
 			t.Errorf("%s: %+v", path, res)
@@ -307,9 +312,30 @@ func TestBigScreenTasks(t *testing.T) {
 			}
 		}
 	}
+	// Who can tick it off follows Donetick's assignment; no one assigned
+	// means anyone with a token.
 	get("/api/big-screen/tasks")
-	if m := res.Tasks[2].Members; res.Tasks[2].ID != 13 || len(m) != 2 || m[0] != "ada" || m[1] != "bo" {
-		t.Errorf("who can tick off Dishes: %+v", res.Tasks[2])
+	for i, want := range [][]string{{"ada"}, {"bo"}, {"ada", "bo"}, {"ada", "bo"}} {
+		if got := res.Tasks[i].Members; strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("who can tick off %s: %v, want %v", res.Tasks[i].Name, got, want)
+		}
+	}
+	// Hiding unassigned chores takes them off every list.
+	if rec := putBigScreen(s, `{"show_unassigned":false}`); rec.Code != 200 {
+		t.Fatal(rec.Body)
+	}
+	for path, want := range map[string]int{"/api/big-screen/tasks": 3, "/api/big-screen/tasks?member=ada": 2, "/api/big-screen/tasks?member=bo": 2} {
+		if get(path); len(res.Tasks) != want {
+			t.Errorf("%s with unassigned hidden: %+v", path, res.Tasks)
+		}
+		for _, tk := range res.Tasks {
+			if tk.ID == 14 {
+				t.Errorf("%s still lists the unassigned chore", path)
+			}
+		}
+	}
+	if rec := putBigScreen(s, `{"show_unassigned":true}`); rec.Code != 200 {
+		t.Fatal(rec.Body)
 	}
 	if get("/api/big-screen/tasks?member=guest"); res.Status != "no_token" {
 		t.Errorf("guest: %+v", res)
@@ -376,9 +402,12 @@ func TestBigScreenTasks(t *testing.T) {
 		t.Fatal("a refused request completed a task")
 	}
 	s.big.pins.now = func() time.Time { return time.Now().Add(pinLockout + time.Second) }
-	// Bo's token can't see chore 11: not on his list.
-	if c := post(`{"member_id":"bo","chore_id":11,"pin":"0007"}`, nil).Code; c != 404 {
+	// Chore 11 is assigned to Ada in Donetick, so Bo can't tick it off.
+	if c := post(`{"member_id":"bo","chore_id":11,"pin":"0007"}`, nil).Code; c != 403 {
 		t.Errorf("someone else's chore: %d", c)
+	}
+	if c := post(`{"member_id":"bo","chore_id":999,"pin":"0007"}`, nil).Code; c != 404 {
+		t.Errorf("unknown chore: %d", c)
 	}
 	ch, _, cancel, _ := s.big.hub.Subscribe()
 	defer cancel()
@@ -388,8 +417,8 @@ func TestBigScreenTasks(t *testing.T) {
 	if tok, _ := lastCompleteToken.Load().(string); tok != adaToken {
 		t.Fatalf("completed with %q, not Ada's own token", tok)
 	}
-	if got, _ := lastCompletedBy.Load().(string); got != "1" {
-		t.Errorf("credited to %q, want Ada (1)", got)
+	if got, _ := lastCompletedBy.Load().(string); got != "" {
+		t.Errorf("sent completedBy=%q; the token's own account is credited", got)
 	}
 	select {
 	case msg := <-ch:
@@ -409,8 +438,15 @@ func TestBigScreenTasks(t *testing.T) {
 	if tok, _ := lastCompleteToken.Load().(string); tok != boToken {
 		t.Errorf("completed with %q, not Bo's own token", tok)
 	}
-	if got, _ := lastCompletedBy.Load().(string); got != "2" {
-		t.Errorf("credited to %q, want Bo (2)", got)
+	// Anyone may tick off a chore no one is assigned (14).
+	time.Sleep(completeGap)
+	if c := post(`{"member_id":"ada","chore_id":14,"pin":"1234"}`, nil).Code; c != 200 {
+		t.Errorf("unassigned chore: %d", c)
+	}
+	// Donetick's own refusal reaches the pad in plain words.
+	time.Sleep(completeGap)
+	if rec := post(`{"member_id":"bo","chore_id":12,"pin":"0007"}`, nil); rec.Code != 409 || !strings.Contains(rec.Body.String(), "too early") {
+		t.Errorf("refused by Donetick: %d %s", rec.Code, rec.Body)
 	}
 
 	// The people board: open/due/done counts and spendable points.
