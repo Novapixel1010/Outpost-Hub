@@ -86,6 +86,10 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 			s.state.Addons.LinkdingEnabled, s.state.Addons.LinkdingURL, s.state.Addons.LinkdingToken, s.state.Addons.LinkdingName
 		st.hasLinkding = true
 	}
+	if !st.hasBigScreen {
+		// Backups from before the Big Screen keep its current settings.
+		st.BigScreen, st.hasBigScreen = s.state.BigScreen.Clone(), true
+	}
 	if !st.hasTabs {
 		// Backups from before the Tabs add-on keep the current tabs, and
 		// cards in both keep their current tab.
@@ -140,7 +144,18 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 
 	// Once the swap starts, a client hanging up must not interrupt it.
 	ctx = context.WithoutCancel(ctx)
+	// The Note is written on the wall, not a setting: it carries over.
+	noteMu.Lock()
+	defer noteMu.Unlock()
 	s.mu.Lock()
+	note, err := readNote(ctx, s.db)
+	if err == nil {
+		err = keepNote(ctx, fresh, note)
+	}
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	// The current admin password and Caddy seed carry over; a backup
 	// never sets them.
 	err = keepLocal(ctx, fresh, s.admin, s.caddySeed)
@@ -364,6 +379,22 @@ func syncDir(dir string) {
 
 // keepLocal writes the admin password hash (if any) and the Caddy seed
 // into the database at path.
+// keepNote copies The Note into the restored database at path.
+func keepNote(ctx context.Context, path string, n NoteRow) error {
+	if n.Rev == 0 {
+		return nil
+	}
+	db, err := openSQL(path, false)
+	if err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	defer db.Close()
+	if err := writeNote(ctx, db, n); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	return db.Close()
+}
+
 func keepLocal(ctx context.Context, path, hash, caddySeed string) error {
 	db, err := openSQL(path, false)
 	if err != nil {

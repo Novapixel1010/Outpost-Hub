@@ -41,6 +41,24 @@ type Task struct {
 	Due time.Time
 	// Priority is 1 (highest) to 4; 0 means none.
 	Priority int
+	// AssignedTo is the Donetick user id the task is assigned to (0 when
+	// none), and Assignees everyone who takes turns at it.
+	AssignedTo int64
+	Assignees  []int64
+}
+
+// For reports whether the task is the Donetick user uid's: assigned to
+// them, or (with no one assigned) one they take turns at.
+func (t Task) For(uid int64) bool {
+	if t.AssignedTo != 0 {
+		return t.AssignedTo == uid
+	}
+	for _, a := range t.Assignees {
+		if a == uid {
+			return true
+		}
+	}
+	return false
 }
 
 // Error kinds, for messages in the Admin panel.
@@ -121,6 +139,49 @@ func Fetch(ctx context.Context, client *http.Client, base, token string) ([]Task
 	return Parse(body)
 }
 
+// Complete marks the chore id done: POST <base>/eapi/v1/chore/<id>/complete
+// with the secretkey header, as Fetch. A completedBy above 0 credits that
+// Donetick user (and their points); otherwise the token's owner.
+func Complete(ctx context.Context, client *http.Client, base, token string, id, completedBy int64) error {
+	if id <= 0 {
+		return errors.New("that task has no id")
+	}
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	u := fmt.Sprintf("%s%s/%d/complete", base, ChorePath, id)
+	if completedBy > 0 {
+		u += fmt.Sprintf("?completedBy=%d", completedBy)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("secretkey", token)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("Donetick didn't answer within %s", Timeout)
+		}
+		return fmt.Errorf("couldn't reach Donetick: %v", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return ErrUnauthorized
+	case resp.StatusCode == http.StatusNotFound:
+		return errors.New("Donetick doesn't know that task any more")
+	case resp.StatusCode < 200 || resp.StatusCode > 299:
+		return fmt.Errorf("Donetick answered %s", resp.Status)
+	}
+	return nil
+}
+
 // Parse reads a chore list, keeping the active, unfinished ones.
 func Parse(body []byte) ([]Task, error) {
 	var raw any
@@ -173,6 +234,21 @@ func Parse(body []byte) ([]Task, error) {
 				if d, err := time.Parse(layout, s); err == nil && d.Year() > 1 {
 					t.Due = d
 					break
+				}
+			}
+		}
+		t.AssignedTo, _ = intOf(field(m, "assignedTo", "assigned_to", "assignee", "assigneeId", "assignee_id"))
+		if list, ok := field(m, "assignees").([]any); ok {
+			for _, a := range list {
+				var id int64
+				var ok bool
+				if am, isMap := a.(map[string]any); isMap {
+					id, ok = intOf(field(am, "userId", "user_id", "id"))
+				} else {
+					id, ok = intOf(a)
+				}
+				if ok && id > 0 {
+					t.Assignees = append(t.Assignees, id)
 				}
 			}
 		}

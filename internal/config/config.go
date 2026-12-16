@@ -53,6 +53,9 @@ type Config struct {
 	CustomCards map[string]CustomCard `toml:"-"`
 	// Tabs is the Tabs add-on (see Tabs); kept in dashboard.db.
 	Tabs Tabs `toml:"-"`
+	// BigScreen is the /big-screen wall display's settings (see
+	// BigScreen); kept in dashboard.db.
+	BigScreen BigScreen `toml:"-"`
 }
 
 // Auth holds the admin password. The OUTPOST_ADMIN_PASSWORD_HASH and
@@ -145,6 +148,7 @@ func Default() Config {
 		Addons:    Addons{ClockFormat: ClockAuto, LinkdingName: DefaultLinkdingName},
 		RiveTheme: DefaultRiveTheme,
 		Tabs:      DefaultTabs(),
+		BigScreen: DefaultBigScreen(),
 	}
 }
 
@@ -363,6 +367,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("tabs: %w", err)
 		}
 	}
+	if err := c.BigScreen.validate(); err != nil {
+		return fmt.Errorf("big screen: %w", err)
+	}
 	if c.Theme != "" && !ValidThemeSlug(c.Theme) {
 		return fmt.Errorf("theme %q must be lower-case letters, digits, - and _", c.Theme)
 	}
@@ -466,6 +473,7 @@ func (c Config) Clone() Config {
 	}
 	out.Defaults.GroupOrder = append([]string(nil), c.Defaults.GroupOrder...)
 	out.Tabs = c.Tabs.Clone()
+	out.BigScreen = c.BigScreen.Clone()
 	out.Services = make(map[string]Service, len(c.Services))
 	for k, v := range c.Services {
 		out.Services[k] = v

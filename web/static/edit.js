@@ -2007,6 +2007,8 @@
     setupTheme();
     setupAddons();
     setupTabsAdmin();
+    setupAdminContext();
+    setupBigScreenAdmin();
     adminDlg.addEventListener("close", function () {
       // Show the change, unless an edit session is open.
       if (reloadOnClose && !state) window.location.reload();
@@ -2065,7 +2067,9 @@
     if (themeTab) themeTab.load();
     if (addonsTab) addonsTab.load();
     if (tabsAdmin) tabsAdmin.load();
-    var tab = adminDlg.querySelector('[role="tab"][aria-selected="true"]');
+    if (bigAdmin) bigAdmin.load();
+    var pane = adminDlg.querySelector('[data-context-pane="' + (adminDlg.dataset.context || "main") + '"]');
+    var tab = pane.querySelector('[role="tab"][aria-selected="true"]');
     if (tab && tab.id === "admin-tab-general") {
       input.focus();
       input.select();
@@ -2074,10 +2078,352 @@
     }
   }
 
+  // ---- Admin context: Main Dashboard | Big Screen ----
+
+  var bigAdmin = null; // { load: fn } once set up
+
+  function setupAdminContext() {
+    var buttons = Array.prototype.slice.call(adminDlg.querySelectorAll(".context-btn"));
+    var badge = dialogPart(adminDlg, "context-badge");
+    function show(ctx, focus) {
+      adminDlg.dataset.context = ctx;
+      buttons.forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.context === ctx ? "true" : "false"); });
+      Array.prototype.forEach.call(adminDlg.querySelectorAll("[data-context-pane]"), function (p) {
+        p.hidden = p.dataset.contextPane !== ctx;
+      });
+      badge.textContent = ctx === "big" ? "Editing: Big Screen" : "Editing: Main Dashboard";
+      if (focus) {
+        var tab = adminDlg.querySelector('[data-context-pane="' + ctx + '"] [role="tab"][aria-selected="true"]');
+        if (tab) tab.focus();
+      }
+    }
+    buttons.forEach(function (b) {
+      b.addEventListener("click", function () { show(b.dataset.context, false); });
+    });
+    show("main", false);
+  }
+
+  function setupBigScreenAdmin() {
+    var form = dialogPart(adminDlg, "big-form");
+    if (!form) return;
+    var f = form.elements;
+    var memberList = form.querySelector('[data-role="member-list"]');
+    var addMember = form.querySelector('[data-role="member-add"]');
+    var status = form.querySelector('[data-role="status"]');
+    var error = form.querySelector('[data-role="error"]');
+    var submit = form.querySelector('[data-role="submit"]');
+    var dtSource = form.querySelector('[data-role="big-dt-source"]');
+    var netsYou = form.querySelector('[data-role="big-nets-you"]');
+    var dtClear = form.querySelector('[data-role="big-dt-clear"]');
+    var dtCheck = form.querySelector('[data-role="big-dt-check"]');
+    var displays = form.querySelector('[data-role="big-displays"]');
+    var hookExample = form.querySelector('[data-role="big-hook-example"]');
+    var hookState = form.querySelector('[data-role="big-hook-state"]');
+    var hookNew = form.querySelector('[data-role="big-hook-new"]');
+    var hookToken = form.querySelector('[data-role="big-hook-token"]');
+    var hookGenerate = form.querySelector('[data-role="big-hook-generate"]');
+    var hookClear = form.querySelector('[data-role="big-hook-clear"]');
+    var clears = Array.prototype.slice.call(form.querySelectorAll('[data-role="big-clear"]'));
+    var albumLoad = form.querySelector('[data-role="big-album-load"]');
+    var albumStatus = form.querySelector('[data-role="big-album-status"]');
+    var albums = null; // the album list from Immich, once loaded
+    var saved = null;
+    var maxMembers = 12;
+
+    // The album picker: only the chosen album's photos reach the wall.
+    function setAlbums(list, chosen) {
+      var sel = f.immich_album;
+      sel.textContent = "";
+      var none = document.createElement("option");
+      none.value = "";
+      none.textContent = list ? "Choose an album" : "Load the albums first";
+      sel.append(none);
+      var found = false;
+      (list || []).forEach(function (a) {
+        var o = document.createElement("option");
+        o.value = a.id;
+        o.textContent = a.name + " (" + a.photos + (a.photos === 1 ? " item)" : " items)");
+        if (a.id === chosen) found = true;
+        sel.append(o);
+      });
+      if (chosen && !found) {
+        var keep = document.createElement("option");
+        keep.value = chosen;
+        keep.textContent = list ? "Saved album (not found in Immich)" : "Saved album";
+        sel.append(keep);
+      }
+      sel.value = chosen || "";
+    }
+
+    function loadAlbums(quiet) {
+      var url = f.immich_url.value.trim();
+      var token = f.immich_token.value.trim();
+      if (!url) { if (!quiet) albumStatus.textContent = "Type the Immich address first."; return; }
+      if (!token && !(saved && saved.immich_token_set)) { if (!quiet) albumStatus.textContent = "Paste an Immich API key first."; return; }
+      var chosen = f.immich_album.value;
+      albumStatus.textContent = "Loading albums…";
+      albumLoad.disabled = true;
+      fetch("/api/big-screen/immich/albums", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ immich_url: url, immich_token: token })
+      })
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t load the albums (" + r.status + ").");
+            albums = d.albums || [];
+            setAlbums(albums, chosen);
+            albumStatus.textContent = albums.length
+              ? "Found " + albums.length + (albums.length === 1 ? " album." : " albums.") + " Pick one, then save."
+              : "Immich has no albums yet. Make one and add the photos you want on the wall.";
+          });
+        })
+        .catch(function (err) {
+          albumStatus.textContent = err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message;
+        })
+        .finally(function () { albumLoad.disabled = false; });
+    }
+    albumLoad.addEventListener("click", function () { loadAlbums(false); });
+    var tokens = { donetick_token: "Donetick API token", beaconcal_token: "BeaconCal API key", immich_token: "Immich API key" };
+
+    function say(msg) { status.textContent = msg; if (msg) reveal(status); }
+    function fail(msg) { error.textContent = msg; error.hidden = !msg; if (msg) reveal(error); }
+    function showCheck(msg, bad) {
+      dtCheck.textContent = msg || "";
+      dtCheck.hidden = !msg;
+      dtCheck.classList.toggle("is-bad", !!bad);
+    }
+
+    function memberRow(m) {
+      var li = el("li", { class: "big-member" });
+      li.dataset.id = m.id || "";
+      var name = el("input", { type: "text", maxlength: "40", placeholder: "Name", "aria-label": "Name", autocomplete: "off", value: m.name || "" });
+      var uid = el("input", { type: "number", min: "0", step: "1", inputmode: "numeric", "aria-label": "Donetick user id", title: "Donetick user id", value: String(m.donetick_user_id || 0) });
+      var color = el("input", { type: "color", "aria-label": "Colour", title: "Colour", value: m.color || "#f0a43a" });
+      var remove = el("button", { type: "button", class: "btn btn-small" }, "Remove");
+      name.dataset.k = "name"; uid.dataset.k = "uid"; color.dataset.k = "color";
+      remove.addEventListener("click", function () {
+        li.remove();
+        syncAdd();
+        addMember.focus();
+      });
+      li.append(name, uid, color, remove);
+      return li;
+    }
+    function syncAdd() { addMember.disabled = memberList.children.length >= maxMembers; }
+    function members() {
+      return Array.prototype.map.call(memberList.children, function (li) {
+        var q = function (k) { return li.querySelector('[data-k="' + k + '"]'); };
+        return { id: li.dataset.id, name: q("name").value.trim(), donetick_user_id: parseInt(q("uid").value, 10) || 0, color: q("color").value };
+      });
+    }
+
+    function hookText(set) {
+      var origin = window.location.origin;
+      hookExample.textContent = "curl -X POST " + origin + "/api/big-screen/voice/webhook \\\n" +
+        "  -H 'Authorization: Bearer " + (set ? "<your token>" : "<generate a token first>") + "' \\\n" +
+        "  -H 'Content-Type: application/json' \\\n" +
+        "  -d '{\"action\":\"start_timer\",\"seconds\":300,\"label\":\"Pasta\"}'\n\n" +
+        "Actions: start_timer, cancel_timer, announce (text, seconds), refresh (target: tasks|page), voice_state (state)";
+      hookState.textContent = set ? "A webhook token is saved. Generating a new one replaces it." : "No token yet, so the webhook is off.";
+      hookGenerate.textContent = set ? "Generate a new token" : "Generate token";
+      hookClear.hidden = !set;
+    }
+
+    function reset() {
+      if (!saved) return;
+      var d = saved;
+      maxMembers = d.max_members || 12;
+      f.enabled.checked = !!d.enabled;
+      f.title.value = d.title || "";
+      f.title.placeholder = d.default_title || "Family Hub";
+      ["show_calendar", "show_timers", "show_note", "show_photos", "show_map"].forEach(function (k) { f[k].checked = !!d[k]; });
+      memberList.textContent = "";
+      (d.members || []).forEach(function (m) { memberList.append(memberRow(m)); });
+      syncAdd();
+      f.donetick_url.value = d.donetick_url || "";
+      f.voice_ws_url.value = d.voice_ws_url || "";
+      f.ai_endpoint_url.value = d.ai_endpoint_url || "";
+      f.beaconcal_url.value = d.beaconcal_url || "";
+      f.immich_url.value = d.immich_url || "";
+      setAlbums(albums, d.immich_album || "");
+      albumStatus.textContent = "";
+      f.map_mode.value = d.map_mode || "floorplan";
+      f.map_config_json.value = d.map_config_json || "";
+      f.wall_nets.value = d.wall_nets || "";
+      f.newspaper_minutes.value = String(d.newspaper_minutes == null ? 10 : d.newspaper_minutes);
+      netsYou.textContent = d.your_address_trusted
+        ? "This device is on a trusted network."
+        : "This device isn’t on a trusted network, so the wall display only opens here while you’re signed in.";
+      Object.keys(tokens).forEach(function (k) {
+        f[k].value = ""; // never shown again once saved
+        f[k].placeholder = d[k + "_set"] ? "Saved — leave blank to keep it" : "Paste the " + tokens[k];
+      });
+      dtClear.hidden = !d.donetick_token_set;
+      clears.forEach(function (b) { b.hidden = !d[b.dataset.token + "_set"]; });
+      dtSource.textContent = d.uses_main_donetick
+        ? (d.main_donetick_configured
+          ? "Using the dashboard’s Donetick add-on (Main Dashboard → Add-ons). Fill these in to use a different Donetick or token for the wall display."
+          : "Not connected yet. Enter Donetick’s address and an API token here, or set up the dashboard’s Donetick add-on to share it.")
+        : "The wall display uses its own Donetick settings below.";
+      displays.textContent = d.enabled
+        ? (d.displays === 1 ? "1 wall display is connected right now." : d.displays + " wall displays are connected right now.")
+        : "";
+      hookText(!!d.voice_webhook_token_set);
+    }
+
+    function put(body, done) {
+      submit.disabled = true;
+      fail("");
+      say("Saving…");
+      return fetch("/api/big-screen/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body)
+      }).then(function (r) {
+        if (r.status === 401) { reauth(); return; }
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) throw new Error(d.error || "Couldn’t save (" + r.status + ").");
+          saved = d;
+          reset();
+          say("Saved. Open wall displays update by themselves.");
+          var c = d.donetick_check;
+          if (!c) showCheck("");
+          else if (c.ok) {
+            var msg = "Connected to Donetick: " + c.tasks + " open task" + (c.tasks === 1 ? "" : "s") + ".";
+            var missing = [];
+            if (c.members_ok) msg += " " + c.members + " circle member" + (c.members === 1 ? "" : "s") + " with points.";
+            else missing.push("points (" + c.members_error + "; the token needs circle:read)");
+            if (!c.history_ok) missing.push("done-today counts (" + c.history_error + "; the token needs chores:read)");
+            if (missing.length) msg += " The people board can’t show " + missing.join(" or ") + ".";
+            showCheck(msg, missing.length > 0);
+          }
+          else showCheck("Donetick: " + c.error, true);
+          if (d.new_webhook_token) {
+            hookToken.value = d.new_webhook_token;
+            hookNew.hidden = false;
+            hookToken.focus();
+            hookToken.select();
+          }
+          if (done) done(d);
+        });
+      }).catch(function (err) {
+        say("");
+        fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub, so nothing was saved." : err.message);
+      }).then(function () { submit.disabled = false; });
+    }
+
+    addMember.addEventListener("click", function () {
+      if (memberList.children.length >= maxMembers) return;
+      var row = memberRow({});
+      memberList.append(row);
+      syncAdd();
+      row.querySelector("input").focus();
+    });
+    dtClear.addEventListener("click", function () {
+      if (!window.confirm("Remove the wall display’s saved Donetick token?")) return;
+      put({ donetick_token: "" });
+    });
+    clears.forEach(function (b) {
+      b.addEventListener("click", function () {
+        var body = {};
+        body[b.dataset.token] = "";
+        put(body);
+      });
+    });
+    hookGenerate.addEventListener("click", function () {
+      if (saved && saved.voice_webhook_token_set &&
+        !window.confirm("Replace the webhook token? Anything using the old one stops working until you give it the new one.")) return;
+      put({ generate_webhook_token: true });
+    });
+    hookClear.addEventListener("click", function () {
+      if (!window.confirm("Turn off the voice webhook? Its token is deleted.")) return;
+      hookNew.hidden = true;
+      put({ voice_webhook_token: "" });
+    });
+    form.addEventListener("input", function () { say(""); fail(""); });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var ms = members();
+      for (var i = 0; i < ms.length; i++) {
+        if (!ms[i].name) {
+          fail("Every person on the roster needs a name.");
+          memberList.children[i].querySelector("input").focus();
+          return;
+        }
+      }
+      var body = {
+        enabled: f.enabled.checked,
+        title: f.title.value.trim(),
+        members: ms,
+        show_calendar: f.show_calendar.checked,
+        show_timers: f.show_timers.checked,
+        show_note: f.show_note.checked,
+        show_photos: f.show_photos.checked,
+        show_map: f.show_map.checked,
+        donetick_url: f.donetick_url.value.trim(),
+        voice_ws_url: f.voice_ws_url.value.trim(),
+        ai_endpoint_url: f.ai_endpoint_url.value.trim(),
+        beaconcal_url: f.beaconcal_url.value.trim(),
+        immich_url: f.immich_url.value.trim(),
+        immich_album: f.immich_album.value,
+        map_mode: f.map_mode.value,
+        map_config_json: f.map_config_json.value.trim(),
+        wall_nets: f.wall_nets.value.trim(),
+        newspaper_minutes: parseInt(f.newspaper_minutes.value, 10) || 0
+      };
+      Object.keys(tokens).forEach(function (k) {
+        var v = f[k].value.trim();
+        if (v) body[k] = v;
+      });
+      if (body.donetick_url && !body.donetick_token && !(saved && saved.donetick_token_set)) {
+        fail("Paste a Donetick API token too, or leave the address blank to use the dashboard’s Donetick add-on.");
+        f.donetick_token.focus();
+        return;
+      }
+      if (body.enabled && (body.donetick_url || (saved && !saved.uses_main_donetick) || body.donetick_token)) showCheck("Checking Donetick…");
+      put(body);
+    });
+
+    adminDlg.addEventListener("close", function () {
+      reset(); // drop unsaved changes
+      say("");
+      fail("");
+      showCheck("");
+      hookNew.hidden = true;
+      hookToken.value = "";
+    });
+
+    bigAdmin = {
+      load: function () {
+        return fetch("/api/big-screen/settings", { headers: { Accept: "application/json" } })
+          .then(function (r) {
+            if (r.status === 401) { reauth(); return; }
+            if (!r.ok) throw new Error("Couldn’t load the Big Screen settings (" + r.status + ").");
+            return r.json().then(function (d) {
+              saved = d;
+              reset();
+              if (d.immich_url && d.immich_token_set && !albums) loadAlbums(true);
+            });
+          })
+          .catch(function (err) {
+            fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub to load the Big Screen settings." : err.message);
+          });
+      }
+    };
+  }
+
   // ---- Admin panel tabs ----
 
   function setupAdminTabs() {
-    var tabs = Array.prototype.slice.call(adminDlg.querySelectorAll('[role="tab"]'));
+    // Each context (Main Dashboard, Big Screen) has its own tab list.
+    Array.prototype.forEach.call(adminDlg.querySelectorAll('[role="tablist"]'), setupTabList);
+  }
+
+  function setupTabList(list) {
+    var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
     function select(tab, focus) {
       tabs.forEach(function (t) {
         var on = t === tab;

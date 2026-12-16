@@ -250,3 +250,124 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("timed out")
 }
+
+func TestAssignees(t *testing.T) {
+	tasks, err := Parse([]byte(`[
+		{"id": 1, "name": "Dishes", "assignedTo": 7},
+		{"id": 2, "name": "Bins", "assigned_to": "8", "assignees": [{"userId": 7}, {"userId": 8}]},
+		{"id": 3, "name": "Plants", "assignees": [{"userId": 9}, 10]},
+		{"id": 4, "name": "Anyone"}
+	]`))
+	if err != nil || len(tasks) != 4 {
+		t.Fatalf("%v %+v", err, tasks)
+	}
+	if tasks[0].AssignedTo != 7 || tasks[1].AssignedTo != 8 || len(tasks[1].Assignees) != 2 || len(tasks[2].Assignees) != 2 || tasks[2].Assignees[1] != 10 {
+		t.Fatalf("%+v", tasks)
+	}
+	for _, c := range []struct {
+		task int
+		uid  int64
+		want bool
+	}{{0, 7, true}, {0, 8, false}, {1, 7, false}, {1, 8, true}, {2, 10, true}, {2, 7, false}, {3, 7, false}} {
+		if got := tasks[c.task].For(c.uid); got != c.want {
+			t.Errorf("task %d for %d: %v", c.task, c.uid, got)
+		}
+	}
+}
+
+func TestComplete(t *testing.T) {
+	var gotPath, gotKey, gotMethod string
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotKey, gotMethod = r.URL.Path, r.Header.Get("secretkey"), r.Method
+		w.WriteHeader(status)
+		w.Write([]byte(`{"res":{}}`))
+	}))
+	defer srv.Close()
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 42, 0); err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/eapi/v1/chore/42/complete" || gotKey != "tok" {
+		t.Fatalf("%s %s %q", gotMethod, gotPath, gotKey)
+	}
+	status = http.StatusUnauthorized
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 42, 0); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("401: %v", err)
+	}
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 0, 0); err == nil {
+		t.Fatal("id 0 accepted")
+	}
+}
+
+func TestBoard(t *testing.T) {
+	now := time.Now()
+	today := now.Add(-time.Minute).UTC().Format(time.RFC3339)
+	yesterday := now.Add(-26 * time.Hour).UTC().Format(time.RFC3339)
+	var mu sync.Mutex
+	var gotQuery, gotComplete string
+	var calls atomic.Int32
+	var membersStatus atomic.Int32
+	membersStatus.Store(http.StatusOK)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("secretkey") != "tok" {
+			w.WriteHeader(401)
+			return
+		}
+		calls.Add(1)
+		switch r.URL.Path {
+		case MembersPath:
+			w.WriteHeader(int(membersStatus.Load()))
+			w.Write([]byte(`{"res":[
+				{"userId":1,"displayName":"Mum","points":"40","pointsRedeemed":10,"isActive":true},
+				{"userId":2,"displayName":"","username":"sam","points":5},
+				{"userId":3,"displayName":"Gone","isActive":false}]}`))
+		case HistoryPath:
+			mu.Lock()
+			gotQuery = r.URL.RawQuery
+			mu.Unlock()
+			w.Write([]byte(`{"res":[
+				{"choreId":7,"completedBy":1,"performedAt":"` + today + `","status":1,"points":3},
+				{"choreId":8,"completedBy":2,"performedAt":"` + today + `","status":2},
+				{"choreId":9,"completedBy":2,"performedAt":"` + yesterday + `","status":1},
+				{"choreId":10,"completedBy":2,"performedAt":"` + today + `"}]}`))
+		case "/eapi/v1/chore/7/complete":
+			gotComplete = r.URL.RawQuery
+		}
+	}))
+	defer srv.Close()
+
+	c := NewBoardCache(srv.Client())
+	b := c.Get(context.Background(), srv.URL, "tok")
+	if b.MembersErr != nil || b.DoneErr != nil {
+		t.Fatal(b.MembersErr, b.DoneErr)
+	}
+	if len(b.Members) != 2 || b.Members[0] != (Member{1, "Mum", 30}) || b.Members[1] != (Member{2, "sam", 5}) {
+		t.Fatalf("members: %+v", b.Members)
+	}
+	if len(b.Done) != 2 || b.Done[0].ChoreID != 7 || b.Done[0].CompletedBy != 1 || b.Done[1].ChoreID != 10 {
+		t.Fatalf("done: %+v", b.Done)
+	}
+	mu.Lock()
+	q := gotQuery
+	mu.Unlock()
+	if q != "limit=1&members=true" {
+		t.Fatalf("query %q", q)
+	}
+	c.Get(context.Background(), srv.URL, "tok")
+	if calls.Load() != 2 {
+		t.Fatalf("not cached: %d calls", calls.Load())
+	}
+	c.Forget()
+	membersStatus.Store(http.StatusForbidden) // a token without circle:read
+	b = c.Get(context.Background(), srv.URL, "tok")
+	if !errors.Is(b.MembersErr, ErrUnauthorized) || b.DoneErr != nil || len(b.Done) != 2 {
+		t.Fatalf("half a board: %+v", b)
+	}
+	if b := c.Get(context.Background(), srv.URL, "wrong"); b.MembersErr == nil || b.DoneErr == nil {
+		t.Fatal("wrong token cached as the right one")
+	}
+
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 7, 2); err != nil || gotComplete != "completedBy=2" {
+		t.Fatalf("completedBy: %v %q", err, gotComplete)
+	}
+}

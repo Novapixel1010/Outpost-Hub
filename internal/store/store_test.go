@@ -467,10 +467,24 @@ func TestRestoreIgnoresPasswordInUpload(t *testing.T) {
 // base_theme, with "classic" for the default, and no snow setting), v3
 // before themes and card animations, v2 before enable_rive, v1 before the
 // Caddy address.
+// v12 turns a current database into a schema version 12 one (no Big
+// Screen).
+func v12(t *testing.T, data []byte) []byte {
+	t.Helper()
+	for _, stmt := range []string{
+		`DROP TABLE big_screen_settings`,
+		`PRAGMA user_version = 12`,
+	} {
+		data = withSQL(t, data, stmt)
+	}
+	return data
+}
+
 // v11 turns a current database into a schema version 11 one (no Tabs
 // add-on).
 func v11(t *testing.T, data []byte) []byte {
 	t.Helper()
+	data = v12(t, data)
 	for _, stmt := range []string{
 		`ALTER TABLE settings DROP COLUMN tabs_enabled`,
 		`ALTER TABLE settings DROP COLUMN default_caddy_tab`,
@@ -1541,5 +1555,86 @@ func TestTabs(t *testing.T) {
 	}
 	if !slices.Equal(db.Get().Tabs.List, config.SystemTabs()) {
 		t.Fatalf("a bad save changed the tabs: %+v", db.Get().Tabs)
+	}
+}
+
+func TestBigScreenSettings(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	if b := db.Get().BigScreen; !b.Equal(config.DefaultBigScreen()) {
+		t.Fatalf("defaults: %v", b)
+	}
+	want := config.BigScreen{
+		Enabled: true, Title: "The Burrow",
+		DonetickURL: "https://dt.example", DonetickToken: "dt-secret-token",
+		Members:    []config.Member{{ID: "mum", Name: "Mum", DonetickUserID: 1, Color: "#ff8800"}, {ID: "sam", Name: "Sam", DonetickUserID: 2}},
+		VoiceWSURL: "ws://127.0.0.1:6055", VoiceWebhookToken: "voice-secret-token-0123", AIEndpointURL: "http://ha.lan:8123/api/ai",
+		BeaconCalURL: "http://beaconcal:8081", BeaconCalToken: "bcal-secret", ImmichURL: "http://immich:2283", ImmichToken: "immich-secret",
+		ImmichAlbum: "Family", MapMode: config.MapModeFloorplan, MapConfigJSON: `{"svg":"/icons/floor.svg"}`,
+		ShowCalendar: true, ShowPhotos: false, ShowMap: true, ShowTimers: true,
+		WallNets: "private, 203.0.113.0/24", NewspaperMinutes: 15,
+	}
+	set := func(b config.BigScreen) {
+		t.Helper()
+		if err := db.Update(ctx, "", func(c *config.Config) error { c.BigScreen = b; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when string) {
+		t.Helper()
+		if b := db.Get().BigScreen; !b.Equal(want) {
+			t.Fatalf("%s: %v %+v", when, b, b.Members)
+		}
+	}
+	set(want)
+	check("after save")
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	check("after restart")
+	for _, secret := range []string{"dt-secret-token", "voice-secret-token-0123", "bcal-secret", "immich-secret"} {
+		if s := fmt.Sprintf("%v %+v %#v", want, want, db.Get()); strings.Contains(s, secret) {
+			t.Fatalf("%s printed: %s", secret, s)
+		}
+	}
+
+	snap := backupBytes(t, db)
+	set(config.DefaultBigScreen())
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	check("after restore")
+
+	// A version 12 backup has no Big Screen settings: the current ones stay.
+	old := v12(t, backupBytes(t, db))
+	if err := db.Restore(ctx, bytes.NewReader(old)); err != nil {
+		t.Fatal(err)
+	}
+	check("after v12 restore")
+
+	// Upgrading a version 12 file adds the table: off, with the defaults.
+	db.Close()
+	if err := os.WriteFile(filepath.Join(dir, FileName), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db = openTest(t, dir, seedBase())
+	var ver int
+	db.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	if b := db.Get().BigScreen; ver != schemaVersion || !b.Equal(config.DefaultBigScreen()) {
+		t.Fatalf("after upgrade: v%d %v", ver, b)
+	}
+
+	for name, b := range map[string]config.BigScreen{
+		"bad url":        {DonetickURL: "ftp://x"},
+		"ws as http":     {VoiceWSURL: "http://x"},
+		"short webhook":  {VoiceWebhookToken: "short"},
+		"bad map mode":   {MapMode: "globe"},
+		"bad map json":   {MapConfigJSON: "[1,2]"},
+		"duplicate name": {Members: []config.Member{{ID: "a", Name: "A"}, {ID: "b", Name: "a"}}},
+		"bad colour":     {Members: []config.Member{{ID: "a", Name: "A", Color: "red"}}},
+	} {
+		if err := db.Update(ctx, "", func(c *config.Config) error { c.BigScreen = b; return nil }); err == nil {
+			t.Errorf("%s: saved", name)
+		}
 	}
 }

@@ -80,6 +80,8 @@ type Server struct {
 	calendar *beaconcal.Cache
 	// linkding caches Linkding bookmark searches.
 	linkding *linkding.Cache
+	// big is the /big-screen wall display (see bigscreen.go).
+	big *bigScreen
 }
 
 // New wires routes and parses the embedded templates. db holds the
@@ -92,6 +94,9 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.donetick.OnError = func(base string, err error) {
 		s.log.Warn("donetick: couldn't load tasks", "url", base, "err", err)
 	}
+	s.big = newBigScreen(func(base string, err error) {
+		s.log.Warn("big screen: couldn't load Donetick tasks", "url", base, "err", err)
+	})
 	s.linkding = linkding.NewCache(&http.Client{Timeout: linkding.Timeout})
 	s.linkding.OnError = func(base string, err error) {
 		s.log.Warn("linkding: search failed", "url", base, "err", err)
@@ -152,6 +157,21 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.Handle("POST /api/addons", protected(s.handleSaveAddons))
 	s.mux.Handle("GET /api/tabs", protected(s.handleGetTabs))
 	s.mux.Handle("PUT /api/tabs", protected(s.handleSaveTabs))
+	s.mux.Handle("GET /api/big-screen/settings", protected(s.handleGetBigScreen))
+	s.mux.Handle("PUT /api/big-screen/settings", protected(s.handleSaveBigScreen))
+	s.mux.HandleFunc("GET /big-screen", s.handleBigScreen)
+	s.mux.HandleFunc("GET /api/big-screen/tasks", s.handleBigScreenTasks)
+	s.mux.HandleFunc("POST /api/big-screen/tasks/{id}/complete", s.handleBigScreenComplete)
+	s.mux.HandleFunc("GET /api/big-screen/events", s.handleBigScreenEvents)
+	s.mux.HandleFunc("POST /api/big-screen/voice/webhook", s.handleVoiceWebhook)
+	s.mux.HandleFunc("POST /api/big-screen/voice/talk", s.handleVoiceTalk)
+	s.mux.HandleFunc("POST /api/big-screen/timers", s.handleBigScreenTimerStart)
+	s.mux.HandleFunc("POST /api/big-screen/timers/{id}/cancel", s.handleBigScreenTimerCancel)
+	s.mux.HandleFunc("GET /api/big-screen/note", s.handleBigScreenNote)
+	s.mux.HandleFunc("POST /api/big-screen/note", s.handleBigScreenNoteEdit)
+	s.mux.HandleFunc("GET /api/big-screen/photo", s.handleBigScreenPhoto)
+	s.mux.HandleFunc("GET /api/big-screen/photo/image", s.handleBigScreenPhotoImage)
+	s.mux.Handle("POST /api/big-screen/immich/albums", protected(s.handleImmichAlbums))
 	s.mux.HandleFunc("GET /api/addons/calendar", s.handleCalendar)
 	s.mux.HandleFunc("GET /api/search", s.handleSearch)
 	s.mux.HandleFunc("GET "+themesPath+"{slug}/{file}", s.handleThemeFile)
@@ -453,6 +473,10 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 }
+
+// Unwrap lets http.ResponseController reach the connection (to flush
+// and lift the write deadline for the Big Screen's event stream).
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *statusWriter) WriteHeader(code int) {
 	w.status = code

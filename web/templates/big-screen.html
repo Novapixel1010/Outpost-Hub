@@ -1,0 +1,227 @@
+<!doctype html>
+{{- /* The /big-screen family wall display (see internal/server/bigscreen.go).
+     Everything here is public: no tokens, only what the display shows. */}}
+<html lang="en" class="bs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>{{.Title}}</title>
+<link rel="icon" href="/static/icons/outpost.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/big-screen.css?v={{.Version}}">
+{{- if not .Off}}
+<script src="/static/big-screen.js?v={{.Version}}" defer></script>
+{{- end}}
+</head>
+{{- if .Off}}
+<body class="bs-body bs-off">
+<main class="bs-off-card">
+  <h1>The Big Screen is turned off</h1>
+  {{- if .SignedIn}}
+  <p>Turn it on in the <a href="/">dashboard</a>: Admin → Big Screen → General &amp; Roster.</p>
+  {{- else}}
+  <p>Ask whoever runs this dashboard to turn it on.</p>
+  {{- end}}
+  <p><a class="bs-off-home" href="/">Back to the dashboard</a></p>
+</main>
+</body>
+{{- else}}
+<body class="bs-body" data-voice-ws="{{.VoiceWS}}" data-talk="{{if .Talk}}1{{end}}" data-tasks="{{if .Tasks}}1{{end}}" data-signed-in="{{if .SignedIn}}1{{end}}" data-newspaper="{{.Newspaper}}" data-title="{{.Title}}" data-photo="{{if .Photo}}1{{end}}" data-note="{{if .ShowNote}}1{{end}}" data-timers="{{if .ShowTimers}}1{{end}}">
+<div class="bs-frame">
+  <header class="bs-header">
+    <div class="bs-heading">
+      <h1 class="bs-title">{{.Title}}</h1>
+      <p class="bs-date" id="bs-date"></p>
+    </div>
+    <div class="bs-timebar">
+      <ul class="bs-timer-chips" id="bs-timer-chips" aria-label="Running timers"></ul>
+      {{- if .ShowTimers}}
+      <button type="button" class="bs-timer-add" id="bs-timer-add" aria-label="Start a timer" aria-haspopup="dialog">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="15" cy="18" r="10"/><path d="M15 18V12M12 4h6M15 4v4M23.5 9.5l2-2"/><circle class="bs-plus-dot" cx="24" cy="25" r="6.5"/><path class="bs-plus" d="M24 22v6M21 25h6"/></svg>
+      </button>
+      {{- end}}
+    </div>
+    <time class="bs-clock" id="bs-clock" aria-live="off"></time>
+  </header>
+
+  <main class="bs-grid{{if and .ShowNote (not .ShowMap)}} is-tall-note{{end}}" id="bs-grid">
+    <section class="bs-card bs-tasks" aria-labelledby="bs-tasks-heading">
+      <div class="bs-card-head">
+        <h2 id="bs-tasks-heading">Tasks</h2>
+        <p class="bs-tasks-for" id="bs-tasks-for" aria-live="polite">Everyone</p>
+      </div>
+      {{- if .Members}}
+      <ul class="bs-people" id="bs-people" aria-label="Whose tasks">
+        <li><button type="button" class="bs-person" data-member="all" aria-pressed="true">
+          <span class="bs-avatar"><svg class="bs-ring" viewBox="0 0 64 64" aria-hidden="true"><circle class="bs-ring-track" cx="32" cy="32" r="29"/><circle class="bs-ring-fill" cx="32" cy="32" r="29"/></svg><span class="bs-initials">All</span></span>
+          <span class="bs-person-name">Everyone</span>
+          <span class="bs-person-count" data-role="count"></span>
+        </button></li>
+        {{- range .Members}}
+        <li><button type="button" class="bs-person" data-member="{{.ID}}" data-name="{{.Name}}"{{with .Color}} data-color="{{.}}"{{end}} aria-pressed="false">
+          <span class="bs-avatar"><svg class="bs-ring" viewBox="0 0 64 64" aria-hidden="true"><circle class="bs-ring-track" cx="32" cy="32" r="29"/><circle class="bs-ring-fill" cx="32" cy="32" r="29"/></svg><span class="bs-initials" data-role="initials"></span></span>
+          <span class="bs-person-name">{{.Name}}</span>
+          <span class="bs-person-count" data-role="count"></span>
+          <span class="bs-points" data-role="points" hidden></span>
+        </button></li>
+        {{- end}}
+      </ul>
+      {{- end}}
+      <div class="bs-card-body">
+        <p class="bs-note" id="bs-tasks-note" role="status">{{if .Tasks}}Loading tasks…{{else}}Donetick isn’t set up yet. Connect it in Admin → Big Screen → Donetick.{{end}}</p>
+        <ul class="bs-task-list" id="bs-task-list" aria-labelledby="bs-tasks-heading"></ul>
+      </div>
+    </section>
+
+    {{- if .ShowCalendar}}
+    <section class="bs-card bs-calendar is-soon" aria-labelledby="bs-cal-heading">
+      <div class="bs-card-head"><h2 id="bs-cal-heading">Calendar</h2><span class="bs-soon">Coming soon</span></div>
+      <div class="bs-card-body bs-placeholder" aria-hidden="true">
+        <svg viewBox="0 0 64 64" class="bs-glyph"><rect x="8" y="12" width="48" height="44" rx="6"/><path d="M8 24h48M20 6v12M44 6v12"/></svg>
+        <p>Family events from BeaconCal</p>
+      </div>
+    </section>
+    {{- end}}
+
+    {{- if .ShowNote}}
+    <section class="bs-card bs-notecard" aria-label="The Note">
+      <button type="button" class="bs-note-slip" id="bs-note-open" data-note="none" aria-label="The Note: tap to write on it">
+        <span class="bs-note-pin" aria-hidden="true"></span>
+        <span class="bs-note-label">The Note</span>
+        <span class="bs-note-paper"><canvas class="bs-note-mini" id="bs-note-mini" aria-hidden="true"></canvas>
+          <span class="bs-note-empty" id="bs-note-empty"><b>No note yet</b></span></span>
+        <span class="bs-note-foot" id="bs-note-foot">+ Leave a note</span>
+      </button>
+    </section>
+    {{- end}}
+
+    {{- if .ShowPhotos}}
+    {{- if .Photo}}
+    <section class="bs-card bs-photos" aria-labelledby="bs-photos-heading">
+      <figure class="bs-photo" id="bs-photo">
+        <img id="bs-photo-img" alt="" hidden>
+        <figcaption class="bs-photo-cap"><b id="bs-photos-heading">Picture of the day</b> <span id="bs-photo-cap"></span></figcaption>
+        <p class="bs-photo-note" id="bs-photo-note" role="status">Finding today’s picture…</p>
+      </figure>
+    </section>
+    {{- else}}
+    <section class="bs-card bs-photos is-soon" aria-labelledby="bs-photos-heading">
+      <div class="bs-card-head"><h2 id="bs-photos-heading">Picture of the day</h2></div>
+      <div class="bs-card-body bs-placeholder">
+        <svg viewBox="0 0 64 64" class="bs-glyph" aria-hidden="true"><rect x="6" y="12" width="52" height="40" rx="6"/><circle cx="22" cy="26" r="5"/><path d="M6 46l16-14 12 10 8-6 16 12"/></svg>
+        <p>A photo a day from an Immich album. Choose one in Admin → Big Screen → Calendar · Immich · Map.</p>
+      </div>
+    </section>
+    {{- end}}
+    {{- end}}
+
+    {{- if .ShowMap}}
+    <section class="bs-card bs-map is-soon" aria-labelledby="bs-map-heading">
+      <div class="bs-card-head"><h2 id="bs-map-heading">House map</h2><span class="bs-soon">Coming soon</span></div>
+      <div class="bs-card-body bs-placeholder" aria-hidden="true">
+        <svg viewBox="0 0 64 64" class="bs-glyph"><path d="M8 30L32 10l24 20v24H8z"/><path d="M26 54V38h12v16"/></svg>
+        <p>Who’s home, room by room</p>
+      </div>
+    </section>
+    {{- end}}
+  </main>
+
+  <nav class="bs-dock" aria-label="Big Screen">
+    <div class="bs-dock-left">
+      <a class="bs-dock-home" href="/" aria-label="Back to the dashboard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></svg>
+        <span>Dashboard</span>
+      </a>
+      <button type="button" class="bs-dock-home bs-paper-open" id="bs-paper-open">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h13v13a2 2 0 0 0 2 2H6a2 2 0 0 1-2-2zM17 9h3v9a2 2 0 0 1-4 0M7 9h7M7 13h7M7 16h4"/></svg>
+        <span>Today’s paper</span>
+      </button>
+    </div>
+    <button type="button" class="bs-talk" id="bs-talk" data-state="idle"{{if not (or .Talk .VoiceWS)}} disabled{{end}} aria-describedby="bs-talk-state">
+      <span class="bs-talk-ring" aria-hidden="true"></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      <span class="bs-talk-label">Talk to AI</span>
+    </button>
+    <div class="bs-dock-status">
+      <p class="bs-talk-state" id="bs-talk-state" role="status">{{if or .Talk .VoiceWS}}Ready{{else}}Voice isn’t set up{{end}}</p>
+      <p class="bs-conn" id="bs-conn" data-state="connecting"><span class="bs-conn-dot" aria-hidden="true"></span><span id="bs-conn-text">Connecting…</span></p>
+    </div>
+  </nav>
+</div>
+
+<div class="bs-transcript" id="bs-transcript" hidden aria-live="polite">
+  <p class="bs-said" id="bs-said"></p>
+  <p class="bs-reply" id="bs-reply"></p>
+</div>
+
+<div class="bs-ringing" id="bs-ringing" role="alertdialog" aria-labelledby="bs-ringing-label" hidden>
+  <div class="bs-ringing-card">
+    <p class="bs-ringing-kicker">Timer done</p>
+    <p class="bs-ringing-label" id="bs-ringing-label"></p>
+    <button type="button" class="bs-ringing-stop" id="bs-ringing-stop">Stop</button>
+  </div>
+</div>
+
+<article class="bs-paper" id="bs-paper" hidden aria-label="Today’s newspaper">
+  <div class="bs-paper-sheet" id="bs-paper-sheet"></div>
+</article>
+
+{{- if .ShowTimers}}
+<div class="bs-sheet" id="bs-timer-sheet" role="dialog" aria-modal="true" aria-labelledby="bs-ts-title" hidden>
+  <div class="bs-sheet-card">
+    <header class="bs-sheet-head">
+      <svg class="bs-sheet-icon" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="18" r="11"/><path d="M16 18l4-6M13 3h6M16 3v4M25 8l2-2"/></svg>
+      <h2 id="bs-ts-title">Start a timer</h2>
+      <p>two taps: pick a length and it starts</p>
+      <button type="button" class="bs-sheet-close" id="bs-ts-close">✕ Close</button>
+    </header>
+    <div class="bs-ts-body">
+      <div class="bs-ts-left">
+        <h3><span class="bs-step">1</span> Name it <small>if you like</small></h3>
+        <div class="bs-ts-names" id="bs-ts-names" role="group" aria-label="Name it"></div>
+        <h3><span class="bs-step">2</span> How long <small>tap one and it starts</small></h3>
+        <div class="bs-ts-lengths" id="bs-ts-lengths" role="group" aria-label="How long"></div>
+      </div>
+      <div class="bs-ts-pad">
+        <h3>Or type it <small>in minutes</small></h3>
+        <output class="bs-ts-display" id="bs-ts-display" aria-live="polite"><b id="bs-ts-minutes">0</b> min</output>
+        <div class="bs-ts-keys" id="bs-ts-keys">
+          <button type="button" data-key="1">1</button><button type="button" data-key="2">2</button><button type="button" data-key="3">3</button>
+          <button type="button" data-key="4">4</button><button type="button" data-key="5">5</button><button type="button" data-key="6">6</button>
+          <button type="button" data-key="7">7</button><button type="button" data-key="8">8</button><button type="button" data-key="9">9</button>
+          <button type="button" data-key="clear" class="is-word">Clear</button><button type="button" data-key="0">0</button><button type="button" data-key="back" class="is-word" aria-label="Back">⌫ Back</button>
+        </div>
+        <button type="button" class="bs-ts-start" id="bs-ts-start" disabled><b>Start</b><small id="bs-ts-start-hint">type the minutes first</small></button>
+        <p class="bs-ts-foot">It chimes on the wall when it’s done{{if .VoiceWS}}, and the voice assistant can set one too{{end}}. Tap a running timer up top to cancel it.</p>
+      </div>
+    </div>
+    <p class="bs-ts-error" id="bs-ts-error" role="alert"></p>
+  </div>
+</div>
+{{- end}}
+
+{{- if .ShowNote}}
+<div class="bs-noteboard" id="bs-noteboard" role="dialog" aria-modal="true" aria-labelledby="bs-nb-title" hidden>
+  <header class="bs-nb-bar">
+    <h2 id="bs-nb-title">The Note</h2>
+    <p class="bs-nb-status" id="bs-nb-status" role="status"></p>
+    <button type="button" class="bs-nb-btn" id="bs-nb-undo">↶ Undo</button>
+    <button type="button" class="bs-nb-btn" id="bs-nb-clear">Clear</button>
+    <button type="button" class="bs-nb-btn is-close" id="bs-nb-close">✕ Close</button>
+  </header>
+  <div class="bs-nb-main">
+    <div class="bs-nb-sheet" id="bs-nb-sheet"><canvas id="bs-nb-canvas"></canvas></div>
+    <div class="bs-nb-pens" role="toolbar" aria-label="Pens">
+      <div class="bs-nb-inks" id="bs-nb-inks"></div>
+      <div class="bs-nb-widths" id="bs-nb-widths"></div>
+    </div>
+  </div>
+</div>
+{{- end}}
+
+<div class="bs-announce" id="bs-announce" role="alert" hidden>
+  <p id="bs-announce-text"></p>
+</div>
+</body>
+{{- end}}
+</html>

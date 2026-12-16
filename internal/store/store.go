@@ -50,8 +50,9 @@ const (
 	// the Time & Date add-on's calendar sync (addon_calendar_*), version 11
 	// Linkding bookmark search (linkding_*), version 12 the Tabs add-on
 	// (settings.tabs_enabled and default_caddy_tab, the tabs table, and
-	// tab_id on services and custom cards).
-	schemaVersion = 12
+	// tab_id on services and custom cards), version 13 the /big-screen
+	// wall display (the big_screen_settings table).
+	schemaVersion = 13
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -131,6 +132,43 @@ var schema = []string{
 		sort_order INTEGER NOT NULL DEFAULT 0,
 		is_system  INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1))
 	) STRICT`,
+	// The /big-screen wall display: one row, like settings. Tokens are
+	// secrets, as in settings.
+	`CREATE TABLE IF NOT EXISTS big_screen_settings (
+		id                    INTEGER PRIMARY KEY CHECK (id = 1),
+		big_screen_enabled    INTEGER NOT NULL DEFAULT 0 CHECK (big_screen_enabled IN (0, 1)),
+		title                 TEXT    NOT NULL DEFAULT '',
+		donetick_url          TEXT    NOT NULL DEFAULT '',
+		donetick_token        TEXT    NOT NULL DEFAULT '',
+		donetick_members_json TEXT    NOT NULL DEFAULT '[]',
+		voice_ws_url          TEXT    NOT NULL DEFAULT '',
+		voice_webhook_token   TEXT    NOT NULL DEFAULT '',
+		ai_endpoint_url       TEXT    NOT NULL DEFAULT '',
+		beaconcal_url         TEXT    NOT NULL DEFAULT '',
+		beaconcal_token       TEXT    NOT NULL DEFAULT '',
+		immich_url            TEXT    NOT NULL DEFAULT '',
+		immich_token          TEXT    NOT NULL DEFAULT '',
+		immich_album          TEXT    NOT NULL DEFAULT '',
+		map_mode              TEXT    NOT NULL DEFAULT '',
+		map_config_json       TEXT    NOT NULL DEFAULT '',
+		show_calendar         INTEGER NOT NULL DEFAULT 1,
+		show_photos           INTEGER NOT NULL DEFAULT 1,
+		show_map              INTEGER NOT NULL DEFAULT 1,
+		show_timers           INTEGER NOT NULL DEFAULT 1,
+		wall_nets             TEXT    NOT NULL DEFAULT 'private',
+		newspaper_minutes     INTEGER NOT NULL DEFAULT 10,
+		show_note             INTEGER NOT NULL DEFAULT 1
+	) STRICT`,
+	// The Note: the family's handwritten note on the wall display, one row.
+	// It's content written on the wall rather than a setting, so a restore
+	// keeps the current note (see Restore).
+	`CREATE TABLE IF NOT EXISTS big_screen_note (
+		id           INTEGER PRIMARY KEY CHECK (id = 1),
+		strokes_json TEXT    NOT NULL DEFAULT '[]',
+		cleared_json TEXT    NOT NULL DEFAULT '',
+		rev          INTEGER NOT NULL DEFAULT 0,
+		updated_at   TEXT    NOT NULL DEFAULT ''
+	) STRICT`,
 	adminSchema,
 }
 
@@ -161,10 +199,12 @@ type State struct {
 	RiveLoop string
 	// Tabs is the Tabs add-on: on or off, the default tab and the tabs.
 	Tabs config.Tabs
+	// BigScreen is the /big-screen wall display's settings.
+	BigScreen config.BigScreen
 	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
 	// state read from a database made before those columns existed (an
 	// old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding, hasTabs bool
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding, hasTabs, hasBigScreen bool
 }
 
 func stateOf(c config.Config) State {
@@ -184,6 +224,7 @@ func stateOf(c config.Config) State {
 		CustomCards:      c.CustomCards,
 		RiveLoop:         c.RiveLoop,
 		Tabs:             c.Tabs.Clone(),
+		BigScreen:        c.BigScreen.Clone(),
 		hasRive:          true,
 		hasTheme:         true,
 		hasCardRive:      true,
@@ -195,6 +236,7 @@ func stateOf(c config.Config) State {
 		hasCalendar:      true,
 		hasLinkding:      true,
 		hasTabs:          true,
+		hasBigScreen:     true,
 	}
 }
 
@@ -220,6 +262,7 @@ func (st State) apply(c config.Config) config.Config {
 	c.Addons = st.Addons
 	c.RiveLoop = st.RiveLoop
 	c.Tabs = st.Tabs.Clone()
+	c.BigScreen = st.BigScreen.Clone()
 	if c.Addons.ClockFormat == "" {
 		c.Addons.ClockFormat = config.ClockAuto
 	}
@@ -368,38 +411,41 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 	// Older databases lack columns added since. Names and definitions are
 	// constants.
 	for _, col := range []struct{ table, name, def string }{
-		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},               // version 2
-		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"},          // version 2
-		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},                 // version 3
-		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},             // version 4
-		{"settings", "theme", "TEXT NOT NULL DEFAULT 'default'"},                  // version 5
-		{"settings", "snow_enabled", "INTEGER"},                                   // version 5
-		{"settings", "addon_clock_enabled", "INTEGER NOT NULL DEFAULT 0"},         // version 6
-		{"settings", "addon_clock_format", "TEXT NOT NULL DEFAULT 'auto'"},        // version 6
-		{"settings", "addon_donetick_enabled", "INTEGER NOT NULL DEFAULT 0"},      // version 7
-		{"settings", "addon_donetick_url", "TEXT NOT NULL DEFAULT ''"},            // version 7
-		{"settings", "addon_donetick_token", "TEXT NOT NULL DEFAULT ''"},          // version 7
-		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                    // version 4
-		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},             // version 4
-		{"settings", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                     // version 9
-		{"services", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                     // version 9
-		{"services", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},                // version 9
-		{"services", "rive_state", "TEXT NOT NULL DEFAULT ''"},                    // version 9
-		{"custom_cards", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                // version 9
-		{"custom_cards", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                 // version 9
-		{"custom_cards", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},            // version 9
-		{"custom_cards", "rive_state", "TEXT NOT NULL DEFAULT ''"},                // version 9
-		{"settings", "addon_calendar_sync_enabled", "INTEGER NOT NULL DEFAULT 0"}, // version 10
-		{"settings", "addon_calendar_url", "TEXT NOT NULL DEFAULT ''"},            // version 10
-		{"settings", "addon_calendar_api_key", "TEXT NOT NULL DEFAULT ''"},        // version 10
-		{"settings", "linkding_enabled", "INTEGER NOT NULL DEFAULT 0"},            // version 11
-		{"settings", "linkding_url", "TEXT NOT NULL DEFAULT ''"},                  // version 11
-		{"settings", "linkding_token", "TEXT NOT NULL DEFAULT ''"},                // version 11
-		{"settings", "linkding_name", "TEXT NOT NULL DEFAULT 'Linkding'"},         // version 11
-		{"settings", "tabs_enabled", "INTEGER NOT NULL DEFAULT 0"},                // version 12
-		{"settings", "default_caddy_tab", "TEXT NOT NULL DEFAULT 'services'"},     // version 12
-		{"services", "tab_id", "TEXT NOT NULL DEFAULT ''"},                        // version 12
-		{"custom_cards", "tab_id", "TEXT NOT NULL DEFAULT ''"},                    // version 12
+		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},                 // version 2
+		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"},            // version 2
+		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},                   // version 3
+		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},               // version 4
+		{"settings", "theme", "TEXT NOT NULL DEFAULT 'default'"},                    // version 5
+		{"settings", "snow_enabled", "INTEGER"},                                     // version 5
+		{"settings", "addon_clock_enabled", "INTEGER NOT NULL DEFAULT 0"},           // version 6
+		{"settings", "addon_clock_format", "TEXT NOT NULL DEFAULT 'auto'"},          // version 6
+		{"settings", "addon_donetick_enabled", "INTEGER NOT NULL DEFAULT 0"},        // version 7
+		{"settings", "addon_donetick_url", "TEXT NOT NULL DEFAULT ''"},              // version 7
+		{"settings", "addon_donetick_token", "TEXT NOT NULL DEFAULT ''"},            // version 7
+		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                      // version 4
+		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},               // version 4
+		{"settings", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                       // version 9
+		{"services", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                       // version 9
+		{"services", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},                  // version 9
+		{"services", "rive_state", "TEXT NOT NULL DEFAULT ''"},                      // version 9
+		{"custom_cards", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                  // version 9
+		{"custom_cards", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                   // version 9
+		{"custom_cards", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},              // version 9
+		{"custom_cards", "rive_state", "TEXT NOT NULL DEFAULT ''"},                  // version 9
+		{"settings", "addon_calendar_sync_enabled", "INTEGER NOT NULL DEFAULT 0"},   // version 10
+		{"settings", "addon_calendar_url", "TEXT NOT NULL DEFAULT ''"},              // version 10
+		{"settings", "addon_calendar_api_key", "TEXT NOT NULL DEFAULT ''"},          // version 10
+		{"settings", "linkding_enabled", "INTEGER NOT NULL DEFAULT 0"},              // version 11
+		{"settings", "linkding_url", "TEXT NOT NULL DEFAULT ''"},                    // version 11
+		{"settings", "linkding_token", "TEXT NOT NULL DEFAULT ''"},                  // version 11
+		{"settings", "linkding_name", "TEXT NOT NULL DEFAULT 'Linkding'"},           // version 11
+		{"settings", "tabs_enabled", "INTEGER NOT NULL DEFAULT 0"},                  // version 12
+		{"settings", "default_caddy_tab", "TEXT NOT NULL DEFAULT 'services'"},       // version 12
+		{"services", "tab_id", "TEXT NOT NULL DEFAULT ''"},                          // version 12
+		{"custom_cards", "tab_id", "TEXT NOT NULL DEFAULT ''"},                      // version 12
+		{"big_screen_settings", "wall_nets", "TEXT NOT NULL DEFAULT 'private'"},     // version 13
+		{"big_screen_settings", "newspaper_minutes", "INTEGER NOT NULL DEFAULT 10"}, // version 13
+		{"big_screen_settings", "show_note", "INTEGER NOT NULL DEFAULT 1"},          // version 13
 	} {
 		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
@@ -623,6 +669,9 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	if st.CustomCards, st.hasCustomCards, err = loadCustomCards(ctx, q); err != nil {
 		return State{}, 0, err
 	}
+	if st.BigScreen, st.hasBigScreen, err = loadBigScreen(ctx, q); err != nil {
+		return State{}, 0, err
+	}
 	return st, rev, nil
 }
 
@@ -669,6 +718,99 @@ func loadCustomCards(ctx context.Context, q querier) (cards map[string]config.Cu
 		return nil, false, fmt.Errorf("read custom cards: %w", err)
 	}
 	return cards, true, nil
+}
+
+// loadBigScreen reads the big_screen_settings row; ok is false for a
+// database made before the table existed (an old backup). A table
+// without its row holds the defaults.
+func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool, err error) {
+	b = config.DefaultBigScreen()
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'big_screen_settings'`).Scan(&n); err != nil {
+		return b, false, fmt.Errorf("read big screen settings: %w", err)
+	}
+	if n == 0 {
+		return b, false, nil
+	}
+	// Databases from early version 13 builds lack the newest columns.
+	hasNets, err := hasColumn(ctx, q, "big_screen_settings", "wall_nets")
+	if err != nil {
+		return b, false, err
+	}
+	extra := `'private', 10`
+	if hasNets {
+		extra = `wall_nets, newspaper_minutes`
+	}
+	hasNote, err := hasColumn(ctx, q, "big_screen_settings", "show_note")
+	if err != nil {
+		return b, false, err
+	}
+	if hasNote {
+		extra += `, show_note`
+	} else {
+		extra += `, 1`
+	}
+	var members string
+	err = q.QueryRowContext(ctx, `SELECT big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
+			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
+			immich_url, immich_token, immich_album, map_mode, map_config_json,
+			show_calendar, show_photos, show_map, show_timers, `+extra+`
+		FROM big_screen_settings WHERE id = 1`).Scan(
+		&b.Enabled, &b.Title, &b.DonetickURL, &b.DonetickToken, &members,
+		&b.VoiceWSURL, &b.VoiceWebhookToken, &b.AIEndpointURL, &b.BeaconCalURL, &b.BeaconCalToken,
+		&b.ImmichURL, &b.ImmichToken, &b.ImmichAlbum, &b.MapMode, &b.MapConfigJSON,
+		&b.ShowCalendar, &b.ShowPhotos, &b.ShowMap, &b.ShowTimers, &b.WallNets, &b.NewspaperMinutes, &b.ShowNote)
+	if errors.Is(err, sql.ErrNoRows) {
+		return config.DefaultBigScreen(), true, nil
+	}
+	if err != nil {
+		return b, false, fmt.Errorf("read big screen settings: %w", err)
+	}
+	if err := json.Unmarshal([]byte(members), &b.Members); err != nil {
+		return b, false, fmt.Errorf("big_screen_settings.donetick_members_json is not a JSON list of people: %w", err)
+	}
+	if len(b.Members) == 0 {
+		b.Members = nil
+	}
+	return b, true, nil
+}
+
+// writeBigScreen stores the big_screen_settings row.
+func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
+	members := b.Members
+	if members == nil {
+		members = []config.Member{}
+	}
+	membersJSON, err := json.Marshal(members)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO big_screen_settings (id, big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
+			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
+			immich_url, immich_token, immich_album, map_mode, map_config_json,
+			show_calendar, show_photos, show_map, show_timers, wall_nets, newspaper_minutes, show_note)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			big_screen_enabled = excluded.big_screen_enabled, title = excluded.title,
+			donetick_url = excluded.donetick_url, donetick_token = excluded.donetick_token,
+			donetick_members_json = excluded.donetick_members_json,
+			voice_ws_url = excluded.voice_ws_url, voice_webhook_token = excluded.voice_webhook_token,
+			ai_endpoint_url = excluded.ai_endpoint_url,
+			beaconcal_url = excluded.beaconcal_url, beaconcal_token = excluded.beaconcal_token,
+			immich_url = excluded.immich_url, immich_token = excluded.immich_token, immich_album = excluded.immich_album,
+			map_mode = excluded.map_mode, map_config_json = excluded.map_config_json,
+			show_calendar = excluded.show_calendar, show_photos = excluded.show_photos,
+			show_map = excluded.show_map, show_timers = excluded.show_timers,
+			wall_nets = excluded.wall_nets, newspaper_minutes = excluded.newspaper_minutes, show_note = excluded.show_note`,
+		b.Enabled, b.Title, b.DonetickURL, b.DonetickToken, string(membersJSON),
+		b.VoiceWSURL, b.VoiceWebhookToken, b.AIEndpointURL, b.BeaconCalURL, b.BeaconCalToken,
+		b.ImmichURL, b.ImmichToken, b.ImmichAlbum, b.MapMode, b.MapConfigJSON,
+		b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers, b.WallNets, b.NewspaperMinutes, b.ShowNote,
+	); err != nil {
+		return fmt.Errorf("save big screen settings: %w", err)
+	}
+	return nil
 }
 
 // tabOrderStep spaces the tabs' sort_order values (10, 20, 30...).
@@ -754,6 +896,11 @@ func writeState(ctx context.Context, tx *sql.Tx, next State, prev *State, rev in
 		next.Tabs.Enabled, orDefault(next.Tabs.DefaultCaddy, config.TabServices),
 	); err != nil {
 		return fmt.Errorf("save settings: %w", err)
+	}
+	if prev == nil || !prev.BigScreen.Equal(next.BigScreen) {
+		if err := writeBigScreen(ctx, tx, next.BigScreen); err != nil {
+			return err
+		}
 	}
 	// The tabs are few: when anything about them changed, rewrite them.
 	if prev == nil || !slices.Equal(prev.Tabs.List, next.Tabs.List) {
