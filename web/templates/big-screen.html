@@ -11,6 +11,10 @@
 <link rel="stylesheet" href="/static/big-screen.css?v={{.Version}}">
 {{- if not .Off}}
 <script src="/static/big-screen.js?v={{.Version}}" defer></script>
+{{- if .ShowMap}}
+<link rel="stylesheet" href="/static/big-screen-map.css?v={{.Version}}">
+<script src="/static/big-screen-map.js?v={{.Version}}" defer></script>
+{{- end}}
 {{- end}}
 </head>
 {{- if .Off}}
@@ -119,12 +123,17 @@
     {{- end}}
 
     {{- if .ShowMap}}
-    <section class="bs-card bs-map is-soon" aria-labelledby="bs-map-heading">
-      <div class="bs-card-head"><h2 id="bs-map-heading">House map</h2><span class="bs-soon">Coming soon</span></div>
-      <div class="bs-card-body bs-placeholder" aria-hidden="true">
-        <svg viewBox="0 0 64 64" class="bs-glyph"><path d="M8 30L32 10l24 20v24H8z"/><path d="M26 54V38h12v16"/></svg>
-        <p>Who’s home, room by room</p>
-      </div>
+    <section class="bs-card bs-map" aria-labelledby="bs-map-heading">
+      <div class="bs-card-head"><h2 id="bs-map-heading">Home Map</h2></div>
+      <button type="button" class="bs-map-card" id="bs-map-card" aria-describedby="bs-map-card-note">
+        <span class="bs-map-thumb" id="bs-map-thumb" aria-hidden="true">
+          <svg viewBox="0 0 64 64" class="bs-glyph"><path d="M8 30L32 10l24 20v24H8z"/><path d="M26 54V38h12v16"/></svg>
+        </span>
+        <span class="bs-map-card-text">
+          <b>Open the map</b>
+          <span id="bs-map-card-note">Loading…</span>
+        </span>
+      </button>
     </section>
     {{- end}}
   </main>
@@ -139,6 +148,12 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h13v13a2 2 0 0 0 2 2H6a2 2 0 0 1-2-2zM17 9h3v9a2 2 0 0 1-4 0M7 9h7M7 13h7M7 16h4"/></svg>
         <span>Today’s paper</span>
       </button>
+      {{- if .ShowMap}}
+      <button type="button" class="bs-dock-home bs-map-open" id="bs-map-open">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/></svg>
+        <span>Home Map</span>
+      </button>
+      {{- end}}
     </div>
     <button type="button" class="bs-talk" id="bs-talk" data-state="idle"{{if not (or .Talk .VoiceWS)}} disabled{{end}} aria-describedby="bs-talk-state">
       <span class="bs-talk-ring" aria-hidden="true"></span>
@@ -151,6 +166,82 @@
     </div>
   </nav>
 </div>
+
+{{- if .ShowMap}}
+<div class="bs-hmap" id="bs-housemap" role="dialog" aria-modal="true" aria-labelledby="bs-hmap-title" hidden>
+  <div class="bs-hmap-sheet" id="bs-hmap-sheet">
+    <section class="bs-hmap-panel bs-hmap-left">
+      <div class="bs-hmap-cart">
+        <svg class="bs-hmap-frame" viewBox="0 0 492 246" preserveAspectRatio="none" aria-hidden="true">
+          <path class="bs-hmap-inkd" pathLength="1" data-d="0.55" stroke-width="2.2" d="M18 8H474Q484 8 484 18V228Q484 238 474 238H18Q8 238 8 228V18Q8 8 18 8Z"/>
+          <path class="bs-hmap-inkd" pathLength="1" data-d="0.7" stroke-width="1.2" d="M26 16H466V230H26Z"/>
+        </svg>
+        <p class="bs-hmap-l1" data-write="0.7" data-step="0.012">THE FAMILY’S</p>
+        <h2 class="bs-hmap-l2" id="bs-hmap-title" data-write="0.95" data-step="0.04">Map of the House</h2>
+        <svg class="bs-hmap-flourish" viewBox="0 0 200 24" aria-hidden="true">
+          <path class="bs-hmap-inkd" pathLength="1" data-d="0.9" stroke-width="1.6" d="M4 12Q54 0 100 12Q146 24 196 12"/>
+        </svg>
+        <p class="bs-hmap-l3" data-write="1.4" data-step="0.014">kept by {{.Title}}</p>
+        <button type="button" class="bs-hmap-replay bs-hmap-late" data-d="1.75" id="bs-hmap-replay">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v5h5"/></svg>
+          Draw it again
+        </button>
+      </div>
+      <section class="bs-hmap-key" aria-labelledby="bs-hmap-key-title">
+        <h3 class="bs-hmap-late" data-d="1.65" id="bs-hmap-key-title"><span>THE KEY</span><em>told by shape, not colour</em></h3>
+        <ul class="bs-hmap-rows bs-hmap-late" data-d="1.75">
+          <li><span class="bs-hmap-g" data-glyph="candle-on"></span><span>a candle burns</span></li>
+          <li><span class="bs-hmap-g" data-glyph="candle-off"></span><span>a candle sleeps</span></li>
+          <li><span class="bs-hmap-g" data-glyph="prints"></span><span>someone is about</span></li>
+          <li><span class="bs-hmap-g" data-glyph="media"></span><span>music plays</span></li>
+          <li class="bs-hmap-dogs-row"><span class="bs-hmap-g" data-glyph="paws"></span><span>the dogs</span>
+            <button type="button" class="bs-hmap-edit" id="bs-hmap-edit" aria-pressed="false">Edit Pins</button></li>
+        </ul>
+      </section>
+      <section class="bs-hmap-editor" id="bs-hmap-editor" aria-label="Edit pins" hidden>
+        <p class="bs-hmap-hint" id="bs-hmap-hint">Tap a floor to add a pin. Drag a pin to move it, or tap it to change it.</p>
+        <form class="bs-hmap-form" id="bs-hmap-form" hidden novalidate>
+          <label class="bs-hmap-field"><span>Label</span><input type="text" name="label" maxlength="40" autocomplete="off" placeholder="Kitchen lamp"></label>
+          <fieldset class="bs-hmap-kinds">
+            <legend>Pin type</legend>
+            <label><input type="radio" name="kind" value="candle" checked> <span>Candle</span></label>
+            <label><input type="radio" name="kind" value="presence"> <span>Presence</span></label>
+            <label><input type="radio" name="kind" value="media"> <span>Media</span></label>
+          </fieldset>
+          <div class="bs-hmap-light" id="bs-hmap-light">
+            <label class="bs-hmap-field"><span>Light it switches <i>(Home Assistant)</i></span>
+              <select name="light" aria-describedby="bs-hmap-light-msg"><option value="">Not linked</option></select></label>
+            <p class="bs-hmap-light-msg" id="bs-hmap-light-msg" role="status"></p>
+          </div>
+          <label class="bs-hmap-field"><span>Entity id <i>(optional, or type one)</i></span><input type="text" name="entity_id" maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="light.kitchen"></label>
+          <div class="bs-hmap-form-actions">
+            <button type="submit" class="bs-hmap-btn is-primary" id="bs-hmap-save">Save pin</button>
+            <button type="button" class="bs-hmap-btn is-danger" id="bs-hmap-delete">Delete</button>
+          </div>
+        </form>
+      </section>
+      <p class="bs-hmap-status" id="bs-hmap-status" role="status"></p>
+      <button type="button" class="bs-hmap-close bs-hmap-late" data-d="1.8" id="bs-hmap-close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+        Back to the wall
+      </button>
+    </section>
+    <div class="bs-hmap-floors" id="bs-hmap-floors"></div>
+  </div>
+  <div class="bs-hmap-signin" id="bs-hmap-signin" role="dialog" aria-modal="true" aria-labelledby="bs-hmap-signin-title" hidden>
+    <form class="bs-hmap-signin-card" id="bs-hmap-signin-form" novalidate>
+      <h2 id="bs-hmap-signin-title">Sign in to edit pins</h2>
+      <p>Only the dashboard’s admin can move the map’s pins.</p>
+      <label class="bs-hmap-field"><span>Admin password</span><input type="password" name="password" autocomplete="current-password" required></label>
+      <p class="bs-hmap-signin-msg" id="bs-hmap-signin-msg" role="alert"></p>
+      <div class="bs-hmap-form-actions">
+        <button type="submit" class="bs-hmap-btn is-primary">Sign in</button>
+        <button type="button" class="bs-hmap-btn" id="bs-hmap-signin-cancel">Cancel</button>
+      </div>
+    </form>
+  </div>
+</div>
+{{- end}}
 
 <div class="bs-transcript" id="bs-transcript" hidden aria-live="polite">
   <p class="bs-said" id="bs-said"></p>

@@ -22,6 +22,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/bigscreen"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/donetick"
+	"github.com/novapixel1010/outpost-hub/internal/homeassistant"
 	"github.com/novapixel1010/outpost-hub/internal/immich"
 	"github.com/novapixel1010/outpost-hub/internal/store"
 )
@@ -63,6 +64,7 @@ type bigScreen struct {
 	cachesMu sync.Mutex
 	pins     pinGuard
 	cal      *calendarCache
+	ha       *haCache
 	// done is closed when the server shuts down, ending event streams.
 	done     chan struct{}
 	doneOnce sync.Once
@@ -77,6 +79,7 @@ func newBigScreen(onError func(base string, err error)) *bigScreen {
 		board: donetick.NewBoardCache(c.Client),
 		photo: newPhotoOfDay(),
 		cal:   newCalendarCache(),
+		ha:    newHACache(),
 		talk:  &http.Client{Timeout: talkTimeout},
 		done:  make(chan struct{}),
 	}
@@ -522,6 +525,8 @@ func (s *Server) bigScreenSettings(r *http.Request, cfg config.Config) map[strin
 		"immich_url":                  b.ImmichURL,
 		"immich_token_set":            b.ImmichToken != "",
 		"immich_album":                b.ImmichAlbum,
+		"ha_url":                      b.HAURL,
+		"ha_token_set":                b.HAToken != "",
 		"map_mode":                    firstNonEmpty(b.MapMode, config.MapModeFloorplan),
 		"map_config_json":             b.MapConfigJSON,
 		"show_calendar":               b.ShowCalendar,
@@ -561,6 +566,8 @@ type bigScreenInput struct {
 	ImmichURL                *string        `json:"immich_url"`
 	ImmichToken              *string        `json:"immich_token"`
 	ImmichAlbum              *string        `json:"immich_album"`
+	HAURL                    *string        `json:"ha_url"`
+	HAToken                  *string        `json:"ha_token"`
 	MapMode                  *string        `json:"map_mode"`
 	MapConfigJSON            *string        `json:"map_config_json"`
 	ShowCalendar             *bool          `json:"show_calendar"`
@@ -696,6 +703,14 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 			return immich.NormalizeURL(u) // "…/api/" is a common paste
 		}),
 		setSecret(&b.ImmichToken, in.ImmichToken, "the Immich token"),
+		setURL(&b.HAURL, in.HAURL, func(s string) (string, error) {
+			u, err := service("the Home Assistant address")(s)
+			if err != nil || u == "" {
+				return u, err
+			}
+			return homeassistant.NormalizeURL(u) // "…/api/" is a common paste
+		}),
+		setSecret(&b.HAToken, in.HAToken, "the Home Assistant token"),
 	} {
 		if f != nil {
 			return f
@@ -872,6 +887,9 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 	}
 	if c := s.checkBeaconCalWrites(r.Context(), cfg.BigScreen); c != nil {
 		res["beaconcal_check"] = c
+	}
+	if c := s.haCheck(r.Context(), cfg.BigScreen); c != nil {
+		res["ha_check"] = c
 	}
 	if !cfg.BigScreen.Enabled {
 		// Close open displays' streams: the page now says it's off.

@@ -30,8 +30,8 @@ These have been asked for explicitly. Don't break them.
   no build step). Don't add React or TypeScript to the simple
   server-rendered parts.
 - **Secrets never reach the browser.** This covers the Donetick token
-  (household and per-person), BeaconCal, Immich and Linkding keys, and the
-  voice webhook token. Don't put them in page markup, JS, or any
+  (household and per-person), BeaconCal, Immich and Linkding keys, the
+  Home Assistant token, and the voice webhook token. Don't put them in page markup, JS, or any
   unauthenticated response. Admin `GET` responses report only
   `*_token_set`. Admin inputs show *Saved: leave blank to keep it*. A
   blank field keeps the value and `""` (the **Remove** button) deletes it.
@@ -67,6 +67,7 @@ internal/store/           SQLite: schema, migrations, load/save, backup, restore
   store.go                schema (CREATE TABLEs), ALTER list, load*/write*
   restore.go              restore from a backup (keepNote, keepWallEvents)
   note.go, events.go      Big Screen note and wall-added calendar events
+  mapdata.go              Home Map floors and pins (own tables, restored apart)
 internal/server/          HTTP handlers; routes are in server.go New()
   server.go               routes, CSP, checkSameOrigin, writeJSON/writeError
   addons.go, search.go, tabs.go, cards.go, themes.go, rive.go, backup.go
@@ -74,6 +75,8 @@ internal/server/          HTTP handlers; routes are in server.go New()
   bigscreen_tasks.go      Donetick proxy, complete (PIN), account list
   bigscreen_cal.go        calendar + Add Event + BeaconCal writes
   bigscreen_more.go       timers, note, photo of the day
+  bigscreen_map.go        Home Map: floors (Admin), pins (Edit Pins)
+  bigscreen_ha.go         Home Assistant lights list, candle toggle, live sync
   wallnets.go             trusted-network fence for the wall
 internal/service/         Caddy discovery -> cards, layout, tabs
 internal/caddy/           Caddy Admin API client
@@ -81,13 +84,16 @@ internal/donetick/        Donetick client (chores, complete, members, history)
 internal/beaconcal/       BeaconCal client (read, write, access check)
 internal/calendar/        calendar providers: BeaconCal, Local (wall), Combined
 internal/immich/          Immich client (albums, picture of the day)
+internal/homeassistant/   Home Assistant client (light.* states, turn_on/off)
+internal/floorplan/       floor SVG sanitizer (allowlist of shapes and text)
 internal/linkding/        Linkding search client
 internal/bigscreen/       Big Screen SSE hub (timers, announcements) and note ops
 internal/auth/            admin sign-in, sessions, client keys, rate limits
 internal/icons/           custom icon uploads (resized to 96×96)
 web/templates/            index.html (dashboard + Admin), big-screen.html
 web/static/               app.js, edit.js (Admin + Edit mode), addons.js,
-                          big-screen.js/.css, style.css, motion.js, snow.js
+                          big-screen.js/.css, big-screen-map.js/.css (the
+                          Home Map), style.css, motion.js, snow.js
 web/themes/, web/rive/    built-in CSS themes and Rive animation files
 tools/rivgen/             generator for the built-in .riv files
 docker/                   Dockerfile and compose.yaml
@@ -115,7 +121,8 @@ docker/                   Dockerfile and compose.yaml
   7. the Admin form in `index.html`, plus reset/submit in `edit.js`;
   8. a test in `internal/store` (round trip) and `internal/server`.
 - **Schema version.** `PRAGMA user_version` is `schemaVersion` in
-  `store.go` (13 now, and released on `dev`). New columns can use the
+  `store.go` (14 now: 14 added the Home Map's `big_screen_floors` and
+`big_screen_map_pins`). New columns can use the
   ALTER list at the current version. Bump the version (and document it in
   the comment above `schemaVersion`) when you add tables or change a
   meaning. Never reuse or drop a column silently: restores of older
@@ -127,7 +134,7 @@ docker/                   Dockerfile and compose.yaml
   to backup/restore deliberately.
 - **Big Screen live updates.** `internal/bigscreen.Hub` fans out
   Server-Sent Events (`/api/big-screen/events`). Call
-  `s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "tasks"|"calendar"|"page"})`
+  `s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "tasks"|"calendar"|"map"|"page"})`
   after a change so every display reloads that part.
 - **Caching.** Donetick lists are cached per token (30 s), the people
   board 30 s, the calendar 60 s, and BeaconCal has its own cache. Call the
@@ -161,6 +168,18 @@ docker/                   Dockerfile and compose.yaml
 - The non-destructive access check is `DELETE /api/v1/events/0`: 400 for
   a write key, 403 `read_only_key` for a read-only key, 405 for an old
   BeaconCal.
+
+## Home Assistant facts
+
+- REST API with `Authorization: Bearer <long-lived token>`. Lights come
+  from `GET /api/states` (filtered to `light.*`). Switching uses
+  `POST /api/services/light/turn_on` (or `turn_off`) with
+  `{"entity_id": "light.x"}`. 401 means a bad token.
+- A candle pin is linked when its `entity_id` is a `light.*`. Toggling
+  always updates the pin in SQLite; a Home Assistant failure
+  is reported (`"ha": {"ok": false}`), never fatal. The map reflects live
+  states through a 5 s cache (`haCache`); the wall polls every 15 s while
+  the map is open and a candle is linked.
 
 ## Checks before every commit
 

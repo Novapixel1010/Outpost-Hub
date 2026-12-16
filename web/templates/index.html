@@ -673,8 +673,35 @@
       </div>
       <p class="field-hint" id="big-album-status" data-role="big-album-status" role="status"></p>
     </section>
+    <section class="addon-card">
+      <p class="addon-name">Home Map floors</p>
+      <p class="field-hint">Upload each floor of the house as an SVG drawing (at most 2 MB). The wall’s <b>Home Map</b> inks it onto parchment.
+        Pins (candles, footprints, music) are placed on the wall itself: open the map and tap <b>Edit Pins</b> (it asks for this admin password).
+        Replacing a floor’s SVG keeps its pins. Scripts, links, images and styles are taken out of uploads.</p>
+      <ul class="map-floor-list" data-role="map-floors" aria-label="Floors"></ul>
+      <div class="map-floor-add">
+        <label class="field big-field"><span>New floor’s name</span>
+          <input type="text" data-role="map-floor-name" maxlength="40" placeholder="Ground floor" autocomplete="off"></label>
+        <label class="field big-field"><span>Floor plan (SVG)</span>
+          <input type="file" data-role="map-floor-file" accept=".svg,image/svg+xml"></label>
+        <button type="button" class="btn btn-small" data-role="map-floor-add">Add floor</button>
+      </div>
+      <p class="field-hint" data-role="map-floor-status" role="status"></p>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Home Assistant (Home Map candles)</p>
+      <p class="field-hint">A candle on the Home Map can switch a Home Assistant light: tapping it on the wall turns the light on or off, and the
+        map shows the light as it is. Make a long-lived access token on your Home Assistant profile page (Security → Long-lived access tokens);
+        it stays on this server. Then link each candle to a light in <b>Edit Pins</b> on the wall.</p>
+      <label class="field big-field"><span>Home Assistant address</span>
+        <input type="url" name="ha_url" placeholder="http://homeassistant.local:8123" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
+      <label class="field big-field"><span>Long-lived access token</span>
+        <input type="password" name="ha_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+      <button type="button" class="btn btn-small" data-role="big-clear" data-token="ha_token" hidden>Remove saved token</button>
+      <p class="field-hint" data-role="big-ha-status" role="status"></p>
+    </section>
     <section class="addon-card is-soon">
-      <p class="addon-name">House map <span class="tag">Coming soon</span></p>
+      <p class="addon-name">Map tiles <span class="tag">Coming soon</span></p>
       <label class="field big-field"><span>Map type</span>
         <select name="map_mode">
           <option value="floorplan">Floor plan (an SVG of the house)</option>

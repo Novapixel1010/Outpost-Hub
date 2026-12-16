@@ -2125,6 +2125,7 @@
     var hookClear = form.querySelector('[data-role="big-hook-clear"]');
     var clears = Array.prototype.slice.call(form.querySelectorAll('[data-role="big-clear"]'));
     var albumLoad = form.querySelector('[data-role="big-album-load"]');
+    var haStatus = form.querySelector('[data-role="big-ha-status"]');
     var albumStatus = form.querySelector('[data-role="big-album-status"]');
     var albums = null; // the album list from Immich, once loaded
     var saved = null;
@@ -2247,7 +2248,7 @@
         .finally(function () { bcalLoad.disabled = false; });
     }
     bcalLoad.addEventListener("click", loadBcalCals);
-    var tokens = { donetick_token: "Donetick API token", beaconcal_token: "BeaconCal API key", immich_token: "Immich API key" };
+    var tokens = { donetick_token: "Donetick API token", beaconcal_token: "BeaconCal API key", immich_token: "Immich API key", ha_token: "Home Assistant token" };
 
     function say(msg) { status.textContent = msg; if (msg) reveal(status); }
     function fail(msg) { error.textContent = msg; error.hidden = !msg; if (msg) reveal(error); }
@@ -2416,7 +2417,7 @@
         "  -H 'Authorization: Bearer " + (set ? "<your token>" : "<generate a token first>") + "' \\\n" +
         "  -H 'Content-Type: application/json' \\\n" +
         "  -d '{\"action\":\"start_timer\",\"seconds\":300,\"label\":\"Pasta\"}'\n\n" +
-        "Actions: start_timer, cancel_timer, announce (text, seconds), refresh (target: tasks|calendar|page), voice_state (state)";
+        "Actions: start_timer, cancel_timer, announce (text, seconds), refresh (target: tasks|calendar|map|page), voice_state (state)";
       hookState.textContent = set ? "A webhook token is saved. Generating a new one replaces it." : "No token yet, so the webhook is off.";
       hookGenerate.textContent = set ? "Generate a new token" : "Generate token";
       hookClear.hidden = !set;
@@ -2441,6 +2442,7 @@
       setBcalCals(bcalCals, d.beaconcal_write_calendar_id || 0);
       if (!d.beaconcal_check) bcalStatus.textContent = "";
       f.immich_url.value = d.immich_url || "";
+      f.ha_url.value = d.ha_url || "";
       setAlbums(albums, d.immich_album || "");
       albumStatus.textContent = "";
       f.map_mode.value = d.map_mode || "floorplan";
@@ -2494,6 +2496,10 @@
             showCheck(msg, missing.length > 0);
           }
           else showCheck("Donetick: " + c.error, true);
+          var hc = d.ha_check;
+          haStatus.textContent = !hc ? "" : hc.ok
+            ? "Connected to Home Assistant: " + hc.lights + (hc.lights === 1 ? " light." : " lights.")
+            : "Home Assistant: " + hc.error + ".";
           var bk = d.beaconcal_check;
           if (bk) bcalStatus.textContent = bk.ok ? "Events added on the wall go to BeaconCal’s “" + bk.calendar + "” calendar." : "Events added on the wall can’t go to BeaconCal: " + bk.error + ".";
           (d.member_checks || []).forEach(function (mc) {
@@ -2586,6 +2592,7 @@
         beaconcal_write_calendar_id: parseInt(f.beaconcal_write_calendar_id.value, 10) || 0,
         immich_url: f.immich_url.value.trim(),
         immich_album: f.immich_album.value,
+        ha_url: f.ha_url.value.trim(),
         map_mode: f.map_mode.value,
         map_config_json: f.map_config_json.value.trim(),
         wall_nets: f.wall_nets.value.trim(),
@@ -2613,6 +2620,82 @@
       hookToken.value = "";
     });
 
+    // Home Map floors: uploaded and replaced here (not part of Save Big
+    // Screen); pins are placed on the wall's map.
+    var floorList = form.querySelector('[data-role="map-floors"]');
+    var floorName = form.querySelector('[data-role="map-floor-name"]');
+    var floorFile = form.querySelector('[data-role="map-floor-file"]');
+    var floorAdd = form.querySelector('[data-role="map-floor-add"]');
+    var floorStatus = form.querySelector('[data-role="map-floor-status"]');
+    function floorCall(method, url, body) {
+      return fetch(url, { method: method, headers: { Accept: "application/json" }, body: body }).then(function (r) {
+        if (r.status === 401) { reauth(); throw new Error(""); }
+        if (r.status === 204) return {};
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) throw new Error(d.error || "The map didn’t take that (" + r.status + ").");
+          return d;
+        });
+      });
+    }
+    function floorFail(err) {
+      if (err.message) floorStatus.textContent = err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message;
+    }
+    function floorRow(fl) {
+      var name = el("input", { type: "text", "class": "name-input", maxlength: "40", "aria-label": "Name of " + fl.name, value: fl.name });
+      var thumb = el("img", { alt: "", src: "/api/big-screen/map/floors/" + encodeURIComponent(fl.id) + "/svg?v=" + fl.v });
+      var pins = el("span", { "class": "map-floor-pins" }, fl.pins + (fl.pins === 1 ? " pin" : " pins"));
+      var rename = el("button", { type: "button", "class": "btn btn-small" }, "Rename");
+      var file = el("input", { type: "file", accept: ".svg,image/svg+xml", "class": "map-floor-file", "aria-label": "New SVG for " + fl.name, tabindex: "-1" });
+      var replace = el("button", { type: "button", "class": "btn btn-small" }, "Replace SVG");
+      var del = el("button", { type: "button", "class": "btn btn-small btn-danger" }, "Delete");
+      var url = "/api/big-screen/map/floors/" + encodeURIComponent(fl.id);
+      rename.addEventListener("click", function () {
+        var fd = new FormData();
+        fd.append("name", name.value.trim());
+        floorCall("PUT", url, fd).then(function () { floorStatus.textContent = "Renamed."; loadFloors(); }).catch(floorFail);
+      });
+      replace.addEventListener("click", function () { file.click(); });
+      file.addEventListener("change", function () {
+        if (!file.files.length) return;
+        var fd = new FormData();
+        fd.append("svg", file.files[0]);
+        floorStatus.textContent = "Uploading…";
+        floorCall("PUT", url, fd).then(function () { floorStatus.textContent = "Replaced. Its pins stay where they were."; loadFloors(); }).catch(floorFail);
+      });
+      del.addEventListener("click", function () {
+        if (!del.dataset.armed) {
+          del.dataset.armed = "1";
+          del.textContent = fl.pins ? "Delete it and its " + fl.pins + (fl.pins === 1 ? " pin?" : " pins?") : "Really delete?";
+          return;
+        }
+        floorCall("DELETE", url).then(function () { floorStatus.textContent = "Deleted."; loadFloors(); }).catch(floorFail);
+      });
+      return el("li", { "class": "map-floor-row" }, [thumb, name, pins, rename, replace, file, del]);
+    }
+    function loadFloors() {
+      return floorCall("GET", "/api/big-screen/map/floors").then(function (d) {
+        floorList.textContent = "";
+        (d.floors || []).forEach(function (fl) { floorList.append(floorRow(fl)); });
+        floorAdd.disabled = (d.floors || []).length >= (d.max_floors || 8);
+        if (floorAdd.disabled) floorStatus.textContent = "That’s the most floors the map holds.";
+      }).catch(floorFail);
+    }
+    floorAdd.addEventListener("click", function () {
+      if (!floorName.value.trim()) { floorStatus.textContent = "Name the floor first."; floorName.focus(); return; }
+      if (!floorFile.files.length) { floorStatus.textContent = "Choose the floor’s SVG."; return; }
+      var fd = new FormData();
+      fd.append("name", floorName.value.trim());
+      fd.append("svg", floorFile.files[0]);
+      floorAdd.disabled = true;
+      floorStatus.textContent = "Uploading…";
+      floorCall("POST", "/api/big-screen/map/floors", fd).then(function () {
+        floorName.value = "";
+        floorFile.value = "";
+        floorStatus.textContent = "Added. Open the wall’s Home Map to place its pins.";
+        return loadFloors();
+      }).catch(function (err) { floorAdd.disabled = false; floorFail(err); });
+    });
+
     bigAdmin = {
       load: function () {
         return fetch("/api/big-screen/settings", { headers: { Accept: "application/json" } })
@@ -2622,6 +2705,7 @@
             return r.json().then(function (d) {
               saved = d;
               reset();
+              loadFloors();
               if (d.immich_url && d.immich_token_set && !albums) loadAlbums(true);
               if (d.beaconcal_url && d.beaconcal_token_set && !bcalCals) loadBcalCals();
               // Only when there's a Donetick and a token to ask with.
