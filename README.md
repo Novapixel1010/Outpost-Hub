@@ -113,16 +113,19 @@ over the config file.
   for *Linkding*) and `linkding_token` (kept or removed like the
   Donetick token), and answer `linkding_check` when it's on
 - `GET /big-screen`: the [Big Screen](#big-screen) family wall display
-  (public while it's on, a `404` page while it's off)
+  (open to its trusted networks while it's on, a `404` page while it's
+  off; see [Trusted networks](#trusted-networks))
 - `GET /api/big-screen/settings`, `PUT /api/big-screen/settings`: its
   settings (admin session; tokens only as `*_token_set`, see
   [Big Screen](#big-screen))
 - `GET /api/big-screen/tasks?member=<id>|all`: Donetick tasks for the wall
   display, `{"status": "ok"|"unconfigured"|"loading"|"error", "member",
   "total", "tasks": [{"id", "name", "due", "due_label", "overdue",
-  "priority", "who", "who_color"}]}`; `POST
-  /api/big-screen/tasks/<id>/complete` marks one done (same-origin JSON, a
-  task on the list, one per second per client)
+  "priority", "who", "who_color"}], "people": [{"id", "name", "color",
+  "open", "due_today", "done_today", "done_names", "points"}],
+  "done_today"}`; `POST /api/big-screen/tasks/<id>/complete` marks one
+  done (same-origin JSON, optional body `{"member": "<id>"}` to credit
+  that person, a task on the list, one per second per client)
 - `GET /api/big-screen/events`: the wall display's Server-Sent Events
   (timers, announcements, refreshes, voice state)
 - `POST /api/big-screen/voice/webhook`: actions from a voice assistant,
@@ -152,9 +155,10 @@ over the config file.
 Everything that changes the dashboard, the editor's data (`/api/layout`,
 `/api/cards`),
 the Caddy connection endpoints, the theme list, backups, theme and animation uploads and the Big Screen settings need a signed-in session; without one these return `401`. The
-dashboard, `/api/services` and `/healthz` stay public, as do `/big-screen`
-and its tasks and events while it's on. The voice webhook takes only its own
-Bearer token, not the session.
+dashboard, `/api/services` and `/healthz` stay public. `/big-screen` and its
+tasks, events and buttons answer only its [trusted networks](#trusted-networks)
+(or a signed-in admin) while it's on. The voice webhook takes only its own
+Bearer token, not the session, and also only from the trusted networks.
 
 ## Where settings live
 
@@ -206,8 +210,9 @@ Two files in the same folder (`/data` in Docker):
     `voice_ws_url`, `voice_webhook_token`, `ai_endpoint_url`,
     `beaconcal_url`, `beaconcal_token`, `immich_url`, `immich_token`,
     `immich_album`, `map_mode` (`floorplan` or `tiles`), `map_config_json`,
-    and `show_calendar`, `show_photos`, `show_map`, `show_timers` (default
-    `1`). The four tokens are secrets.
+    `show_calendar`, `show_photos`, `show_map`, `show_timers` (default
+    `1`), `wall_nets` (default `private`) and `newspaper_minutes` (default
+    `10`; `0` turns the newspaper off). The four tokens are secrets.
 
   Older databases get the new columns and tables, with their defaults, at
   startup (schema version 9; a card that already had an animation keeps
@@ -799,9 +804,11 @@ Big Screen tabs are:
 
 - **General & Roster**: turn the display on, its title, the family roster
   (a name, the person's Donetick user id and a colour; up to 12 people),
-  and which cards to show. A hidden card leaves its place empty.
+  which cards to show (a hidden card leaves its place empty), the trusted
+  networks, and how many idle minutes before the newspaper.
 - **Donetick**: the address and API token. Leave both blank to use the
-  dashboard's Donetick add-on.
+  dashboard's Donetick add-on. Saving checks the token and says which
+  parts of the people board it can fill.
 - **Voice & AI**: the voice assistant's WebSocket, the AI endpoint, and
   the webhook token (generated here, shown once).
 - **Calendar · Immich · Map**: settings for the cards marked *Coming soon*
@@ -812,25 +819,76 @@ Saved tokens are never sent back to the browser: the fields say *Saved*,
 leaving one blank keeps it, and **Remove** deletes it. The wall display
 never sees a token or Donetick's address.
 
-**Tasks.** The Tasks card lists open Donetick chores, the soonest due
-first (overdue in red), with a menu for **Everyone** or one person, which
-the screen remembers. A person sees the chores assigned to their Donetick
-user, plus the ones they take turns at; someone with user id 0 sees the
-chores no one is assigned. **Done** marks a chore complete in Donetick
-(the server does it with the token), and every open display reloads its
-list. Without Donetick the card explains how to connect it; if Donetick
-doesn't answer, it says so and tries again.
+**Tasks and the people board.** Donetick stays the backend; the wall is a
+view of it. The Tasks card starts with a tile per person: their initials
+in their colour, a ring that fills as they finish today's chores (*2 of 3
+today* counts what they finished since midnight against what was due by
+tonight, overdue included), and a ★ badge with the Donetick points they
+have to spend. Tap a tile for that person's list (the chores assigned to
+their Donetick user, plus the ones they take turns at; someone with user
+id 0 sees the chores no one is assigned); tap it again, tap **Everyone**,
+or leave the screen alone for three minutes to go back to everyone's list.
+The list is soonest due first, overdue in red. **Done** marks a chore
+complete in Donetick (the server does it with the token), credited to the
+person whose list it was ticked off (so the points go to them), or to its
+assignee from **Everyone**; every open display reloads.
+
+The board needs more of the token than the plain list does. In Donetick
+give it the `chores:read` scope (the list and today's history), `circle:read`
+(members and points) and `chores:write` (ticking off). Without one of these
+the board still works and leaves that part out; the signed-in admin sees
+why on the screen and in the Admin panel's check. Without Donetick the card
+explains how to connect it; if Donetick doesn't answer, it says so and
+tries again.
+
+**The newspaper.** After the screen has been left alone for the set number
+of minutes (10 by default), it turns into a broadsheet named after the
+display (*The Burrow* becomes *The Daily Burrow*): the date and edition, a
+headline from today's progress (*2 done, 3 to go*, who leads the house,
+what's overdue), then three columns: still to do by person, done today by
+person, the points table, running timers and the last announcement. It
+moves a few pixels every minute against burn-in. A tap anywhere brings the
+wall back (without pressing what's underneath); a timer, an announcement or
+the voice assistant brings it back too. **Today's paper** in the dock opens
+it by hand.
+
+**Trusted networks.** The display, its live updates, its task buttons and
+the voice webhook only answer devices on the networks listed in **Trusted
+networks** (`403` otherwise). `private` (the default) means the home
+network: 10/8, 172.16/12, 192.168/16, 169.254/16, Tailscale's 100.64/10,
+IPv6 ULA and link-local, and the server's own machine. Add addresses or
+ranges separated by commas (`private, 203.0.113.0/24`), or `any` to allow
+everywhere. Behind a reverse proxy, every address the proxy forwards
+(`X-Forwarded-For`, `X-Real-IP`, `True-Client-IP`, `Forwarded`) must be
+trusted too, so a made-up header can't let anyone in, and anything that
+came through a Cloudflare Tunnel (`CF-Connecting-IP`) is refused. A
+signed-in admin can open the display from anywhere; the webhook can't use
+that.
+
+The wall also ignores long presses, text selection, image dragging and
+pinch-zoom, so leaning on the screen doesn't pop anything up.
 
 **Voice assistant.** Two ways to connect one, e.g.
 [Linux Voice Assistant](https://github.com/OHF-Voice/linux-voice-assistant)
 or Home Assistant:
 
 - **WebSocket** (optional): the display's browser connects to
-  `voice_ws_url` (such as `ws://127.0.0.1:6055` when the assistant runs on
-  the display's own computer) and shows its state on the Talk button:
-  `idle`, `listening`, `thinking` or `speaking`, sent as plain text or JSON
-  such as `{"state":"listening"}`. Tapping Talk sends
-  `{"type":"talk","action":"start","source":"outpost-hub"}`.
+  `voice_ws_url`, Linux Voice Assistant's event feed (`ws://127.0.0.1:6055`
+  when it runs on the display's own computer). The feed sends
+  `{"event": "...", "data": {...}}` frames: the Talk button follows
+  `wake_word_detected`/`listening`, `thinking`, `tts_speaking` and
+  `idle`/`tts_finished`; `stt_text` and `tts_text` show what was said and
+  the answer in a card above the dock; `timer_ticking`, `timer_updated`
+  and `timer_ringing` put the assistant's own timers in the header and the
+  Timers card, counted down on the page, and a ringing one fills the
+  screen with a **Stop** button. Tapping Talk sends
+  `{"command":"start_listening"}`, or `{"command":"cancel_run"}` while it's
+  busy; Stop sends `{"command":"stop_timer_ringing"}`. Talking to the
+  assistant also stops a ring, and the page gives up on one after two
+  minutes. The assistant plays its own alarm, so these don't chime. The
+  state it replays when the page connects is ignored, and a state that goes
+  quiet (15 seconds listening, a minute thinking or speaking) falls back
+  to idle.
 - **AI endpoint** (optional): without an open WebSocket, tapping Talk
   makes the server POST `{"source":"outpost-hub","action":"talk"}` to
   `ai_endpoint_url` (at most once every 3 seconds).
@@ -845,15 +903,15 @@ curl -X POST http://outpost.lan:8080/api/big-screen/voice/webhook \
 
 | Action | Fields | Effect |
 |---|---|---|
-| `start_timer` | `seconds` (1–86400), `label` | Adds a countdown to the header and the Timers card; it chimes and flashes when done. At most 10 run at once. |
+| `start_timer` | `seconds` (1–86400), `label` | Adds a countdown to the header and the Timers card; when done it chimes and fills the screen with a **Stop** button. At most 10 run at once. |
 | `cancel_timer` | `id` or `label`; neither cancels all | Removes timers. |
 | `announce` | `text` (up to 280 characters), `seconds` (default 12, up to 300) | Shows the text full screen; a tap dismisses it. |
 | `refresh` | `target`: `tasks` (default) or `page` | Reloads the task list, or the whole page. |
 | `voice_state` | `state`: `idle`, `listening`, `thinking`, `speaking` | Shows the assistant's state on the Talk button. |
 
 The answer is `{"ok": true, "event": {…}, "displays": <open displays>}`.
-The webhook answers `404` while the Big Screen is off, `403` until a token
-is generated, `401` for a missing or wrong token and `400` for a bad
+The webhook answers `404` while the Big Screen is off, `403` from outside
+the trusted networks or until a token is generated, `401` for a missing or wrong token and `400` for a bad
 action. Timers live in memory: a restart clears them.
 
 Displays get these as Server-Sent Events from `/api/big-screen/events`

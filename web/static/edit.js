@@ -2113,6 +2113,7 @@
     var error = form.querySelector('[data-role="error"]');
     var submit = form.querySelector('[data-role="submit"]');
     var dtSource = form.querySelector('[data-role="big-dt-source"]');
+    var netsYou = form.querySelector('[data-role="big-nets-you"]');
     var dtClear = form.querySelector('[data-role="big-dt-clear"]');
     var dtCheck = form.querySelector('[data-role="big-dt-check"]');
     var displays = form.querySelector('[data-role="big-displays"]');
@@ -2190,6 +2191,11 @@
       f.immich_album.value = d.immich_album || "";
       f.map_mode.value = d.map_mode || "floorplan";
       f.map_config_json.value = d.map_config_json || "";
+      f.wall_nets.value = d.wall_nets || "";
+      f.newspaper_minutes.value = String(d.newspaper_minutes == null ? 10 : d.newspaper_minutes);
+      netsYou.textContent = d.your_address_trusted
+        ? "This device is on a trusted network."
+        : "This device isn’t on a trusted network, so the wall display only opens here while you’re signed in.";
       Object.keys(tokens).forEach(function (k) {
         f[k].value = ""; // never shown again once saved
         f[k].placeholder = d[k + "_set"] ? "Saved — leave blank to keep it" : "Paste the " + tokens[k];
@@ -2224,7 +2230,15 @@
           say("Saved. Open wall displays update by themselves.");
           var c = d.donetick_check;
           if (!c) showCheck("");
-          else if (c.ok) showCheck("Connected to Donetick: " + c.tasks + " open task" + (c.tasks === 1 ? "" : "s") + ".");
+          else if (c.ok) {
+            var msg = "Connected to Donetick: " + c.tasks + " open task" + (c.tasks === 1 ? "" : "s") + ".";
+            var missing = [];
+            if (c.members_ok) msg += " " + c.members + " circle member" + (c.members === 1 ? "" : "s") + " with points.";
+            else missing.push("points (" + c.members_error + "; the token needs circle:read)");
+            if (!c.history_ok) missing.push("done-today counts (" + c.history_error + "; the token needs chores:read)");
+            if (missing.length) msg += " The people board can’t show " + missing.join(" or ") + ".";
+            showCheck(msg, missing.length > 0);
+          }
           else showCheck("Donetick: " + c.error, true);
           if (d.new_webhook_token) {
             hookToken.value = d.new_webhook_token;
@@ -2295,7 +2309,9 @@
         immich_url: f.immich_url.value.trim(),
         immich_album: f.immich_album.value.trim(),
         map_mode: f.map_mode.value,
-        map_config_json: f.map_config_json.value.trim()
+        map_config_json: f.map_config_json.value.trim(),
+        wall_nets: f.wall_nets.value.trim(),
+        newspaper_minutes: parseInt(f.newspaper_minutes.value, 10) || 0
       };
       Object.keys(tokens).forEach(function (k) {
         var v = f[k].value.trim();

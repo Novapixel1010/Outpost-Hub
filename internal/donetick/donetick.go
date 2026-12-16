@@ -140,14 +140,19 @@ func Fetch(ctx context.Context, client *http.Client, base, token string) ([]Task
 }
 
 // Complete marks the chore id done: POST <base>/eapi/v1/chore/<id>/complete
-// with the secretkey header, as Fetch.
-func Complete(ctx context.Context, client *http.Client, base, token string, id int64) error {
+// with the secretkey header, as Fetch. A completedBy above 0 credits that
+// Donetick user (and their points); otherwise the token's owner.
+func Complete(ctx context.Context, client *http.Client, base, token string, id, completedBy int64) error {
 	if id <= 0 {
 		return errors.New("that task has no id")
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s%s/%d/complete", base, ChorePath, id), nil)
+	u := fmt.Sprintf("%s%s/%d/complete", base, ChorePath, id)
+	if completedBy > 0 {
+		u += fmt.Sprintf("?completedBy=%d", completedBy)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
 	if err != nil {
 		return err
 	}

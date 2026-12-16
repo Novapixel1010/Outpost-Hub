@@ -957,3 +957,4 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
   .big-member { grid-template-columns: minmax(0, 1fr) 80px 40px; }
   .big-member .btn { grid-column: 1 / -1; justify-self: start; }
 }
+.big-form .big-narrow input { max-width: 160px; }

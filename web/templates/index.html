@@ -532,7 +532,7 @@
         <span>Turn on the wall display</span>
       </label>
       <p id="big-enabled-hint" class="field-hint">Opens at <a href="/big-screen" target="_blank" rel="noopener">/big-screen</a>, a full-screen family hub
-        for a 1080p touch monitor: clock, timers, everyone’s tasks and a Talk to AI button. Like the dashboard, anyone who can reach this server can see it
+        for a 1080p touch monitor: clock, timers, everyone’s tasks and a Talk to AI button. Devices on its trusted networks (below) can see it
         and tick off tasks; its settings and tokens stay here.</p>
       <p class="field-hint" data-role="big-displays"></p>
     </section>
@@ -542,7 +542,8 @@
     </label>
     <fieldset class="big-roster">
       <legend>Family roster</legend>
-      <p class="field-hint">Each person gets a choice in the Tasks card’s menu, showing the Donetick tasks assigned to their Donetick user.
+      <p class="field-hint">Each person gets a tile on the Tasks card with a progress ring (done today of what’s due today) and their Donetick points;
+        tapping it shows their list, and tasks ticked off there are credited to them.
         Find the user id in Donetick (Settings → Circle shows each member). Leave it 0 for someone without an account: they see unassigned tasks.</p>
       <ul class="big-member-list" data-role="member-list" aria-label="Family members"></ul>
       <button type="button" class="btn btn-small" data-role="member-add">Add person</button>
@@ -555,6 +556,21 @@
       <label class="check"><input type="checkbox" name="show_map"> <span>House map</span></label>
       <p class="field-hint">A hidden card leaves its spot empty, so the others never move around.</p>
     </fieldset>
+    <label class="field big-field">
+      <span>Trusted networks</span>
+      <input type="text" name="wall_nets" maxlength="1024" placeholder="private" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="big-nets-hint">
+    </label>
+    <p id="big-nets-hint" class="field-hint">Only devices on these networks can open the wall display, its live updates and task buttons, and call the voice webhook.
+      <code>private</code> means the home network (192.168.x.x, 10.x.x.x, 172.16–31.x.x, Tailscale’s 100.64.0.0/10 and this machine); add addresses or
+      ranges separated by commas, like <code>private, 203.0.113.0/24</code>, or <code>any</code> to allow everywhere. Behind a reverse proxy, the address it
+      forwards counts, and Cloudflare Tunnel visitors are always refused. Signed in as admin you can open it from anywhere.
+      <span data-role="big-nets-you"></span></p>
+    <label class="field big-field big-narrow">
+      <span>Newspaper after <span class="field-optional">(minutes untouched; 0 turns it off)</span></span>
+      <input type="number" name="newspaper_minutes" min="0" max="240" step="1" inputmode="numeric" aria-describedby="big-paper-hint">
+    </label>
+    <p id="big-paper-hint" class="field-hint">When nobody has touched the screen for this long, it turns into <i>The Daily …</i>: a broadsheet of today’s chores,
+      who finished what, the points table and running timers. A tap brings the wall back.</p>
   </div>
 
   <div id="big-donetick" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-donetick" hidden>
@@ -568,7 +584,9 @@
       <span>API token</span>
       <input type="password" name="donetick_token" autocomplete="new-password" spellcheck="false" maxlength="512" aria-describedby="big-dt-token-hint">
     </label>
-    <p id="big-dt-token-hint" class="field-hint">Sent to Donetick in the <code>secretkey</code> header, from this server only: never to the wall display.</p>
+    <p id="big-dt-token-hint" class="field-hint">Sent to Donetick in the <code>secretkey</code> header, from this server only: never to the wall display.
+      For the people board give the token the <code>chores:read</code> and <code>circle:read</code> scopes (points and who did what today), plus
+      <code>chores:write</code> to tick tasks off.</p>
     <button type="button" class="btn btn-small" data-role="big-dt-clear" hidden>Remove saved token</button>
     <p class="addon-check" data-role="big-dt-check" role="status" hidden></p>
   </div>

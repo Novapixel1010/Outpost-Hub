@@ -1573,6 +1573,7 @@ func TestBigScreenSettings(t *testing.T) {
 		BeaconCalURL: "http://beaconcal:8081", BeaconCalToken: "bcal-secret", ImmichURL: "http://immich:2283", ImmichToken: "immich-secret",
 		ImmichAlbum: "Family", MapMode: config.MapModeFloorplan, MapConfigJSON: `{"svg":"/icons/floor.svg"}`,
 		ShowCalendar: true, ShowPhotos: false, ShowMap: true, ShowTimers: true,
+		WallNets: "private, 203.0.113.0/24", NewspaperMinutes: 15,
 	}
 	set := func(b config.BigScreen) {
 		t.Helper()

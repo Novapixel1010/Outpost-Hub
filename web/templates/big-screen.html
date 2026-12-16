@@ -26,7 +26,7 @@
 </main>
 </body>
 {{- else}}
-<body class="bs-body" data-voice-ws="{{.VoiceWS}}" data-talk="{{if .Talk}}1{{end}}" data-tasks="{{if .Tasks}}1{{end}}" data-signed-in="{{if .SignedIn}}1{{end}}">
+<body class="bs-body" data-voice-ws="{{.VoiceWS}}" data-talk="{{if .Talk}}1{{end}}" data-tasks="{{if .Tasks}}1{{end}}" data-signed-in="{{if .SignedIn}}1{{end}}" data-newspaper="{{.Newspaper}}" data-title="{{.Title}}">
 <div class="bs-frame">
   <header class="bs-header">
     <div class="bs-heading">
@@ -41,16 +41,25 @@
     <section class="bs-card bs-tasks" aria-labelledby="bs-tasks-heading">
       <div class="bs-card-head">
         <h2 id="bs-tasks-heading">Tasks</h2>
-        <label class="bs-select">
-          <span class="visually-hidden">Whose tasks</span>
-          <select id="bs-member" aria-label="Whose tasks">
-            <option value="all">Everyone</option>
-            {{- range .Members}}
-            <option value="{{.ID}}"{{with .Color}} data-color="{{.}}"{{end}}>{{.Name}}</option>
-            {{- end}}
-          </select>
-        </label>
+        <p class="bs-tasks-for" id="bs-tasks-for" aria-live="polite">Everyone</p>
       </div>
+      {{- if .Members}}
+      <ul class="bs-people" id="bs-people" aria-label="Whose tasks">
+        <li><button type="button" class="bs-person" data-member="all" aria-pressed="true">
+          <span class="bs-avatar"><svg class="bs-ring" viewBox="0 0 64 64" aria-hidden="true"><circle class="bs-ring-track" cx="32" cy="32" r="29"/><circle class="bs-ring-fill" cx="32" cy="32" r="29"/></svg><span class="bs-initials">All</span></span>
+          <span class="bs-person-name">Everyone</span>
+          <span class="bs-person-count" data-role="count"></span>
+        </button></li>
+        {{- range .Members}}
+        <li><button type="button" class="bs-person" data-member="{{.ID}}" data-name="{{.Name}}"{{with .Color}} data-color="{{.}}"{{end}} aria-pressed="false">
+          <span class="bs-avatar"><svg class="bs-ring" viewBox="0 0 64 64" aria-hidden="true"><circle class="bs-ring-track" cx="32" cy="32" r="29"/><circle class="bs-ring-fill" cx="32" cy="32" r="29"/></svg><span class="bs-initials" data-role="initials"></span></span>
+          <span class="bs-person-name">{{.Name}}</span>
+          <span class="bs-person-count" data-role="count"></span>
+          <span class="bs-points" data-role="points" hidden></span>
+        </button></li>
+        {{- end}}
+      </ul>
+      {{- end}}
       <div class="bs-card-body">
         <p class="bs-note" id="bs-tasks-note" role="status">{{if .Tasks}}Loading tasks…{{else}}Donetick isn’t set up yet. Connect it in Admin → Big Screen → Donetick.{{end}}</p>
         <ul class="bs-task-list" id="bs-task-list" aria-labelledby="bs-tasks-heading"></ul>
@@ -99,10 +108,16 @@
   </main>
 
   <nav class="bs-dock" aria-label="Big Screen">
-    <a class="bs-dock-home" href="/" aria-label="Back to the dashboard">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></svg>
-      <span>Dashboard</span>
-    </a>
+    <div class="bs-dock-left">
+      <a class="bs-dock-home" href="/" aria-label="Back to the dashboard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></svg>
+        <span>Dashboard</span>
+      </a>
+      <button type="button" class="bs-dock-home bs-paper-open" id="bs-paper-open">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h13v13a2 2 0 0 0 2 2H6a2 2 0 0 1-2-2zM17 9h3v9a2 2 0 0 1-4 0M7 9h7M7 13h7M7 16h4"/></svg>
+        <span>Today’s paper</span>
+      </button>
+    </div>
     <button type="button" class="bs-talk" id="bs-talk" data-state="idle"{{if not (or .Talk .VoiceWS)}} disabled{{end}} aria-describedby="bs-talk-state">
       <span class="bs-talk-ring" aria-hidden="true"></span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
@@ -114,6 +129,23 @@
     </div>
   </nav>
 </div>
+
+<div class="bs-transcript" id="bs-transcript" hidden aria-live="polite">
+  <p class="bs-said" id="bs-said"></p>
+  <p class="bs-reply" id="bs-reply"></p>
+</div>
+
+<div class="bs-ringing" id="bs-ringing" role="alertdialog" aria-labelledby="bs-ringing-label" hidden>
+  <div class="bs-ringing-card">
+    <p class="bs-ringing-kicker">Timer done</p>
+    <p class="bs-ringing-label" id="bs-ringing-label"></p>
+    <button type="button" class="bs-ringing-stop" id="bs-ringing-stop">Stop</button>
+  </div>
+</div>
+
+<article class="bs-paper" id="bs-paper" hidden aria-label="Today’s newspaper">
+  <div class="bs-paper-sheet" id="bs-paper-sheet"></div>
+</article>
 
 <div class="bs-announce" id="bs-announce" role="alert" hidden>
   <p id="bs-announce-text"></p>

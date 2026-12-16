@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/novapixel1010/outpost-hub/internal/config"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/novapixel1010/outpost-hub/internal/auth"
 )
+
+var lastCompletedBy atomic.Value
 
 // fakeBigScreenDonetick serves chores assigned to users 1 and 2 (and one
 // unassigned) and counts completions.
@@ -33,7 +36,14 @@ func fakeBigScreenDonetick(t *testing.T, completed *atomic.Int64) *httptest.Serv
 			]`))
 		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/eapi/v1/chore/") && strings.HasSuffix(r.URL.Path, "/complete"):
 			completed.Add(1)
+			lastCompletedBy.Store(r.URL.Query().Get("completedBy"))
 			w.Write([]byte(`{}`))
+		case r.Method == "GET" && r.URL.Path == "/eapi/v1/circle/members":
+			w.Write([]byte(`{"res":[{"userId":1,"displayName":"Ada L","points":50,"pointsRedeemed":8},{"userId":2,"displayName":"Bo","points":3}]}`))
+		case r.Method == "GET" && r.URL.Path == "/api/v1/chores/history":
+			now := time.Now().UTC().Format(time.RFC3339)
+			w.Write([]byte(`{"res":[{"choreId":20,"choreName":"Make bed","completedBy":1,"performedAt":"` + now + `","status":1},
+			  {"choreId":13,"completedBy":2,"performedAt":"` + now + `","status":1}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -70,7 +80,7 @@ func TestBigScreenSettingsAuthAndMasking(t *testing.T) {
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.AddCookie(signedIn())
 	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
+	onLAN(s).ServeHTTP(rec, req)
 	if rec.Code != 403 {
 		t.Fatalf("cross-site: %d", rec.Code)
 	}
@@ -108,7 +118,7 @@ func TestBigScreenSettingsAuthAndMasking(t *testing.T) {
 		t.Fatalf("remove: %d", rec.Code)
 	}
 	// Nor is any of it on the public page.
-	page := getAnon(s, "/big-screen").Body.String()
+	page := getAnon(onLAN(s), "/big-screen").Body.String()
 	for _, secret := range []string{"dt-secret-1", "bc-secret-2", tok, "127.0.0.1:1/talk"} {
 		if strings.Contains(page, secret) {
 			t.Fatalf("page leaks %q", secret)
@@ -152,18 +162,18 @@ func TestBigScreenSettingsAuthAndMasking(t *testing.T) {
 func TestBigScreenPage(t *testing.T) {
 	s, _ := newTestServerStore(t)
 	// Off by default: a 404 page, and the live endpoints are off too.
-	if rec := getAnon(s, "/big-screen"); rec.Code != 404 {
+	if rec := getAnon(onLAN(s), "/big-screen"); rec.Code != 404 {
 		t.Fatalf("off: %d", rec.Code)
 	}
 	for _, p := range []string{"/api/big-screen/tasks", "/api/big-screen/events"} {
-		if rec := getAnon(s, p); rec.Code != 404 {
+		if rec := getAnon(onLAN(s), p); rec.Code != 404 {
 			t.Errorf("%s while off: %d", p, rec.Code)
 		}
 	}
 	if rec := putBigScreen(s, `{"enabled":true,"voice_ws_url":"ws://192.168.1.5:6055/ws?x=1","members":[{"name":"<script>x</script>"}]}`); rec.Code != 200 {
 		t.Fatal(rec.Body)
 	}
-	rec := getAnon(s, "/big-screen")
+	rec := getAnon(onLAN(s), "/big-screen")
 	if rec.Code != 200 {
 		t.Fatalf("on: %d", rec.Code)
 	}
@@ -174,7 +184,7 @@ func TestBigScreenPage(t *testing.T) {
 		t.Fatalf("csp: %s", c)
 	}
 	// The main dashboard's CSP is unchanged.
-	if c := getAnon(s, "/").Header().Get("Content-Security-Policy"); strings.Contains(c, "connect-src") {
+	if c := getAnon(onLAN(s), "/").Header().Get("Content-Security-Policy"); strings.Contains(c, "connect-src") {
 		t.Fatalf("main csp changed: %s", c)
 	}
 	for raw, want := range map[string]string{
@@ -205,7 +215,7 @@ func TestBigScreenTasks(t *testing.T) {
 	}
 	get := func(path string, cookies ...*http.Cookie) int {
 		res.Status, res.Error, res.Tasks = "", "", nil
-		rec := send(s, "GET", path, "", "", cookies...)
+		rec := send(onLAN(s), "GET", path, "", "", cookies...)
 		json.Unmarshal(rec.Body.Bytes(), &res)
 		return rec.Code
 	}
@@ -252,7 +262,7 @@ func TestBigScreenTasks(t *testing.T) {
 			req.Header.Set(k, v)
 		}
 		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, req)
+		onLAN(s).ServeHTTP(rec, req)
 		return rec.Code
 	}
 	if c := post("/api/big-screen/tasks/11/complete", "text/plain", nil); c != 415 {
@@ -286,6 +296,51 @@ func TestBigScreenTasks(t *testing.T) {
 	if c := post("/api/big-screen/tasks/12/complete", "application/json", nil); c != 429 {
 		t.Errorf("second complete straight away: %d", c)
 	}
+	if got, _ := lastCompletedBy.Load().(string); got != "1" {
+		t.Errorf("credited to %q, want the assignee 1", got)
+	}
+	// Ticked off from Bo's list: Bo gets the credit for a shared chore.
+	time.Sleep(completeGap)
+	postBody := func(path, body string) int {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		onLAN(s).ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if c := postBody("/api/big-screen/tasks/13/complete", `{"member":"bo"}`); c != 200 {
+		t.Fatalf("complete for bo: %d", c)
+	}
+	if got, _ := lastCompletedBy.Load().(string); got != "2" {
+		t.Errorf("credited to %q, want Bo (2)", got)
+	}
+	time.Sleep(completeGap)
+	if c := postBody("/api/big-screen/tasks/13/complete", `{"member":"nobody"}`); c != 404 {
+		t.Errorf("unknown member: %d", c)
+	}
+
+	// The people board: open/due/done counts and spendable points.
+	var board struct {
+		People []bigScreenPerson `json:"people"`
+	}
+	rec := send(onLAN(s), "GET", "/api/big-screen/tasks", "", "")
+	json.Unmarshal(rec.Body.Bytes(), &board)
+	if len(board.People) != 3 {
+		t.Fatalf("people: %s", rec.Body)
+	}
+	ada, bo, guest := board.People[0], board.People[1], board.People[2]
+	if ada.Name != "Ada" || ada.Open != 2 || ada.DueToday != 1 || ada.DoneToday != 1 || ada.DoneNames[0] != "Make bed" || ada.Points == nil || *ada.Points != 42 {
+		t.Errorf("ada: %+v", ada)
+	}
+	if bo.Open != 2 || bo.DueToday != 0 || bo.DoneToday != 1 || bo.DoneNames[0] != "Dishes" || *bo.Points != 3 {
+		t.Errorf("bo: %+v", bo)
+	}
+	if guest.Open != 1 || guest.DoneToday != 0 || guest.Points != nil {
+		t.Errorf("guest: %+v", guest)
+	}
+	if strings.Contains(rec.Body.String(), dtToken) {
+		t.Fatal("token in the board")
+	}
 
 	// Errors: details only for the admin, and the token never shows.
 	putBigScreen(s, `{"donetick_url":"`+dt.URL+`","donetick_token":"wrong-token"}`)
@@ -311,7 +366,7 @@ func TestVoiceWebhook(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, req)
+		onLAN(s).ServeHTTP(rec, req)
 		return rec
 	}
 	timer := `{"action":"start_timer","seconds":300,"label":"Pasta"}`
@@ -333,7 +388,7 @@ func TestVoiceWebhook(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(signedIn())
 	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
+	onLAN(s).ServeHTTP(rec, req)
 	if rec.Code != 401 || len(s.big.hub.Timers()) != 0 {
 		t.Fatalf("cookie: %d", rec.Code)
 	}
@@ -447,7 +502,7 @@ func TestVoiceTalk(t *testing.T) {
 		}
 	}))
 	defer ai.Close()
-	talk := func() int { return send(s, "POST", "/api/big-screen/voice/talk", "application/json", `{}`).Code }
+	talk := func() int { return send(onLAN(s), "POST", "/api/big-screen/voice/talk", "application/json", `{}`).Code }
 	putBigScreen(s, `{"enabled":true}`)
 	if c := talk(); c != 404 {
 		t.Fatalf("without an endpoint: %d", c)
@@ -459,7 +514,100 @@ func TestVoiceTalk(t *testing.T) {
 	if c := talk(); c != 429 || asked.Load() != 1 {
 		t.Fatalf("talk again straight away: %d", c)
 	}
-	if c := send(s, "POST", "/api/big-screen/voice/talk", "text/plain", `{}`).Code; c != 415 {
+	if c := send(onLAN(s), "POST", "/api/big-screen/voice/talk", "text/plain", `{}`).Code; c != 415 {
 		t.Fatalf("form post: %d", c)
+	}
+}
+
+// onLAN serves requests as if they came from a device on the home network
+// (httptest.NewRequest's default address is a public documentation one).
+func onLAN(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr = "192.168.1.20:52000"
+		h.ServeHTTP(w, r)
+	})
+}
+
+func TestWallFence(t *testing.T) {
+	nets := func(s string) config.WallNets {
+		n, err := config.ParseWallNets(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	cases := []struct {
+		nets, peer string
+		hdr        map[string]string
+		want       bool
+	}{
+		{"private", "192.168.1.5:1", nil, true},
+		{"private", "10.0.0.9:1", nil, true},
+		{"private", "[::1]:1", nil, true},
+		{"private", "[::ffff:192.168.1.5]:1", nil, true},
+		{"private", "203.0.113.9:1", nil, false},
+		{"private", "[2001:db8::1]:1", nil, false},
+		// Behind Caddy on the same machine: the forwarded client decides.
+		{"private", "127.0.0.1:1", map[string]string{"X-Forwarded-For": "192.168.1.30"}, true},
+		{"private", "127.0.0.1:1", map[string]string{"X-Forwarded-For": "203.0.113.9"}, false},
+		// A made-up LAN entry before the real address doesn't help.
+		{"private", "127.0.0.1:1", map[string]string{"X-Forwarded-For": "192.168.1.30, 203.0.113.9"}, false},
+		{"private", "127.0.0.1:1", map[string]string{"X-Real-IP": "8.8.8.8"}, false},
+		{"private", "127.0.0.1:1", map[string]string{"Forwarded": `for="[2001:db8::7]:443";proto=https`}, false},
+		{"private", "127.0.0.1:1", map[string]string{"Forwarded": "for=unknown"}, true},
+		{"private", "127.0.0.1:1", map[string]string{"CF-Connecting-IP": "192.168.1.30"}, false},
+		{"192.168.1.0/24", "192.168.2.5:1", nil, false},
+		{"192.168.1.0/24, 100.64.0.7", "100.64.0.7:1", nil, true},
+		{"any", "203.0.113.9:1", map[string]string{"CF-Connecting-IP": "1.2.3.4"}, true},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest("GET", "/big-screen", nil)
+		r.RemoteAddr = c.peer
+		for k, v := range c.hdr {
+			r.Header.Set(k, v)
+		}
+		if got := wallClientTrusted(r, nets(c.nets)); got != c.want {
+			t.Errorf("%s from %s %v: got %v", c.nets, c.peer, c.hdr, got)
+		}
+	}
+
+	// End to end: the page and its data refuse an outside address, the
+	// signed-in admin gets through, and the webhook never does.
+	s, _ := newTestServerStore(t)
+	putBigScreen(s, `{"enabled":true,"voice_webhook_token":"the-webhook-token-123"}`)
+	outside := func(method, path string, cookie bool, hdr map[string]string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		if cookie {
+			req.AddCookie(signedIn())
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, p := range []string{"/big-screen", "/api/big-screen/tasks", "/api/big-screen/events"} {
+		if c := outside("GET", p, false, nil); c != 403 {
+			t.Errorf("%s from outside: %d", p, c)
+		}
+	}
+	if c := outside("GET", "/big-screen", true, nil); c != 200 {
+		t.Errorf("admin from outside: %d", c)
+	}
+	hook := map[string]string{"Authorization": "Bearer the-webhook-token-123"}
+	if c := outside("POST", "/api/big-screen/voice/webhook", true, hook); c != 403 {
+		t.Errorf("webhook from outside: %d", c)
+	}
+	putBigScreen(s, `{"wall_nets":"any"}`)
+	if c := outside("GET", "/big-screen", false, nil); c != 200 {
+		t.Errorf("anywhere: %d", c)
+	}
+	if c := send(s, "PUT", "/api/big-screen/settings", "application/json", `{"wall_nets":"192.168.1.0/33"}`, signedIn()).Code; c != 400 {
+		t.Errorf("bad network saved: %d", c)
+	}
+	if c := send(s, "PUT", "/api/big-screen/settings", "application/json", `{"newspaper_minutes":999}`, signedIn()).Code; c != 400 {
+		t.Errorf("bad minutes saved: %d", c)
 	}
 }

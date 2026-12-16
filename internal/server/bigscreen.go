@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -54,6 +55,7 @@ const (
 type bigScreen struct {
 	hub   *bigscreen.Hub
 	tasks *donetick.Cache
+	board *donetick.BoardCache
 	talk  *http.Client
 	limit limiter
 	// done is closed when the server shuts down, ending event streams.
@@ -67,6 +69,7 @@ func newBigScreen(onError func(base string, err error)) *bigScreen {
 	return &bigScreen{
 		hub:   bigscreen.NewHub(),
 		tasks: c,
+		board: donetick.NewBoardCache(c.Client),
 		talk:  &http.Client{Timeout: talkTimeout},
 		done:  make(chan struct{}),
 	}
@@ -131,6 +134,8 @@ type bigScreenPage struct {
 	// Tasks is whether a Donetick is set up; the card says how otherwise.
 	Tasks                                         bool
 	ShowCalendar, ShowPhotos, ShowMap, ShowTimers bool
+	// Newspaper is the idle minutes before the newspaper shows (0: never).
+	Newspaper int
 }
 
 // wsHost is what a WebSocket host may look like in the page's CSP.
@@ -150,6 +155,11 @@ func (s *Server) handleBigScreen(w http.ResponseWriter, r *http.Request) {
 	cfg := s.db.Get()
 	b := cfg.BigScreen
 	base, token, _ := bigScreenDonetick(cfg)
+	if b.Enabled && !s.wallAllowed(r, b, true) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, wallRefused, http.StatusForbidden)
+		return
+	}
 	page := bigScreenPage{
 		Off:      !b.Enabled,
 		SignedIn: s.auth.Authenticated(r),
@@ -160,6 +170,7 @@ func (s *Server) handleBigScreen(w http.ResponseWriter, r *http.Request) {
 	if b.Enabled {
 		page.Members = b.Members
 		page.Talk = b.AIEndpointURL != ""
+		page.Newspaper = b.NewspaperMinutes
 		page.Tasks = base != "" && token != ""
 		page.ShowCalendar, page.ShowPhotos, page.ShowMap, page.ShowTimers = b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers
 		if ws = wsOrigin(b.VoiceWSURL); ws != "" {
@@ -199,6 +210,72 @@ type bigScreenTask struct {
 	WhoColor string `json:"who_color,omitempty"`
 }
 
+// bigScreenPerson is one roster member's tile on the people board.
+type bigScreenPerson struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Color string `json:"color,omitempty"`
+	// Open is every open task of theirs; DueToday those due by tonight
+	// (overdue included); DoneToday what they finished since midnight.
+	// The board shows DoneToday of DoneToday+DueToday.
+	Open      int      `json:"open"`
+	DueToday  int      `json:"due_today"`
+	DoneToday int      `json:"done_today"`
+	DoneNames []string `json:"done_names"`
+	// Points is what they have to spend in Donetick; nil when unknown
+	// (not linked, or the token can't read the circle).
+	Points *int64 `json:"points,omitempty"`
+}
+
+// bigScreenPeople builds the people board from the open tasks and today's
+// Donetick history and members. Roster members not linked to a Donetick
+// user count the unassigned tasks.
+func bigScreenPeople(roster []config.Member, tasks []donetick.Task, board donetick.Board, now time.Time) []bigScreenPerson {
+	y, m, d := now.Date()
+	tonight := time.Date(y, m, d+1, 0, 0, 0, 0, now.Location())
+	names := map[int64]string{}
+	for _, t := range tasks {
+		names[t.ID] = t.Name
+	}
+	points := map[int64]int64{}
+	for _, mem := range board.Members {
+		points[mem.ID] = mem.Points
+	}
+	out := make([]bigScreenPerson, 0, len(roster))
+	for _, mem := range roster {
+		p := bigScreenPerson{ID: mem.ID, Name: mem.Name, Color: mem.Color, DoneNames: []string{}}
+		for _, t := range tasks {
+			if !taskFor(t, mem.DonetickUserID) {
+				continue
+			}
+			p.Open++
+			if !t.Due.IsZero() && t.Due.Before(tonight) {
+				p.DueToday++
+			}
+		}
+		if mem.DonetickUserID > 0 {
+			for _, done := range board.Done {
+				if done.CompletedBy != mem.DonetickUserID {
+					continue
+				}
+				p.DoneToday++
+				name := done.Name
+				if name == "" {
+					name = names[done.ChoreID]
+				}
+				if name != "" && len(p.DoneNames) < 8 {
+					p.DoneNames = append(p.DoneNames, name)
+				}
+			}
+			if pts, ok := points[mem.DonetickUserID]; ok {
+				p.Points = &pts
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 // handleBigScreenTasks lists Donetick tasks for ?member= (a roster id, or
 // "all"/nothing for everyone). status is "ok", "unconfigured", "loading"
 // or "error"; the error's details are only for the signed-in admin.
@@ -208,6 +285,10 @@ func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
 	b := cfg.BigScreen
 	if !b.Enabled {
 		writeError(w, http.StatusNotFound, "The Big Screen is turned off.")
+		return
+	}
+	if !s.wallAllowed(r, b, true) {
+		writeError(w, http.StatusForbidden, wallRefused)
 		return
 	}
 	var member *config.Member
@@ -246,6 +327,22 @@ func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
+	now := time.Now()
+	board := s.big.board.Get(r.Context(), base, token)
+	res["people"] = bigScreenPeople(b.Members, tasks, board, now)
+	res["done_today"] = len(board.Done)
+	if s.auth.Authenticated(r) {
+		var notes []string
+		if board.MembersErr != nil {
+			notes = append(notes, "points: "+board.MembersErr.Error()+" (the token needs circle:read)")
+		}
+		if board.DoneErr != nil {
+			notes = append(notes, "done today: "+board.DoneErr.Error()+" (the token needs chores:read)")
+		}
+		if len(notes) > 0 {
+			res["board_error"] = strings.Join(notes, "; ")
+		}
+	}
 	who := map[int64]config.Member{}
 	for _, m := range b.Members {
 		if m.DonetickUserID > 0 {
@@ -270,7 +367,6 @@ func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
 	if len(picked) > bigScreenTasksShown {
 		picked = picked[:bigScreenTasksShown]
 	}
-	now := time.Now()
 	out := make([]bigScreenTask, 0, len(picked))
 	for _, t := range picked {
 		it := bigScreenTask{ID: t.ID, Name: t.Name, Priority: t.Priority}
@@ -313,6 +409,10 @@ func (s *Server) handleBigScreenComplete(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, "The Big Screen is turned off.")
 		return
 	}
+	if !s.wallAllowed(r, cfg.BigScreen, true) {
+		writeError(w, http.StatusForbidden, wallRefused)
+		return
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "That isn't a task id.")
@@ -323,12 +423,33 @@ func (s *Server) handleBigScreenComplete(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusConflict, "Donetick isn't set up for the Big Screen.")
 		return
 	}
-	tasks, _, ok := s.big.tasks.Top(r.Context(), base, token, bigScreenTaskWait)
-	known := false
-	for _, t := range tasks {
-		known = known || t.ID == id
+	var in struct {
+		Member string `json:"member"`
 	}
-	if !ok || !known {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	var by *config.Member
+	if in.Member != "" && in.Member != "all" {
+		for i := range cfg.BigScreen.Members {
+			if cfg.BigScreen.Members[i].ID == in.Member {
+				by = &cfg.BigScreen.Members[i]
+			}
+		}
+		if by == nil {
+			writeError(w, http.StatusNotFound, "There's no one with that id on the roster.")
+			return
+		}
+	}
+	tasks, _, ok := s.big.tasks.Top(r.Context(), base, token, bigScreenTaskWait)
+	var task *donetick.Task
+	for i := range tasks {
+		if tasks[i].ID == id {
+			task = &tasks[i]
+		}
+	}
+	if !ok || task == nil {
 		writeError(w, http.StatusNotFound, "That task isn't on the list any more.")
 		return
 	}
@@ -336,7 +457,12 @@ func (s *Server) handleBigScreenComplete(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusTooManyRequests, "One moment…")
 		return
 	}
-	if err := donetick.Complete(r.Context(), s.big.tasks.Client, base, token, id); err != nil {
+	// Credit whoever's list it was ticked off from, else its assignee.
+	completedBy := task.AssignedTo
+	if by != nil && by.DonetickUserID > 0 {
+		completedBy = by.DonetickUserID
+	}
+	if err := donetick.Complete(r.Context(), s.big.tasks.Client, base, token, id, completedBy); err != nil {
 		s.log.Warn("big screen: couldn't complete a task", "url", base, "task", id, "err", err)
 		msg := "Donetick didn't take that. Try again in a moment."
 		if s.auth.Authenticated(r) {
@@ -345,8 +471,9 @@ func (s *Server) handleBigScreenComplete(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadGateway, msg)
 		return
 	}
-	s.log.Info("big screen: task completed", "task", id)
+	s.log.Info("big screen: task completed", "task", id, "by", completedBy)
 	s.big.tasks.Forget()
+	s.big.board.Forget()
 	// Other displays reload their list too.
 	_, _ = s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "tasks"})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
@@ -357,8 +484,13 @@ func (s *Server) handleBigScreenComplete(w http.ResponseWriter, r *http.Request)
 // handleBigScreenEvents streams timers, announcements, refreshes and the
 // voice assistant's state to a wall display (Server-Sent Events).
 func (s *Server) handleBigScreenEvents(w http.ResponseWriter, r *http.Request) {
-	if !s.db.Get().BigScreen.Enabled {
+	b := s.db.Get().BigScreen
+	if !b.Enabled {
 		writeError(w, http.StatusNotFound, "The Big Screen is turned off.")
+		return
+	}
+	if !s.wallAllowed(r, b, true) {
+		writeError(w, http.StatusForbidden, wallRefused)
 		return
 	}
 	ch, snapshot, cancel, err := s.big.hub.Subscribe()
@@ -419,6 +551,10 @@ func (s *Server) handleVoiceWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "The Big Screen is turned off.")
 		return
 	}
+	if !s.wallAllowed(r, b, false) {
+		writeError(w, http.StatusForbidden, wallRefused)
+		return
+	}
 	if b.VoiceWebhookToken == "" {
 		writeError(w, http.StatusForbidden, "The voice webhook has no token yet: generate one in Admin → Big Screen → Voice & AI.")
 		return
@@ -469,6 +605,10 @@ func (s *Server) handleVoiceTalk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "No AI endpoint is set up.")
 		return
 	}
+	if !s.wallAllowed(r, b, true) {
+		writeError(w, http.StatusForbidden, wallRefused)
+		return
+	}
 	if !s.big.limit.allow("talk", talkEvery) {
 		writeError(w, http.StatusTooManyRequests, "Already asked; one moment…")
 		return
@@ -500,7 +640,7 @@ func (s *Server) handleVoiceTalk(w http.ResponseWriter, r *http.Request) {
 
 // bigScreenSettings is the Admin panel's Big Screen data. Tokens are only
 // reported as set or not.
-func (s *Server) bigScreenSettings(cfg config.Config) map[string]any {
+func (s *Server) bigScreenSettings(r *http.Request, cfg config.Config) map[string]any {
 	b := cfg.BigScreen
 	_, _, shared := bigScreenDonetick(cfg)
 	members := b.Members
@@ -531,13 +671,16 @@ func (s *Server) bigScreenSettings(cfg config.Config) map[string]any {
 		"show_photos":              b.ShowPhotos,
 		"show_map":                 b.ShowMap,
 		"show_timers":              b.ShowTimers,
+		"wall_nets":                b.WallNets,
+		"newspaper_minutes":        b.NewspaperMinutes,
+		"your_address_trusted":     wallClientTrusted(r, bigScreenNets(b)),
 		"displays":                 s.big.hub.Subscribers(),
 	}
 }
 
 func (s *Server) handleGetBigScreen(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, s.bigScreenSettings(s.db.Get()))
+	writeJSON(w, http.StatusOK, s.bigScreenSettings(r, s.db.Get()))
 }
 
 // bigScreenInput is a settings save: every field is optional and left
@@ -563,6 +706,8 @@ type bigScreenInput struct {
 	ShowPhotos           *bool            `json:"show_photos"`
 	ShowMap              *bool            `json:"show_map"`
 	ShowTimers           *bool            `json:"show_timers"`
+	WallNets             *string          `json:"wall_nets"`
+	NewspaperMinutes     *int             `json:"newspaper_minutes"`
 }
 
 // apply cleans in onto b, returning the first problem.
@@ -656,6 +801,19 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 		}
 		b.MapConfigJSON = v
 	}
+	if in.WallNets != nil {
+		n, err := config.CleanWallNets(*in.WallNets)
+		if err != nil {
+			return err
+		}
+		b.WallNets = n
+	}
+	if in.NewspaperMinutes != nil {
+		if *in.NewspaperMinutes < 0 || *in.NewspaperMinutes > config.MaxNewspaperMinutes {
+			return fmt.Errorf("the newspaper starts after 0 to %d minutes (0 turns it off)", config.MaxNewspaperMinutes)
+		}
+		b.NewspaperMinutes = *in.NewspaperMinutes
+	}
 	for _, f := range []struct {
 		dst *bool
 		src *bool
@@ -733,7 +891,7 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.db.Get()
 	s.log.Info("big screen settings changed", "settings", cfg.BigScreen.String())
-	res := s.bigScreenSettings(cfg)
+	res := s.bigScreenSettings(r, cfg)
 	if newToken != "" {
 		res["new_webhook_token"] = newToken // shown once, in the Admin panel
 	}
@@ -746,6 +904,17 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 			check["error"] = err.Error()
 		} else {
 			check["tasks"] = total
+			s.big.board.Forget()
+			board := s.big.board.Get(r.Context(), base, token)
+			check["members_ok"], check["history_ok"] = board.MembersErr == nil, board.DoneErr == nil
+			if board.MembersErr != nil {
+				check["members_error"] = board.MembersErr.Error()
+			} else {
+				check["members"] = len(board.Members)
+			}
+			if board.DoneErr != nil {
+				check["history_error"] = board.DoneErr.Error()
+			}
 		}
 		res["donetick_check"] = check
 	}

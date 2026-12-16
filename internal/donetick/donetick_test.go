@@ -284,17 +284,90 @@ func TestComplete(t *testing.T) {
 		w.Write([]byte(`{"res":{}}`))
 	}))
 	defer srv.Close()
-	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 42); err != nil {
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 42, 0); err != nil {
 		t.Fatal(err)
 	}
 	if gotMethod != http.MethodPost || gotPath != "/eapi/v1/chore/42/complete" || gotKey != "tok" {
 		t.Fatalf("%s %s %q", gotMethod, gotPath, gotKey)
 	}
 	status = http.StatusUnauthorized
-	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 42); !errors.Is(err, ErrUnauthorized) {
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 42, 0); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("401: %v", err)
 	}
-	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 0); err == nil {
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 0, 0); err == nil {
 		t.Fatal("id 0 accepted")
+	}
+}
+
+func TestBoard(t *testing.T) {
+	now := time.Now()
+	today := now.Add(-time.Minute).UTC().Format(time.RFC3339)
+	yesterday := now.Add(-26 * time.Hour).UTC().Format(time.RFC3339)
+	var mu sync.Mutex
+	var gotQuery, gotComplete string
+	var calls atomic.Int32
+	var membersStatus atomic.Int32
+	membersStatus.Store(http.StatusOK)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("secretkey") != "tok" {
+			w.WriteHeader(401)
+			return
+		}
+		calls.Add(1)
+		switch r.URL.Path {
+		case MembersPath:
+			w.WriteHeader(int(membersStatus.Load()))
+			w.Write([]byte(`{"res":[
+				{"userId":1,"displayName":"Mum","points":"40","pointsRedeemed":10,"isActive":true},
+				{"userId":2,"displayName":"","username":"sam","points":5},
+				{"userId":3,"displayName":"Gone","isActive":false}]}`))
+		case HistoryPath:
+			mu.Lock()
+			gotQuery = r.URL.RawQuery
+			mu.Unlock()
+			w.Write([]byte(`{"res":[
+				{"choreId":7,"completedBy":1,"performedAt":"` + today + `","status":1,"points":3},
+				{"choreId":8,"completedBy":2,"performedAt":"` + today + `","status":2},
+				{"choreId":9,"completedBy":2,"performedAt":"` + yesterday + `","status":1},
+				{"choreId":10,"completedBy":2,"performedAt":"` + today + `"}]}`))
+		case "/eapi/v1/chore/7/complete":
+			gotComplete = r.URL.RawQuery
+		}
+	}))
+	defer srv.Close()
+
+	c := NewBoardCache(srv.Client())
+	b := c.Get(context.Background(), srv.URL, "tok")
+	if b.MembersErr != nil || b.DoneErr != nil {
+		t.Fatal(b.MembersErr, b.DoneErr)
+	}
+	if len(b.Members) != 2 || b.Members[0] != (Member{1, "Mum", 30}) || b.Members[1] != (Member{2, "sam", 5}) {
+		t.Fatalf("members: %+v", b.Members)
+	}
+	if len(b.Done) != 2 || b.Done[0].ChoreID != 7 || b.Done[0].CompletedBy != 1 || b.Done[1].ChoreID != 10 {
+		t.Fatalf("done: %+v", b.Done)
+	}
+	mu.Lock()
+	q := gotQuery
+	mu.Unlock()
+	if q != "limit=1&members=true" {
+		t.Fatalf("query %q", q)
+	}
+	c.Get(context.Background(), srv.URL, "tok")
+	if calls.Load() != 2 {
+		t.Fatalf("not cached: %d calls", calls.Load())
+	}
+	c.Forget()
+	membersStatus.Store(http.StatusForbidden) // a token without circle:read
+	b = c.Get(context.Background(), srv.URL, "tok")
+	if !errors.Is(b.MembersErr, ErrUnauthorized) || b.DoneErr != nil || len(b.Done) != 2 {
+		t.Fatalf("half a board: %+v", b)
+	}
+	if b := c.Get(context.Background(), srv.URL, "wrong"); b.MembersErr == nil || b.DoneErr == nil {
+		t.Fatal("wrong token cached as the right one")
+	}
+
+	if err := Complete(context.Background(), srv.Client(), srv.URL, "tok", 7, 2); err != nil || gotComplete != "completedBy=2" {
+		t.Fatalf("completedBy: %v %q", err, gotComplete)
 	}
 }

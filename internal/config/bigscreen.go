@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -53,6 +54,14 @@ type BigScreen struct {
 
 	// Which widget cards are shown (they all are by default).
 	ShowCalendar, ShowPhotos, ShowMap, ShowTimers bool
+
+	// WallNets lists the networks the wall display answers (see
+	// ParseWallNets): "private" (the default), "any", or addresses and
+	// CIDR ranges separated by commas.
+	WallNets string
+	// NewspaperMinutes is how long the display sits untouched before it
+	// shows the newspaper; 0 never does.
+	NewspaperMinutes int
 }
 
 // Member is one person on the Big Screen's family roster.
@@ -78,12 +87,18 @@ const (
 	MaxMapConfigLen       = 16 << 10
 	// MinWebhookTokenLen keeps the voice webhook's token hard to guess.
 	MinWebhookTokenLen = 16
+	// DefaultWallNets answers home networks only.
+	DefaultWallNets         = "private"
+	DefaultNewspaperMinutes = 10
+	MaxNewspaperMinutes     = 240
+	MaxWallNetsLen          = 1024
 )
 
 // DefaultBigScreen is a new dashboard's Big Screen: off, every widget card
 // shown.
 func DefaultBigScreen() BigScreen {
-	return BigScreen{ShowCalendar: true, ShowPhotos: true, ShowMap: true, ShowTimers: true}
+	return BigScreen{ShowCalendar: true, ShowPhotos: true, ShowMap: true, ShowTimers: true,
+		WallNets: DefaultWallNets, NewspaperMinutes: DefaultNewspaperMinutes}
 }
 
 // Clone returns a copy that shares nothing with b.
@@ -108,9 +123,10 @@ func (b BigScreen) String() string {
 		}
 		return "set"
 	}
-	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s immich:%q immich_token:%s album:%q map:%q}",
+	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s immich:%q immich_token:%s album:%q map:%q nets:%q newspaper:%d}",
 		b.Enabled, b.Title, b.DonetickURL, set(b.DonetickToken), len(b.Members), b.VoiceWSURL, set(b.VoiceWebhookToken),
-		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.MapMode)
+		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.MapMode,
+		b.WallNets, b.NewspaperMinutes)
 }
 
 // GoString is String, so %#v doesn't print the secrets either.
@@ -266,6 +282,14 @@ func (b BigScreen) validate() error {
 	if err := ValidMapConfig(b.MapConfigJSON); err != nil {
 		return err
 	}
+	if clean, err := CleanWallNets(b.WallNets); err != nil {
+		return err
+	} else if clean != b.WallNets {
+		return fmt.Errorf("the trusted networks %q aren't in their clean form", b.WallNets)
+	}
+	if b.NewspaperMinutes < 0 || b.NewspaperMinutes > MaxNewspaperMinutes {
+		return fmt.Errorf("the newspaper starts after 0 to %d minutes", MaxNewspaperMinutes)
+	}
 	if utf8.RuneCountInString(b.ImmichAlbum) > MaxTitleLen {
 		return fmt.Errorf("the Immich album is longer than %d characters", MaxTitleLen)
 	}
@@ -294,4 +318,107 @@ func ValidMapConfig(s string) error {
 		return errors.New("the map settings must be a JSON object, like {\"svg\": \"/icons/floor.svg\"}")
 	}
 	return nil
+}
+
+// WallNets is a parsed trusted-network list (see ParseWallNets).
+type WallNets struct {
+	Any      bool
+	Prefixes []netip.Prefix
+}
+
+// privateNets is what "private" means: this computer, home networks
+// (RFC 1918 and IPv6 unique-local), link-local addresses, and the
+// 100.64.0.0/10 range Tailscale and other VPNs hand out.
+var privateNets = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+}
+
+// ParseWallNets reads a trusted-network list: "any" (every address),
+// "private" (see privateNets), or comma-separated addresses and CIDR
+// ranges, which may include "private". "" means "private".
+func ParseWallNets(s string) (WallNets, error) {
+	var n WallNets
+	s = strings.TrimSpace(s)
+	if s == "" {
+		s = DefaultWallNets
+	}
+	if len(s) > MaxWallNetsLen {
+		return n, fmt.Errorf("the trusted networks are longer than %d characters", MaxWallNetsLen)
+	}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		switch strings.ToLower(part) {
+		case "":
+			continue
+		case "any", "*", "anywhere":
+			n.Any = true
+			continue
+		case "private", "lan", "home":
+			n.Prefixes = append(n.Prefixes, privateNets...)
+			continue
+		}
+		if p, err := netip.ParsePrefix(part); err == nil {
+			n.Prefixes = append(n.Prefixes, p.Masked())
+			continue
+		}
+		if a, err := netip.ParseAddr(part); err == nil {
+			a = a.Unmap()
+			n.Prefixes = append(n.Prefixes, netip.PrefixFrom(a, a.BitLen()))
+			continue
+		}
+		return n, fmt.Errorf("%q in the trusted networks isn't an address, a range like 192.168.1.0/24, \"private\" or \"any\"", part)
+	}
+	if !n.Any && len(n.Prefixes) == 0 {
+		return n, errors.New("list at least one trusted network, or \"private\"")
+	}
+	return n, nil
+}
+
+// CleanWallNets returns s in the form it's saved in: trimmed, lower-case
+// keywords, ", " between entries.
+func CleanWallNets(s string) (string, error) {
+	if _, err := ParseWallNets(s); err != nil {
+		return "", err
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return DefaultWallNets, nil
+	}
+	var parts []string
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		switch l := strings.ToLower(part); l {
+		case "any", "*", "anywhere":
+			part = "any"
+		case "private", "lan", "home":
+			part = "private"
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, ", "), nil
+}
+
+// Contains reports whether a is on a trusted network.
+func (n WallNets) Contains(a netip.Addr) bool {
+	if n.Any {
+		return true
+	}
+	a = a.Unmap()
+	for _, p := range n.Prefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
