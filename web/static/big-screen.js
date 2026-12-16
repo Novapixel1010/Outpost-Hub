@@ -1228,13 +1228,17 @@
   });
 
   function overlaysClosed() {
-    return [pinModal, calView, addEl].every(function (o) { return !o || o.hidden; });
+    return [pinModal, calView, addEl, $("bs-housemap")].every(function (o) { return !o || o.hidden; });
   }
 
   function idleCheck() {
     var idle = Date.now() - lastTouch;
     if (member !== "all" && idle > PERSON_IDLE) choose("all");
-    if (idle > PERSON_IDLE && !live) { closeNote(); closeSheet(); closePinModal(); closeAdd(); closeCal(); }
+    if (idle > PERSON_IDLE && !live) {
+      closeNote(); closeSheet(); closePinModal(); closeAdd(); closeCal();
+      // The Home Map (big-screen-map.js) closes itself on this.
+      document.dispatchEvent(new CustomEvent("bs:idle"));
+    }
     if (paperMinutes > 0 && idle > paperMinutes * 60000 && paper.hidden && announce.hidden &&
         ringing.hidden && voice === "idle" && !document.hidden &&
         (!noteBoard || noteBoard.hidden) && (!tsheet || tsheet.hidden) && overlaysClosed()) {
@@ -2027,6 +2031,7 @@
       case "refresh":
         if (ev.target === "page") window.location.reload();
         else if (ev.target === "calendar") { loadCalCard(); if (calView && !calView.hidden) showCal(); }
+        else if (ev.target === "map") document.dispatchEvent(new CustomEvent("bs:map-refresh"));
         else loadTasks();
         break;
       case "voice_state":

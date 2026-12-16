@@ -155,6 +155,11 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 	if err == nil {
 		err = keepWallEvents(ctx, s.db, fresh) // and the events added on the wall
 	}
+	if err == nil {
+		// The Home Map's floors and pins come from the backup; one made
+		// before the map keeps the current ones.
+		err = restoreMap(ctx, upload, s.db, fresh)
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return err
@@ -427,6 +432,34 @@ func keepLocal(ctx context.Context, path, hash, caddySeed string) error {
 		}
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE settings SET caddy_admin_url_seed = ? WHERE id = 1`, caddySeed); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	return db.Close()
+}
+
+// restoreMap fills the restored database at path with the backup's floors
+// and pins, or the live ones when the backup has none.
+func restoreMap(ctx context.Context, upload string, live querier, path string) error {
+	bak, err := openSQL(upload, true)
+	if err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	defer bak.Close()
+	src := live
+	if has, err := hasTable(ctx, bak, "big_screen_floors"); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	} else if has {
+		if pins, err := hasTable(ctx, bak, "big_screen_map_pins"); err != nil || !pins {
+			return invalidBackup("the backup has floors but no map pins table")
+		}
+		src = bak
+	}
+	db, err := openSQL(path, false)
+	if err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	defer db.Close()
+	if err := copyMap(ctx, src, db); err != nil {
 		return fmt.Errorf("prepare restored database: %w", err)
 	}
 	return db.Close()

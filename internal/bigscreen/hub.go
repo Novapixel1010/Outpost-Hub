@@ -49,7 +49,7 @@ type Action struct {
 	ID      string  `json:"id,omitempty"`
 	// announce: Text, shown for Seconds (DefaultAnnounce when 0).
 	Text string `json:"text,omitempty"`
-	// refresh: Target is "tasks" (default), "calendar" or "page".
+	// refresh: Target is "tasks" (default), "calendar", "map" or "page".
 	Target string `json:"target,omitempty"`
 	// voice_state: State is one of VoiceStates.
 	State string `json:"state,omitempty"`
@@ -212,8 +212,8 @@ func (h *Hub) Apply(a Action) (Event, error) {
 		if target == "" {
 			target = "tasks"
 		}
-		if target != "tasks" && target != "page" && target != "calendar" {
-			return ev, invalid("refresh target must be \"tasks\", \"calendar\" or \"page\"")
+		if target != "tasks" && target != "page" && target != "calendar" && target != "map" {
+			return ev, invalid("refresh target must be \"tasks\", \"calendar\", \"map\" or \"page\"")
 		}
 		ev.Type, ev.Target = "refresh", target
 	case "voice_state", "state":

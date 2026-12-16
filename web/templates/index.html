@@ -673,8 +673,23 @@
       </div>
       <p class="field-hint" id="big-album-status" data-role="big-album-status" role="status"></p>
     </section>
+    <section class="addon-card">
+      <p class="addon-name">Home Map floors</p>
+      <p class="field-hint">Upload each floor of the house as an SVG drawing (at most 2 MB). The wall’s <b>Home Map</b> inks it onto parchment.
+        Pins (candles, footprints, music) are placed on the wall itself: open the map and tap <b>Edit Pins</b> (it asks for this admin password).
+        Replacing a floor’s SVG keeps its pins. Scripts, links, images and styles are taken out of uploads.</p>
+      <ul class="map-floor-list" data-role="map-floors" aria-label="Floors"></ul>
+      <div class="map-floor-add">
+        <label class="field big-field"><span>New floor’s name</span>
+          <input type="text" data-role="map-floor-name" maxlength="40" placeholder="Ground floor" autocomplete="off"></label>
+        <label class="field big-field"><span>Floor plan (SVG)</span>
+          <input type="file" data-role="map-floor-file" accept=".svg,image/svg+xml"></label>
+        <button type="button" class="btn btn-small" data-role="map-floor-add">Add floor</button>
+      </div>
+      <p class="field-hint" data-role="map-floor-status" role="status"></p>
+    </section>
     <section class="addon-card is-soon">
-      <p class="addon-name">House map <span class="tag">Coming soon</span></p>
+      <p class="addon-name">Map tiles <span class="tag">Coming soon</span></p>
       <label class="field big-field"><span>Map type</span>
         <select name="map_mode">
           <option value="floorplan">Floor plan (an SVG of the house)</option>

@@ -973,3 +973,14 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 .big-member-secrets { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 6px; align-items: center; padding-bottom: 6px; border-bottom: 1px dashed var(--border); }
 .big-member-secrets .btn { justify-self: start; }
 .big-dt-unassigned { margin-top: 16px; }
+
+/* Big Screen → Home Map floors */
+.map-floor-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.map-floor-list:empty { display: none; }
+.map-floor-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border, rgba(127,127,127,.3)); border-radius: 10px; }
+.map-floor-row img { width: 72px; height: 54px; object-fit: contain; background: #f4e6c4; border-radius: 6px; flex: none; }
+.map-floor-row input[type="text"] { flex: 1 1 140px; min-width: 0; min-height: 36px; padding: 6px 10px; }
+.map-floor-row .map-floor-pins { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+.map-floor-row .map-floor-file { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.map-floor-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.map-floor-add .big-field { flex: 1 1 200px; min-width: 0; }

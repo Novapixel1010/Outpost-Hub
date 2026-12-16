@@ -173,6 +173,25 @@ over the config file.
 - `POST /api/big-screen/donetick/members`: lists the Donetick circle's
   members (`id` and `name` only) for the roster's account picker (signed
   in only; typed or saved address and token; needs Donetick Plus)
+- `GET /api/big-screen/map`: the [Home Map](#home-map)'s floors and pins,
+  `{"floors": [{"id", "name", "width", "height", "v", "pins"}], "pins":
+  [{"id", "floor_id", "label", "kind", "x_pct", "y_pct", "lit"}],
+  "signed_in"}` (`entity_id` only for a signed-in admin); `GET
+  /api/big-screen/map/floors/<id>/svg` serves a floor's cleaned drawing
+  (`image/svg+xml`, sandboxed); `POST /api/big-screen/map/pins/<id>/light`
+  lights or snuffs a candle (`{"lit": true}`, same-origin JSON, from the
+  wall)
+- `GET`/`POST /api/big-screen/map/floors`, `PUT`/`DELETE
+  /api/big-screen/map/floors/<id>`: list, add, rename or replace, and
+  delete floors (signed in only; multipart `name` and `svg`, at most 2 MB;
+  replacing the SVG keeps the floor's pins, deleting the floor deletes
+  them)
+- `POST /api/big-screen/map/pins`, `PUT`/`DELETE
+  /api/big-screen/map/pins/<id>`: add, move or change, and delete pins
+  (signed in only; same-origin JSON `{"floor_id", "label", "kind",
+  "entity_id", "x_pct", "y_pct"}`; `kind` is `candle`, `presence` or
+  `media`; `x_pct` and `y_pct` run from 0 to 100 across and down the
+  floor's drawing)
 - `POST /api/big-screen/voice/webhook`: actions from a voice assistant,
   with `Authorization: Bearer <webhook token>`; `POST
   /api/big-screen/voice/talk`: the Talk button's fallback (same-origin)
@@ -277,6 +296,17 @@ Two files in the same folder (`/data` in Docker):
     across and down the sheet), `cleared_json` (what the last **Clear**
     removed, so it can be brought back for a minute), `rev` and
     `updated_at`. Restoring a backup keeps the current note.
+  - `big_screen_floors` (schema version 14): the [Home Map](#home-map)'s
+    floors: `id` (a slug), `name`, `sort_order`, `svg` (the cleaned
+    drawing), `width`, `height` (its viewBox size) and `updated_at`.
+  - `big_screen_map_pins` (schema version 14): the map's pins: `id`,
+    `floor_id`, `label`, `kind` (`candle`, `presence` or `media`),
+    `entity_id` (a Home Assistant entity id, stored only), `x_pct`,
+    `y_pct` (0 to 100 across and down the floor's drawing), `lit` (candles
+    only) and `updated_at`. Pins are never written into the SVG, so
+    replacing a floor's drawing keeps them. Backups include both tables;
+    restoring a backup made before them keeps the current map, and every
+    drawing is cleaned again on the way in.
 
   Older databases get the new columns and tables, with their defaults, at
   startup (schema version 9; a card that already had an animation keeps
@@ -858,7 +888,7 @@ changes.
 `/big-screen` is a family wall display for a 1920×1080 touch monitor (it
 also works on a tablet or phone): a warm, dark glass layout with the date,
 a large clock and running timers along the top, a fixed grid of cards
-(Tasks, Calendar, The Note, the picture of the day and the house map), and
+(Tasks, Calendar, The Note, the picture of the day and the Home Map), and
 a dock with a big **Talk to AI** button and a small link back to the
 dashboard. It has its own settings, separate from the dashboard's.
 
@@ -882,7 +912,8 @@ Big Screen tabs are:
   (optionally) which calendar ids to show, and where events added on the
   wall go (**Load calendars** fills the list); Immich's address and API key
   and the album the picture of the day comes from (**Load albums** fills
-  the list); and the house map's settings, still marked *Coming soon*.
+  the list); and the [Home Map](#home-map)'s floors (add, rename, replace
+  or delete each floor's SVG).
 
 Saved tokens and PINs are never sent back to the browser: the fields say
 *Saved*, leaving one blank keeps it, and **Remove** deletes it. The wall
@@ -1024,6 +1055,43 @@ wall back (without pressing what's underneath); a timer, an announcement or
 the voice assistant brings it back too. **Today's paper** in the dock opens
 it by hand.
 
+### Home Map
+
+**Home Map** (a card on the wall and a button in the dock) opens the
+house's floor plans drawn on old parchment: the sheet unfolds, the walls
+ink themselves in from the middle of each floor outwards, the room names
+and the cartouche (*The Family's Map of the House*, kept by the display's
+title) are written in, and the pins appear. **Draw it again** in the
+cartouche plays it once more. With *reduce motion* set on the device the
+map is simply shown, finished. **Back to the wall**, Escape, or leaving
+the screen alone closes it.
+
+**Floors.** Upload each floor as an SVG in Admin → Big Screen → Calendar
+· Immich · Map (up to 8 floors, 2 MB each). Any drawing program's SVG
+works; whatever colours it uses, the map draws it in ink. Uploads are
+cleaned on the server: only shapes and text are kept, and scripts, links,
+images, styles, ids and event handlers are taken out. On a wide screen
+one or two floors sit side by side; otherwise buttons switch floors.
+
+**The key** tells pins apart by shape, not colour: a candle that burns or
+sleeps, footprints (*someone is about*), a gramophone (*music plays*) and
+paw prints (*the dogs*: a presence pin whose label mentions a dog, pup or
+paw). Anyone at the wall can tap a candle to light or snuff it; every
+display follows.
+
+**Edit Pins** (next to *the dogs* in the key) needs the dashboard's admin
+password: it asks for it on the wall if this display isn't signed in.
+While editing, the button reads **Done Editing** and the floors show a
+crosshair: tap a floor to drop a pin, then give it a label, a type
+(Candle, Presence or Media) and, optionally, a Home Assistant entity id;
+drag a pin to move it (arrow keys nudge the selected one); **Delete** asks
+twice. Pins are stored as percentages of the floor's drawing, so they stay
+put at any screen size and when the drawing is replaced.
+
+Outpost Hub doesn't talk to Home Assistant: the entity id is kept with the
+pin for later and isn't sent to the wall unless an admin is signed in, and
+lighting a candle only changes the map.
+
 **Trusted networks.** The display, its live updates, its task buttons and
 the voice webhook only answer devices on the networks listed in **Trusted
 networks** (`403` otherwise). `private` (the default) means the home
@@ -1078,7 +1146,7 @@ curl -X POST http://outpost.lan:8080/api/big-screen/voice/webhook \
 | `start_timer` | `seconds` (1–86400), `label` | Adds a countdown to the header; when done it chimes and fills the screen with a **Stop** button. At most 10 run at once. |
 | `cancel_timer` | `id` or `label`; neither cancels all | Removes timers. |
 | `announce` | `text` (up to 280 characters), `seconds` (default 12, up to 300) | Shows the text full screen; a tap dismisses it. |
-| `refresh` | `target`: `tasks` (default), `calendar` or `page` | Reloads the task list, the calendar, or the whole page. |
+| `refresh` | `target`: `tasks` (default), `calendar`, `map` or `page` | Reloads the task list, the calendar, the Home Map, or the whole page. |
 | `voice_state` | `state`: `idle`, `listening`, `thinking`, `speaking` | Shows the assistant's state on the Talk button. |
 
 The answer is `{"ok": true, "event": {…}, "displays": <open displays>}`.

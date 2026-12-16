@@ -51,8 +51,9 @@ const (
 	// Linkding bookmark search (linkding_*), version 12 the Tabs add-on
 	// (settings.tabs_enabled and default_caddy_tab, the tabs table, and
 	// tab_id on services and custom cards), version 13 the /big-screen
-	// wall display (the big_screen_settings table).
-	schemaVersion = 13
+	// wall display (the big_screen_settings table), version 14 the Home Map's
+	// floor plans and pins (big_screen_floors, big_screen_map_pins).
+	schemaVersion = 14
 )
 
 // ErrConflict means the dashboard changed since the caller read it.
@@ -199,6 +200,32 @@ var schema = []string{
 		rev          INTEGER NOT NULL DEFAULT 0,
 		updated_at   TEXT    NOT NULL DEFAULT ''
 	) STRICT`,
+	// The Home Map's floor plans: each a cleaned SVG (internal/floorplan),
+	// in order. Replacing a floor's SVG keeps its pins.
+	`CREATE TABLE IF NOT EXISTS big_screen_floors (
+		id         TEXT    PRIMARY KEY,
+		name       TEXT    NOT NULL,
+		sort_order INTEGER NOT NULL DEFAULT 0,
+		svg        TEXT    NOT NULL,
+		width      REAL    NOT NULL CHECK (width > 0),
+		height     REAL    NOT NULL CHECK (height > 0),
+		updated_at TEXT    NOT NULL
+	) STRICT`,
+	// The pins placed on the floors, as percentages of the floor's
+	// drawing (so they stay put at any screen size, and in a replaced SVG
+	// of the same house). Never stored in the SVG itself.
+	`CREATE TABLE IF NOT EXISTS big_screen_map_pins (
+		id         INTEGER PRIMARY KEY,
+		floor_id   TEXT    NOT NULL,
+		label      TEXT    NOT NULL DEFAULT '',
+		kind       TEXT    NOT NULL CHECK (kind IN ('candle', 'presence', 'media')),
+		entity_id  TEXT    NOT NULL DEFAULT '',
+		x_pct      REAL    NOT NULL CHECK (x_pct >= 0 AND x_pct <= 100),
+		y_pct      REAL    NOT NULL CHECK (y_pct >= 0 AND y_pct <= 100),
+		lit        INTEGER NOT NULL DEFAULT 0 CHECK (lit IN (0, 1)),
+		updated_at TEXT    NOT NULL
+	) STRICT`,
+	`CREATE INDEX IF NOT EXISTS big_screen_map_pins_floor ON big_screen_map_pins (floor_id)`,
 	adminSchema,
 }
 
