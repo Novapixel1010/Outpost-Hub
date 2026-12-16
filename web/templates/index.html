@@ -629,8 +629,10 @@
     <p class="field-hint big-lead">BeaconCal fills the Calendar card and Immich gives the screen its picture of the day. The house map holds its place with a <span class="tag">Coming soon</span> badge.</p>
     <section class="addon-card">
       <p class="addon-name">Calendar (BeaconCal)</p>
-      <p class="field-hint">BeaconCal is read-only, so its events show on the wall but events added on the wall (with a PIN) are kept here in
-        Outpost Hub (and in its backups) rather than written back to your CalDAV calendar. Without BeaconCal the calendar still works with those.</p>
+      <p class="field-hint">BeaconCal’s events show on the Calendar card. Events added on the wall (with a PIN) go to the BeaconCal calendar you
+        choose below, and from there to your CalDAV calendar; that needs a BeaconCal API key with <b>Read &amp; Write</b> access (BeaconCal → Admin →
+        API Keys). Choose <i>Keep them in Outpost Hub</i> to store them here instead (and in Outpost Hub’s backups) with a read-only key.
+        Without BeaconCal the calendar still works with those.</p>
       <label class="field big-field"><span>BeaconCal address</span>
         <input type="url" name="beaconcal_url" placeholder="http://beaconcal:8081" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
       <label class="field big-field"><span>API key</span>
@@ -638,6 +640,12 @@
       <label class="field big-field"><span>Calendar ids <span class="field-optional">(optional; blank shows every calendar)</span></span>
         <input type="text" name="beaconcal_calendar_id" placeholder="3, 7" autocomplete="off" spellcheck="false" inputmode="numeric" maxlength="200"></label>
       <button type="button" class="btn btn-small" data-role="big-clear" data-token="beaconcal_token" hidden>Remove saved key</button>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Save events added on the wall to</span>
+          <select name="beaconcal_write_calendar_id" aria-describedby="big-bcal-status"><option value="0">Keep them in Outpost Hub</option></select></label>
+        <button type="button" class="btn btn-small" data-role="big-bcal-load">Load calendars</button>
+      </div>
+      <p class="field-hint" id="big-bcal-status" data-role="big-bcal-status" role="status"></p>
     </section>
     <section class="addon-card">
       <p class="addon-name">Picture of the day (Immich)</p>

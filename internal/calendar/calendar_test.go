@@ -90,3 +90,26 @@ func TestCombined(t *testing.T) {
 		t.Fatalf("no beaconcal: %v %v", evs, err)
 	}
 }
+
+func TestDescriptionRoundTrip(t *testing.T) {
+	b := BeaconCal{Names: map[string]string{"sam": "Sam", "maya": "Maya Lee"}}
+	d := b.describe([]string{"maya", "sam", "zed"}, "sam")
+	if d != "For: Maya Lee, Sam\nAdded on the Outpost Hub wall by Sam" {
+		t.Fatalf("describe: %q", d)
+	}
+	who, by := b.readDescription("Bring snacks\nfor: maya lee, SAM, Someone else\nAdded on the Outpost Hub wall by Sam")
+	if strings.Join(who, ",") != "maya,sam" || by != "sam" {
+		t.Fatalf("read back: %v %q", who, by)
+	}
+	if who, by := b.readDescription("Just notes"); who != nil || by != "" {
+		t.Fatalf("plain notes: %v %q", who, by)
+	}
+	// Without a calendar to write to, BeaconCal stays read only.
+	c := Combined{Read: BeaconCal{Base: "http://x", Key: "k"}}
+	if err := c.DeleteEvent(t.Context(), "bcal-5"); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("delete read-only: %v", err)
+	}
+	if _, err := (BeaconCal{Base: "http://x", Key: "k"}).CreateEvent(t.Context(), Event{Title: "x"}); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("create read-only: %v", err)
+	}
+}

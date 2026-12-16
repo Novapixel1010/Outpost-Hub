@@ -2185,6 +2185,68 @@
         .finally(function () { albumLoad.disabled = false; });
     }
     albumLoad.addEventListener("click", function () { loadAlbums(false); });
+
+    // Where events added on the wall go: a BeaconCal calendar (the key
+    // needs write access) or Outpost Hub itself (0).
+    var bcalLoad = form.querySelector('[data-role="big-bcal-load"]');
+    var bcalStatus = form.querySelector('[data-role="big-bcal-status"]');
+    var bcalCals = null;
+    function setBcalCals(list, chosen, canWrite) {
+      var sel = f.beaconcal_write_calendar_id;
+      chosen = Number(chosen) || 0;
+      sel.textContent = "";
+      var none = document.createElement("option");
+      none.value = "0";
+      none.textContent = "Keep them in Outpost Hub";
+      sel.append(none);
+      var found = false;
+      (list || []).forEach(function (c) {
+        var o = document.createElement("option");
+        o.value = String(c.id);
+        o.textContent = c.name + " (BeaconCal calendar " + c.id + ")";
+        o.disabled = canWrite === false && c.id !== chosen;
+        if (c.id === chosen) found = true;
+        sel.append(o);
+      });
+      if (chosen && !found) {
+        var keep = document.createElement("option");
+        keep.value = String(chosen);
+        keep.textContent = list ? "BeaconCal calendar " + chosen + " (not granted to this key)" : "BeaconCal calendar " + chosen;
+        sel.append(keep);
+      }
+      sel.value = String(chosen);
+    }
+    function loadBcalCals() {
+      var url = f.beaconcal_url.value.trim();
+      var token = f.beaconcal_token.value.trim();
+      if (!url) { bcalStatus.textContent = "Type the BeaconCal address first."; return; }
+      if (!token && !(saved && saved.beaconcal_token_set)) { bcalStatus.textContent = "Paste a BeaconCal API key first."; return; }
+      var chosen = f.beaconcal_write_calendar_id.value;
+      bcalStatus.textContent = "Loading calendars…";
+      bcalLoad.disabled = true;
+      fetch("/api/big-screen/beaconcal/calendars", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ beaconcal_url: url, beaconcal_token: token })
+      })
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t load the calendars (" + r.status + ").");
+            bcalCals = d.calendars || [];
+            var canWrite = d.access === "write";
+            setBcalCals(bcalCals, chosen, canWrite);
+            if (d.access === "read") bcalStatus.textContent = "This key is read-only, so events added on the wall stay in Outpost Hub. To save them to BeaconCal, give the key Read & Write access in BeaconCal (Admin → API Keys) and load again.";
+            else if (d.access === "unsupported") bcalStatus.textContent = "This BeaconCal can’t accept new events yet (update it to a version with API write access), so events added on the wall stay in Outpost Hub.";
+            else bcalStatus.textContent = bcalCals.length ? "The key can write. Pick the calendar for events added on the wall, then save." : "The key can write but wasn’t granted any calendars.";
+          });
+        })
+        .catch(function (err) {
+          bcalStatus.textContent = err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message;
+        })
+        .finally(function () { bcalLoad.disabled = false; });
+    }
+    bcalLoad.addEventListener("click", loadBcalCals);
     var tokens = { donetick_token: "Donetick API token", beaconcal_token: "BeaconCal API key", immich_token: "Immich API key" };
 
     function say(msg) { status.textContent = msg; if (msg) reveal(status); }
@@ -2270,6 +2332,8 @@
       f.ai_endpoint_url.value = d.ai_endpoint_url || "";
       f.beaconcal_url.value = d.beaconcal_url || "";
       f.beaconcal_calendar_id.value = d.beaconcal_calendar_id || "";
+      setBcalCals(bcalCals, d.beaconcal_write_calendar_id || 0);
+      if (!d.beaconcal_check) bcalStatus.textContent = "";
       f.immich_url.value = d.immich_url || "";
       setAlbums(albums, d.immich_album || "");
       albumStatus.textContent = "";
@@ -2324,6 +2388,8 @@
             showCheck(msg, missing.length > 0);
           }
           else showCheck("Donetick: " + c.error, true);
+          var bk = d.beaconcal_check;
+          if (bk) bcalStatus.textContent = bk.ok ? "Events added on the wall go to BeaconCal’s “" + bk.calendar + "” calendar." : "Events added on the wall can’t go to BeaconCal: " + bk.error + ".";
           (d.member_checks || []).forEach(function (mc) {
             var line = mc.ok ? mc.name + "’s token works: " + mc.tasks + " open task" + (mc.tasks === 1 ? "" : "s") + "." : mc.name + "’s token: " + mc.error;
             dtCheck.textContent = (dtCheck.hidden ? "" : dtCheck.textContent + " ") + line;
@@ -2403,6 +2469,7 @@
         ai_endpoint_url: f.ai_endpoint_url.value.trim(),
         beaconcal_url: f.beaconcal_url.value.trim(),
         beaconcal_calendar_id: f.beaconcal_calendar_id.value.trim(),
+        beaconcal_write_calendar_id: parseInt(f.beaconcal_write_calendar_id.value, 10) || 0,
         immich_url: f.immich_url.value.trim(),
         immich_album: f.immich_album.value,
         map_mode: f.map_mode.value,
@@ -2442,6 +2509,7 @@
               saved = d;
               reset();
               if (d.immich_url && d.immich_token_set && !albums) loadAlbums(true);
+              if (d.beaconcal_url && d.beaconcal_token_set && !bcalCals) loadBcalCals();
             });
           })
           .catch(function (err) {

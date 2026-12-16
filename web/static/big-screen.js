@@ -1930,7 +1930,9 @@
       };
       tick();
       undoTimer = setInterval(tick, 1000);
-      $("bs-add-done-msg").textContent = "It’s on the calendar for everyone.";
+      $("bs-add-done-msg").textContent = res.data.saved_to === "beaconcal"
+        ? "It’s on the family calendar, and in your calendar apps soon."
+        : "It’s on the calendar for everyone.";
       loadCalCard();
       if (calView && !calView.hidden) showCal();
     }).catch(function () {

@@ -119,6 +119,8 @@ type Event struct {
 	AllDay    bool      `json:"all_day"`
 	StartDate string    `json:"start_date"`
 	EndDate   string    `json:"end_date"`
+	// Description is the event's notes (BeaconCal with write access sends it).
+	Description string `json:"description"`
 }
 
 type eventsResponse struct {

@@ -471,35 +471,36 @@ func (s *Server) bigScreenSettings(r *http.Request, cfg config.Config) map[strin
 		})
 	}
 	return map[string]any{
-		"enabled":                  b.Enabled,
-		"title":                    b.Title,
-		"default_title":            config.DefaultBigScreenTitle,
-		"donetick_url":             b.DonetickURL,
-		"donetick_token_set":       b.DonetickToken != "",
-		"uses_main_donetick":       shared,
-		"main_donetick_configured": cfg.Addons.DonetickURL != "" && cfg.Addons.DonetickToken != "",
-		"members":                  members,
-		"max_members":              config.MaxMembers,
-		"voice_ws_url":             b.VoiceWSURL,
-		"voice_webhook_token_set":  b.VoiceWebhookToken != "",
-		"ai_endpoint_url":          b.AIEndpointURL,
-		"beaconcal_url":            b.BeaconCalURL,
-		"beaconcal_token_set":      b.BeaconCalToken != "",
-		"beaconcal_calendar_id":    b.BeaconCalCalendarID,
-		"immich_url":               b.ImmichURL,
-		"immich_token_set":         b.ImmichToken != "",
-		"immich_album":             b.ImmichAlbum,
-		"map_mode":                 firstNonEmpty(b.MapMode, config.MapModeFloorplan),
-		"map_config_json":          b.MapConfigJSON,
-		"show_calendar":            b.ShowCalendar,
-		"show_photos":              b.ShowPhotos,
-		"show_map":                 b.ShowMap,
-		"show_timers":              b.ShowTimers,
-		"show_note":                b.ShowNote,
-		"wall_nets":                b.WallNets,
-		"newspaper_minutes":        b.NewspaperMinutes,
-		"your_address_trusted":     wallClientTrusted(r, bigScreenNets(b)),
-		"displays":                 s.big.hub.Subscribers(),
+		"enabled":                     b.Enabled,
+		"title":                       b.Title,
+		"default_title":               config.DefaultBigScreenTitle,
+		"donetick_url":                b.DonetickURL,
+		"donetick_token_set":          b.DonetickToken != "",
+		"uses_main_donetick":          shared,
+		"main_donetick_configured":    cfg.Addons.DonetickURL != "" && cfg.Addons.DonetickToken != "",
+		"members":                     members,
+		"max_members":                 config.MaxMembers,
+		"voice_ws_url":                b.VoiceWSURL,
+		"voice_webhook_token_set":     b.VoiceWebhookToken != "",
+		"ai_endpoint_url":             b.AIEndpointURL,
+		"beaconcal_url":               b.BeaconCalURL,
+		"beaconcal_token_set":         b.BeaconCalToken != "",
+		"beaconcal_calendar_id":       b.BeaconCalCalendarID,
+		"beaconcal_write_calendar_id": b.BeaconCalWriteCalendarID,
+		"immich_url":                  b.ImmichURL,
+		"immich_token_set":            b.ImmichToken != "",
+		"immich_album":                b.ImmichAlbum,
+		"map_mode":                    firstNonEmpty(b.MapMode, config.MapModeFloorplan),
+		"map_config_json":             b.MapConfigJSON,
+		"show_calendar":               b.ShowCalendar,
+		"show_photos":                 b.ShowPhotos,
+		"show_map":                    b.ShowMap,
+		"show_timers":                 b.ShowTimers,
+		"show_note":                   b.ShowNote,
+		"wall_nets":                   b.WallNets,
+		"newspaper_minutes":           b.NewspaperMinutes,
+		"your_address_trusted":        wallClientTrusted(r, bigScreenNets(b)),
+		"displays":                    s.big.hub.Subscribers(),
 	}
 }
 
@@ -511,30 +512,31 @@ func (s *Server) handleGetBigScreen(w http.ResponseWriter, r *http.Request) {
 // bigScreenInput is a settings save: every field is optional and left
 // alone when missing. Tokens: a value sets it, "" removes it.
 type bigScreenInput struct {
-	Enabled              *bool          `json:"enabled"`
-	Title                *string        `json:"title"`
-	DonetickURL          *string        `json:"donetick_url"`
-	DonetickToken        *string        `json:"donetick_token"`
-	Members              *[]memberInput `json:"members"`
-	VoiceWSURL           *string        `json:"voice_ws_url"`
-	VoiceWebhookToken    *string        `json:"voice_webhook_token"`
-	GenerateWebhookToken bool           `json:"generate_webhook_token"`
-	AIEndpointURL        *string        `json:"ai_endpoint_url"`
-	BeaconCalURL         *string        `json:"beaconcal_url"`
-	BeaconCalToken       *string        `json:"beaconcal_token"`
-	BeaconCalCalendarID  *string        `json:"beaconcal_calendar_id"`
-	ImmichURL            *string        `json:"immich_url"`
-	ImmichToken          *string        `json:"immich_token"`
-	ImmichAlbum          *string        `json:"immich_album"`
-	MapMode              *string        `json:"map_mode"`
-	MapConfigJSON        *string        `json:"map_config_json"`
-	ShowCalendar         *bool          `json:"show_calendar"`
-	ShowPhotos           *bool          `json:"show_photos"`
-	ShowMap              *bool          `json:"show_map"`
-	ShowTimers           *bool          `json:"show_timers"`
-	ShowNote             *bool          `json:"show_note"`
-	WallNets             *string        `json:"wall_nets"`
-	NewspaperMinutes     *int           `json:"newspaper_minutes"`
+	Enabled                  *bool          `json:"enabled"`
+	Title                    *string        `json:"title"`
+	DonetickURL              *string        `json:"donetick_url"`
+	DonetickToken            *string        `json:"donetick_token"`
+	Members                  *[]memberInput `json:"members"`
+	VoiceWSURL               *string        `json:"voice_ws_url"`
+	VoiceWebhookToken        *string        `json:"voice_webhook_token"`
+	GenerateWebhookToken     bool           `json:"generate_webhook_token"`
+	AIEndpointURL            *string        `json:"ai_endpoint_url"`
+	BeaconCalURL             *string        `json:"beaconcal_url"`
+	BeaconCalToken           *string        `json:"beaconcal_token"`
+	BeaconCalCalendarID      *string        `json:"beaconcal_calendar_id"`
+	BeaconCalWriteCalendarID *int64         `json:"beaconcal_write_calendar_id"`
+	ImmichURL                *string        `json:"immich_url"`
+	ImmichToken              *string        `json:"immich_token"`
+	ImmichAlbum              *string        `json:"immich_album"`
+	MapMode                  *string        `json:"map_mode"`
+	MapConfigJSON            *string        `json:"map_config_json"`
+	ShowCalendar             *bool          `json:"show_calendar"`
+	ShowPhotos               *bool          `json:"show_photos"`
+	ShowMap                  *bool          `json:"show_map"`
+	ShowTimers               *bool          `json:"show_timers"`
+	ShowNote                 *bool          `json:"show_note"`
+	WallNets                 *string        `json:"wall_nets"`
+	NewspaperMinutes         *int           `json:"newspaper_minutes"`
 }
 
 // memberInput is one person as the Admin panel sends them. A token or PIN
@@ -676,6 +678,12 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 			return err
 		}
 		b.BeaconCalCalendarID = c
+	}
+	if in.BeaconCalWriteCalendarID != nil {
+		if *in.BeaconCalWriteCalendarID < 0 {
+			return badInput{errors.New("pick a BeaconCal calendar for new events, or none")}
+		}
+		b.BeaconCalWriteCalendarID = *in.BeaconCalWriteCalendarID
 	}
 	if in.ImmichAlbum != nil {
 		a, err := config.CleanTitle("the Immich album", *in.ImmichAlbum)
@@ -822,6 +830,9 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		res["donetick_check"] = check
+	}
+	if c := s.checkBeaconCalWrites(r.Context(), cfg.BigScreen); c != nil {
+		res["beaconcal_check"] = c
 	}
 	if !cfg.BigScreen.Enabled {
 		// Close open displays' streams: the page now says it's off.

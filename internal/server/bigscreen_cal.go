@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"regexp"
 	"strings"
@@ -95,16 +97,29 @@ func (p cachedBeaconCal) ListEvents(ctx context.Context, from, to time.Time) ([]
 	return append([]calendar.Event(nil), evs...), err
 }
 
-func (cachedBeaconCal) CreateEvent(context.Context, calendar.Event) (calendar.Event, error) {
-	return calendar.Event{}, calendar.ErrReadOnly
+// CreateEvent and DeleteEvent go straight to BeaconCal and drop the cache,
+// so the change shows at once.
+func (p cachedBeaconCal) CreateEvent(ctx context.Context, e calendar.Event) (calendar.Event, error) {
+	ev, err := p.bc.CreateEvent(ctx, e)
+	p.c.forget()
+	return ev, err
 }
 
-func (cachedBeaconCal) DeleteEvent(context.Context, string) error { return calendar.ErrReadOnly }
+func (p cachedBeaconCal) DeleteEvent(ctx context.Context, id string) error {
+	err := p.bc.DeleteEvent(ctx, id)
+	p.c.forget()
+	return err
+}
 
 // calendarFor is the Big Screen's calendar provider.
 func (s *Server) calendarFor(b config.BigScreen) calendar.Combined {
-	bc := calendar.BeaconCal{Client: s.big.cal.client, Base: b.BeaconCalURL, Key: b.BeaconCalToken, CalendarIDs: b.BeaconCalCalendarID}
-	return calendar.Combined{Read: cachedBeaconCal{c: s.big.cal, bc: bc}, Write: calendar.Local{Store: s.db}}
+	names := make(map[string]string, len(b.Members))
+	for _, m := range b.Members {
+		names[m.ID] = m.Name
+	}
+	bc := calendar.BeaconCal{Client: s.big.cal.client, Base: b.BeaconCalURL, Key: b.BeaconCalToken, CalendarIDs: b.BeaconCalCalendarID,
+		WriteCalendar: b.BeaconCalWriteCalendarID, Names: names}
+	return calendar.Combined{Read: cachedBeaconCal{c: s.big.cal, bc: bc}, Write: calendar.Local{Store: s.db}, Remote: bc.Writable()}
 }
 
 // calEvent is an event as the wall gets it.
@@ -137,14 +152,15 @@ func toCalEvent(e calendar.Event, members []config.Member) calEvent {
 		known[m.ID] = true
 	}
 	out.Who = []string{}
-	if e.Source == "wall" {
+	if !known[out.AddedBy] {
+		out.AddedBy = ""
+	}
+	if e.Source == "wall" || len(e.Who) > 0 {
+		// The wall's own events, and BeaconCal events with a "For:" line.
 		for _, id := range e.Who {
 			if known[id] {
 				out.Who = append(out.Who, id)
 			}
-		}
-		if !known[out.AddedBy] {
-			out.AddedBy = ""
 		}
 	} else {
 		for _, m := range members {
@@ -304,10 +320,22 @@ func (s *Server) handleBigScreenAddEvent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ev.AddedBy = member.ID
-	created, err := s.calendarFor(b).CreateEvent(r.Context(), ev)
+	cal := s.calendarFor(b)
+	created, err := cal.CreateEvent(r.Context(), ev)
 	if err != nil {
-		s.log.Error("big screen: add event", "err", err)
-		writeError(w, http.StatusInternalServerError, "Couldn't add the event.")
+		var we *beaconcal.WriteError
+		switch {
+		case errors.As(err, &we) && we.BadInput():
+			writeError(w, http.StatusBadRequest, "BeaconCal didn't take it: "+we.Message)
+		case cal.Remote:
+			// The calendar couldn't be reached or refused the key: say so
+			// rather than quietly keeping the event somewhere else.
+			s.log.Warn("big screen: add event to BeaconCal", "err", err)
+			writeError(w, http.StatusBadGateway, "Couldn't save it to the family calendar ("+err.Error()+"). Try again in a moment.")
+		default:
+			s.log.Error("big screen: add event", "err", err)
+			writeError(w, http.StatusInternalServerError, "Couldn't add the event.")
+		}
 		return
 	}
 	s.big.cal.mu.Lock()
@@ -320,7 +348,8 @@ func (s *Server) handleBigScreenAddEvent(w http.ResponseWriter, r *http.Request)
 	s.big.cal.mu.Unlock()
 	s.log.Info("big screen: event added", "id", created.ID, "by", member.ID)
 	_, _ = s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "calendar"})
-	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "event": toCalEvent(created, b.Members), "undo_seconds": int(undoWindow.Seconds())})
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "event": toCalEvent(created, b.Members), "undo_seconds": int(undoWindow.Seconds()),
+		"saved_to": map[bool]string{true: "beaconcal", false: "wall"}[cal.Remote]})
 }
 
 // handleBigScreenUndoEvent takes back an event the same display added
@@ -349,10 +378,102 @@ func (s *Server) handleBigScreenUndoEvent(w http.ResponseWriter, r *http.Request
 	}
 	if err := s.calendarFor(cfg.BigScreen).DeleteEvent(r.Context(), id); err != nil && !errors.Is(err, calendar.ErrNotFound) {
 		s.log.Error("big screen: undo event", "err", err)
-		writeError(w, http.StatusInternalServerError, "Couldn't take the event back.")
+		s.big.cal.mu.Lock()
+		s.big.cal.recent[id] = rc // let them try again
+		s.big.cal.mu.Unlock()
+		writeError(w, http.StatusBadGateway, "Couldn't take the event back. Try again.")
 		return
 	}
 	s.log.Info("big screen: event undone", "id", id)
 	_, _ = s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "calendar"})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// checkBeaconCalWrites says, after a save, whether events added on the
+// wall can go to BeaconCal: the key must have write access and the chosen
+// calendar must be one it was granted. nil when no calendar is chosen.
+func (s *Server) checkBeaconCalWrites(ctx context.Context, b config.BigScreen) map[string]any {
+	if b.BeaconCalWriteCalendarID <= 0 || b.BeaconCalURL == "" || b.BeaconCalToken == "" {
+		return nil
+	}
+	access, err := beaconcal.CheckAccess(ctx, s.big.cal.client, b.BeaconCalURL, b.BeaconCalToken)
+	res := map[string]any{"ok": false, "access": string(access)}
+	switch {
+	case err != nil:
+		res["error"] = err.Error()
+		return res
+	case access == beaconcal.AccessRead:
+		res["error"] = "the API key is read-only, so new events can't be saved to BeaconCal: in BeaconCal, open Admin → API Keys and give it Read & Write access"
+		return res
+	case access == beaconcal.AccessUnsupported:
+		res["error"] = "this BeaconCal doesn't accept new events yet: update it to a version with API write access"
+		return res
+	}
+	cals, err := beaconcal.Calendars(ctx, s.big.cal.client, b.BeaconCalURL, b.BeaconCalToken)
+	if err != nil {
+		res["error"] = err.Error()
+		return res
+	}
+	for _, c := range cals {
+		if c.ID == b.BeaconCalWriteCalendarID {
+			res["ok"], res["calendar"] = true, c.Name
+			return res
+		}
+	}
+	res["error"] = fmt.Sprintf("the API key wasn't granted calendar %d", b.BeaconCalWriteCalendarID)
+	return res
+}
+
+// handleBeaconCalCalendars lists the calendars BeaconCal's key can use,
+// and whether it may write, for the Admin panel's picker (admin only).
+// The typed address and key are used, or the saved ones.
+func (s *Server) handleBeaconCalCalendars(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		URL   string `json:"beaconcal_url"`
+		Token string `json:"beaconcal_token"`
+	}
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "expected application/json")
+		return
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	saved := s.db.Get().BigScreen
+	if strings.TrimSpace(in.URL) == "" {
+		in.URL = saved.BeaconCalURL
+	}
+	if in.Token == "" {
+		in.Token = saved.BeaconCalToken
+	}
+	base, err := beaconcal.NormalizeURL(in.URL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, capitalize(err.Error())+".")
+		return
+	}
+	if in.Token == "" {
+		writeError(w, http.StatusBadRequest, "Enter BeaconCal's API key first.")
+		return
+	}
+	cals, err := beaconcal.Calendars(r.Context(), s.big.cal.client, base, in.Token)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, capitalize(err.Error())+".")
+		return
+	}
+	access, err := beaconcal.CheckAccess(r.Context(), s.big.cal.client, base, in.Token)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, capitalize(err.Error())+".")
+		return
+	}
+	if cals == nil {
+		cals = []beaconcal.Calendar{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"calendars": cals, "access": access})
 }
