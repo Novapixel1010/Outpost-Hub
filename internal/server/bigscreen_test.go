@@ -292,6 +292,28 @@ func TestBigScreenTasks(t *testing.T) {
 	if b := db.Get().BigScreen; b.Members[0].DonetickToken != adaToken || b.Members[0].PinHash == "" || b.Members[1].PinHash == "" {
 		t.Fatal("secrets lost on a save without them")
 	}
+	// Two people can't share a Donetick account.
+	if rec := putBigScreen(s, `{"members":[{"id":"ada","name":"Ada","donetick_user_id":1},{"id":"bo","name":"Bo","donetick_user_id":1},{"id":"guest","name":"Guest"}]}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "same Donetick account") {
+		t.Errorf("shared account: %d %s", rec.Code, rec.Body)
+	}
+	if b := db.Get().BigScreen; b.Members[1].DonetickUserID != 2 {
+		t.Fatal("a refused save changed the roster")
+	}
+	// The roster's account picker: admin only, ids and names, no token.
+	if c := send(s, "POST", "/api/big-screen/donetick/members", "application/json", `{}`).Code; c != 401 {
+		t.Errorf("anonymous account list: %d", c)
+	}
+	if rec := send(s, "POST", "/api/big-screen/donetick/members", "application/json", `{}`, signedIn()); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), `"name": "Ada L"`) || !strings.Contains(rec.Body.String(), `"id": 2`) ||
+		strings.Contains(rec.Body.String(), adaToken) || strings.Contains(rec.Body.String(), dtToken) || strings.Contains(rec.Body.String(), "points") {
+		t.Errorf("account list: %d %s", rec.Code, rec.Body)
+	}
+	if rec := send(s, "POST", "/api/big-screen/donetick/members", "application/json", `{"donetick_token":"not-a-real-token"}`, signedIn()); rec.Code != 502 || !strings.Contains(rec.Body.String(), "Plus") {
+		t.Errorf("refused token: %d %s", rec.Code, rec.Body)
+	}
+	if c := send(s, "POST", "/api/big-screen/donetick/members", "text/plain", `{}`, signedIn()).Code; c != 415 {
+		t.Errorf("form post: %d", c)
+	}
 	for _, bad := range []string{`"pin":"12345"`, `"pin":"12a4"`, `"pin":" 12"`} {
 		if rec := putBigScreen(s, `{"members":[{"id":"ada","name":"Ada",`+bad+`}]}`); rec.Code != 400 {
 			t.Errorf("PIN %s: %d", bad, rec.Code)

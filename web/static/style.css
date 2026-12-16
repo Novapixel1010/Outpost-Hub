@@ -936,8 +936,18 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 .big-member-list { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 8px; }
 .big-member-list:empty { display: none; }
 .big-member {
-  display: grid; grid-template-columns: minmax(0, 1fr) 92px 44px auto; gap: 6px; align-items: center; min-width: 0;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 190px) 44px auto; gap: 6px; align-items: center; min-width: 0;
 }
+.big-member-account { min-width: 0; display: grid; }
+.big-member-account [hidden] { display: none; }
+.big-member select {
+  min-width: 0; width: 100%; min-height: 36px; padding: 6px 8px; font: inherit; font-size: .9rem; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+}
+.big-member select:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.big-member.is-guessed select { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+.big-dt-accounts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.big-dt-accounts .field-hint { margin: 0; }
 .big-member input {
   min-width: 0; min-height: 36px; padding: 6px 8px; font: inherit; font-size: .9rem; color: var(--text);
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
@@ -954,7 +964,7 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 .big-webhook .dialog-actions { margin-top: 10px; }
 .big-form .field textarea { width: 100%; }
 @media (max-width: 480px) {
-  .big-member { grid-template-columns: minmax(0, 1fr) 80px 40px; }
+  .big-member { grid-template-columns: minmax(0, 1fr) minmax(0, 130px) 40px; }
   .big-member .btn { grid-column: 1 / -1; justify-self: start; }
 }
 .big-form .big-narrow input { max-width: 160px; }

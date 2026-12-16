@@ -2261,13 +2261,28 @@
       var li = el("li", { class: "big-member" });
       li.dataset.id = m.id || "";
       var name = el("input", { type: "text", maxlength: "40", placeholder: "Name", "aria-label": "Name", autocomplete: "off", value: m.name || "" });
-      var uid = el("input", { type: "number", min: "0", step: "1", inputmode: "numeric", "aria-label": "Donetick user id", title: "Donetick user id", value: String(m.donetick_user_id || 0) });
+      // Their Donetick account: picked from the circle when it loads,
+      // else typed as a user id.
+      var uid = el("input", { type: "number", min: "0", step: "1", inputmode: "numeric", "aria-label": "Donetick user id for " + (m.name || "this person"), title: "Donetick user id", value: String(m.donetick_user_id || 0) });
+      var acct = el("select", { "aria-label": "Donetick account for " + (m.name || "this person"), title: "Donetick account" });
+      var account = el("div", { class: "big-member-account" });
+      account.append(acct, uid);
+      acct.dataset.k = "acct";
+      acct.addEventListener("change", function () {
+        li.dataset.picked = "1";
+        li.classList.remove("is-guessed");
+        uid.hidden = acct.value !== "other";
+        if (acct.value === "other") uid.focus();
+        else uid.value = acct.value;
+      });
+      uid.addEventListener("input", function () { li.dataset.picked = "1"; });
       var color = el("input", { type: "color", "aria-label": "Colour", title: "Colour", value: m.color || "#f0a43a" });
       var remove = el("button", { type: "button", class: "btn btn-small" }, "Remove");
       var token = el("input", { type: "password", maxlength: "512", autocomplete: "new-password", spellcheck: "false", "aria-label": "Donetick token for " + (m.name || "this person"),
         placeholder: m.donetick_token_set ? "Token saved — blank keeps it" : "Their Donetick token" });
       var pin = el("input", { type: "password", maxlength: "4", inputmode: "numeric", pattern: "[0-9]{4}", autocomplete: "new-password", "aria-label": "4-digit PIN for " + (m.name || "this person"),
         placeholder: m.pin_set ? "PIN saved" : "4-digit PIN" });
+      name.addEventListener("input", function () { if (!li.dataset.picked) fillAccount(li); });
       name.dataset.k = "name"; uid.dataset.k = "uid"; color.dataset.k = "color"; token.dataset.k = "token"; pin.dataset.k = "pin";
       pin.addEventListener("input", function () { pin.value = pin.value.replace(/[^0-9]/g, "").slice(0, 4); });
       remove.addEventListener("click", function () {
@@ -2288,14 +2303,105 @@
         });
         secrets.append(b);
       });
-      li.append(name, uid, color, remove, secrets);
+      li.append(name, account, color, remove, secrets);
+      fillAccount(li);
       return li;
     }
+
+    // The Donetick circle's accounts for the roster picker: null until
+    // they load (or when they can't), and then each row types an id.
+    var dtAccounts = null;
+    var accountsLoad = form.querySelector('[data-role="big-dt-accounts-load"]');
+    var accountsStatus = form.querySelector('[data-role="big-dt-accounts-status"]');
+    function firstWord(s) { return String(s || "").trim().toLowerCase().split(/\s+/)[0] || ""; }
+    // guessAccount finds the one account whose name matches the person's
+    // (the whole name, or else the first word), not already someone else's.
+    function guessAccount(li) {
+      var name = li.querySelector('[data-k="name"]').value.trim().toLowerCase();
+      if (!name || !dtAccounts) return 0;
+      var taken = {};
+      Array.prototype.forEach.call(memberList.children, function (o) {
+        if (o !== li) taken[accountOf(o)] = true;
+      });
+      var free = dtAccounts.filter(function (a) { return !taken[a.id]; });
+      var whole = free.filter(function (a) { return a.name.trim().toLowerCase() === name; });
+      if (whole.length === 1) return whole[0].id;
+      var first = free.filter(function (a) { return firstWord(a.name) === firstWord(name); });
+      return first.length === 1 ? first[0].id : 0;
+    }
+    function accountOf(li) {
+      var acct = li.querySelector('[data-k="acct"]'), uid = li.querySelector('[data-k="uid"]');
+      if (!acct.hidden && acct.value !== "other") return parseInt(acct.value, 10) || 0;
+      return parseInt(uid.value, 10) || 0;
+    }
+    function fillAccount(li) {
+      var acct = li.querySelector('[data-k="acct"]'), uid = li.querySelector('[data-k="uid"]');
+      var current = parseInt(uid.value, 10) || 0;
+      acct.textContent = "";
+      li.classList.remove("is-guessed");
+      if (!dtAccounts) {
+        acct.hidden = true;
+        uid.hidden = false;
+        return;
+      }
+      if (!current && !li.dataset.picked) {
+        current = guessAccount(li);
+        if (current) li.classList.add("is-guessed");
+      }
+      var opt = function (v, text) {
+        var o = document.createElement("option");
+        o.value = String(v);
+        o.textContent = text;
+        acct.append(o);
+      };
+      opt(0, "No Donetick account");
+      var known = current === 0;
+      dtAccounts.forEach(function (a) {
+        opt(a.id, (a.name || "Donetick user") + " (#" + a.id + ")");
+        if (a.id === current) known = true;
+      });
+      if (!known) opt(current, "Donetick user #" + current + " (not in the circle)");
+      opt("other", "Type an id…");
+      acct.value = String(current);
+      uid.value = String(current);
+      acct.title = li.classList.contains("is-guessed") ? "Picked by name: check it’s right" : "Donetick account";
+      acct.hidden = false;
+      uid.hidden = true;
+    }
+    function loadAccounts(quiet) {
+      var url = f.donetick_url.value.trim(), token = f.donetick_token.value.trim();
+      accountsStatus.textContent = "Loading Donetick accounts…";
+      accountsLoad.disabled = true;
+      return fetch("/api/big-screen/donetick/members", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ donetick_url: url, donetick_token: token })
+      })
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t load the Donetick accounts (" + r.status + ").");
+            dtAccounts = (d.members || []).filter(function (a) { return a.id > 0; });
+            Array.prototype.forEach.call(memberList.children, fillAccount);
+            var guessed = memberList.querySelectorAll(".is-guessed").length;
+            accountsStatus.textContent = dtAccounts.length + " Donetick account" + (dtAccounts.length === 1 ? "" : "s") + " in the circle." +
+              (guessed ? " " + guessed + " picked by matching names (highlighted): check them, then save." : "");
+          });
+        })
+        .catch(function (err) {
+          dtAccounts = null;
+          Array.prototype.forEach.call(memberList.children, fillAccount);
+          var msg = err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message;
+          accountsStatus.textContent = quiet && /address first|token first/.test(msg) ? "Connect Donetick (Donetick tab) to pick each person’s account from a list." : msg;
+        })
+        .finally(function () { accountsLoad.disabled = false; });
+    }
+    accountsLoad.addEventListener("click", function () { loadAccounts(false); });
     function syncAdd() { addMember.disabled = memberList.children.length >= maxMembers; }
     function members() {
       return Array.prototype.map.call(memberList.children, function (li) {
         var q = function (k) { return li.querySelector('[data-k="' + k + '"]'); };
-        var m = { id: li.dataset.id, name: q("name").value.trim(), donetick_user_id: parseInt(q("uid").value, 10) || 0, color: q("color").value };
+        var m = { id: li.dataset.id, name: q("name").value.trim(), donetick_user_id: accountOf(li), color: q("color").value };
         // Secrets go only when typed ("" removes one); otherwise the saved one stays.
         var tok = q("token").value.trim(), pin = q("pin").value;
         if (tok) m.donetick_token = tok; else if (li.dataset.drop_donetick_token) m.donetick_token = "";
@@ -2449,6 +2555,13 @@
           memberList.children[i].querySelector("input").focus();
           return;
         }
+        for (var k = 0; k < i; k++) {
+          if (ms[i].donetick_user_id > 0 && ms[k].donetick_user_id === ms[i].donetick_user_id) {
+            fail(ms[k].name + " and " + ms[i].name + " have the same Donetick account. Each person needs their own.");
+            memberList.children[i].querySelector('[data-k="acct"]:not([hidden]), [data-k="uid"]').focus();
+            return;
+          }
+        }
         if (ms[i].pin && !/^[0-9]{4}$/.test(ms[i].pin)) {
           fail(ms[i].name + "’s PIN needs to be exactly 4 digits.");
           memberList.children[i].querySelector('[data-k="pin"]').focus();
@@ -2511,6 +2624,11 @@
               reset();
               if (d.immich_url && d.immich_token_set && !albums) loadAlbums(true);
               if (d.beaconcal_url && d.beaconcal_token_set && !bcalCals) loadBcalCals();
+              // Only when there's a Donetick and a token to ask with.
+              var anyToken = d.donetick_token_set || (d.members || []).some(function (m) { return m.donetick_token_set; });
+              var dtSet = d.uses_main_donetick ? d.main_donetick_configured : (d.donetick_url && anyToken);
+              if (!dtAccounts && dtSet) loadAccounts(true);
+              else if (!dtAccounts) accountsStatus.textContent = "Connect Donetick (Donetick tab) to pick each person’s account from a list.";
             });
           })
           .catch(function (err) {

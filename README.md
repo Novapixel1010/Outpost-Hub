@@ -170,6 +170,9 @@ over the config file.
   BeaconCal's key was granted, and its `access` (`write`, `read` or
   `unsupported`), for the Admin panel's picker (signed in only; typed or
   saved address and key; checking access writes nothing)
+- `POST /api/big-screen/donetick/members`: lists the Donetick circle's
+  members (`id` and `name` only) for the roster's account picker (signed
+  in only; typed or saved address and token; needs Donetick Plus)
 - `POST /api/big-screen/voice/webhook`: actions from a voice assistant,
   with `Authorization: Bearer <webhook token>`; `POST
   /api/big-screen/voice/talk`: the Talk button's fallback (same-origin)
@@ -900,9 +903,16 @@ The list is soonest due first, overdue in red.
 **Who can tick a chore off** follows Donetick's *assigned to*: a chore
 assigned to someone can only be ticked off by the roster person whose
 Donetick user id matches, and a chore assigned to no one can be ticked off
-by anyone on the roster. That's what each person's **user id** is for: it
-links their tile to their Donetick account (it also matches their points
-and what they did today). **Show unassigned tasks** (Donetick tab, on by
+by anyone on the roster. That's what each person's **Donetick account**
+is for: it links their tile to their Donetick user (it also matches their
+points and what they did today). In Admin → Big Screen → General & Roster
+it's a dropdown of your Donetick circle's members, loaded with the saved
+token (or the one you've just typed), and a new person whose name matches
+an account is matched to it, highlighted so you can check. Pick *No
+Donetick account* for someone without one, or *Type an id…* to enter a
+user id. Listing the circle needs Donetick Plus; without it, or before
+Donetick is connected, each row has a plain user id box instead. Two
+people can't share one account. **Show unassigned tasks** (Donetick tab, on by
 default) can hide the chores no one is assigned, from every list.
 
 **Each person's own Donetick token.** Make a Donetick API token while
