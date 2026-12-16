@@ -161,7 +161,9 @@ var schema = []string{
 		show_note             INTEGER NOT NULL DEFAULT 1,
 		beaconcal_calendar_id TEXT    NOT NULL DEFAULT '',
 		beaconcal_write_calendar_id INTEGER NOT NULL DEFAULT 0,
-		show_unassigned       INTEGER NOT NULL DEFAULT 1
+		show_unassigned       INTEGER NOT NULL DEFAULT 1,
+		ha_url                TEXT    NOT NULL DEFAULT '',
+		ha_token              TEXT    NOT NULL DEFAULT ''
 	) STRICT`,
 	// The wall display's family roster, one row per person, in order. The
 	// Donetick token is a secret like the others; pin_hash is a bcrypt
@@ -261,7 +263,7 @@ type State struct {
 	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
 	// state read from a database made before those columns existed (an
 	// old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding, hasTabs, hasBigScreen bool
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding, hasTabs, hasBigScreen, hasHA bool
 }
 
 func stateOf(c config.Config) State {
@@ -294,6 +296,7 @@ func stateOf(c config.Config) State {
 		hasLinkding:      true,
 		hasTabs:          true,
 		hasBigScreen:     true,
+		hasHA:            true,
 	}
 }
 
@@ -506,6 +509,8 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		{"big_screen_settings", "beaconcal_calendar_id", "TEXT NOT NULL DEFAULT ''"},         // version 13
 		{"big_screen_settings", "beaconcal_write_calendar_id", "INTEGER NOT NULL DEFAULT 0"}, // version 13
 		{"big_screen_settings", "show_unassigned", "INTEGER NOT NULL DEFAULT 1"},             // version 13
+		{"big_screen_settings", "ha_url", "TEXT NOT NULL DEFAULT ''"},                        // version 14
+		{"big_screen_settings", "ha_token", "TEXT NOT NULL DEFAULT ''"},                      // version 14
 	} {
 		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
@@ -732,6 +737,10 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 	if st.BigScreen, st.hasBigScreen, err = loadBigScreen(ctx, q); err != nil {
 		return State{}, 0, err
 	}
+	if st.hasHA, err = hasColumn(ctx, q, "big_screen_settings", "ha_token"); err != nil {
+		return State{}, 0, err
+	}
+	st.hasHA = st.hasHA && st.hasBigScreen
 	return st, rev, nil
 }
 
@@ -837,6 +846,15 @@ func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool,
 	} else {
 		extra += `, 1`
 	}
+	hasHA, err := hasColumn(ctx, q, "big_screen_settings", "ha_token")
+	if err != nil {
+		return b, false, err
+	}
+	if hasHA {
+		extra += `, ha_url, ha_token`
+	} else {
+		extra += `, '', ''`
+	}
 	var members string
 	err = q.QueryRowContext(ctx, `SELECT big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
 			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
@@ -846,7 +864,7 @@ func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool,
 		&b.Enabled, &b.Title, &b.DonetickURL, &b.DonetickToken, &members,
 		&b.VoiceWSURL, &b.VoiceWebhookToken, &b.AIEndpointURL, &b.BeaconCalURL, &b.BeaconCalToken,
 		&b.ImmichURL, &b.ImmichToken, &b.ImmichAlbum, &b.MapMode, &b.MapConfigJSON,
-		&b.ShowCalendar, &b.ShowPhotos, &b.ShowMap, &b.ShowTimers, &b.WallNets, &b.NewspaperMinutes, &b.ShowNote, &b.BeaconCalCalendarID, &b.BeaconCalWriteCalendarID, &b.ShowUnassigned)
+		&b.ShowCalendar, &b.ShowPhotos, &b.ShowMap, &b.ShowTimers, &b.WallNets, &b.NewspaperMinutes, &b.ShowNote, &b.BeaconCalCalendarID, &b.BeaconCalWriteCalendarID, &b.ShowUnassigned, &b.HAURL, &b.HAToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return config.DefaultBigScreen(), true, nil
 	}
@@ -910,8 +928,8 @@ func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
 		INSERT INTO big_screen_settings (id, big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
 			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
 			immich_url, immich_token, immich_album, map_mode, map_config_json,
-			show_calendar, show_photos, show_map, show_timers, wall_nets, newspaper_minutes, show_note, beaconcal_calendar_id, beaconcal_write_calendar_id, show_unassigned)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			show_calendar, show_photos, show_map, show_timers, wall_nets, newspaper_minutes, show_note, beaconcal_calendar_id, beaconcal_write_calendar_id, show_unassigned, ha_url, ha_token)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			big_screen_enabled = excluded.big_screen_enabled, title = excluded.title,
 			donetick_url = excluded.donetick_url, donetick_token = excluded.donetick_token,
@@ -926,11 +944,13 @@ func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
 			wall_nets = excluded.wall_nets, newspaper_minutes = excluded.newspaper_minutes, show_note = excluded.show_note,
 			beaconcal_calendar_id = excluded.beaconcal_calendar_id,
 			beaconcal_write_calendar_id = excluded.beaconcal_write_calendar_id,
-			show_unassigned = excluded.show_unassigned`,
+			show_unassigned = excluded.show_unassigned,
+			ha_url = excluded.ha_url, ha_token = excluded.ha_token`,
 		b.Enabled, b.Title, b.DonetickURL, b.DonetickToken, string(membersJSON),
 		b.VoiceWSURL, b.VoiceWebhookToken, b.AIEndpointURL, b.BeaconCalURL, b.BeaconCalToken,
 		b.ImmichURL, b.ImmichToken, b.ImmichAlbum, b.MapMode, b.MapConfigJSON,
 		b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers, b.WallNets, b.NewspaperMinutes, b.ShowNote, b.BeaconCalCalendarID, b.BeaconCalWriteCalendarID, b.ShowUnassigned,
+		b.HAURL, b.HAToken,
 	); err != nil {
 		return fmt.Errorf("save big screen settings: %w", err)
 	}

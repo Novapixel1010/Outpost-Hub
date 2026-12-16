@@ -2125,6 +2125,7 @@
     var hookClear = form.querySelector('[data-role="big-hook-clear"]');
     var clears = Array.prototype.slice.call(form.querySelectorAll('[data-role="big-clear"]'));
     var albumLoad = form.querySelector('[data-role="big-album-load"]');
+    var haStatus = form.querySelector('[data-role="big-ha-status"]');
     var albumStatus = form.querySelector('[data-role="big-album-status"]');
     var albums = null; // the album list from Immich, once loaded
     var saved = null;
@@ -2247,7 +2248,7 @@
         .finally(function () { bcalLoad.disabled = false; });
     }
     bcalLoad.addEventListener("click", loadBcalCals);
-    var tokens = { donetick_token: "Donetick API token", beaconcal_token: "BeaconCal API key", immich_token: "Immich API key" };
+    var tokens = { donetick_token: "Donetick API token", beaconcal_token: "BeaconCal API key", immich_token: "Immich API key", ha_token: "Home Assistant token" };
 
     function say(msg) { status.textContent = msg; if (msg) reveal(status); }
     function fail(msg) { error.textContent = msg; error.hidden = !msg; if (msg) reveal(error); }
@@ -2441,6 +2442,7 @@
       setBcalCals(bcalCals, d.beaconcal_write_calendar_id || 0);
       if (!d.beaconcal_check) bcalStatus.textContent = "";
       f.immich_url.value = d.immich_url || "";
+      f.ha_url.value = d.ha_url || "";
       setAlbums(albums, d.immich_album || "");
       albumStatus.textContent = "";
       f.map_mode.value = d.map_mode || "floorplan";
@@ -2494,6 +2496,10 @@
             showCheck(msg, missing.length > 0);
           }
           else showCheck("Donetick: " + c.error, true);
+          var hc = d.ha_check;
+          haStatus.textContent = !hc ? "" : hc.ok
+            ? "Connected to Home Assistant: " + hc.lights + (hc.lights === 1 ? " light." : " lights.")
+            : "Home Assistant: " + hc.error + ".";
           var bk = d.beaconcal_check;
           if (bk) bcalStatus.textContent = bk.ok ? "Events added on the wall go to BeaconCal’s “" + bk.calendar + "” calendar." : "Events added on the wall can’t go to BeaconCal: " + bk.error + ".";
           (d.member_checks || []).forEach(function (mc) {
@@ -2586,6 +2592,7 @@
         beaconcal_write_calendar_id: parseInt(f.beaconcal_write_calendar_id.value, 10) || 0,
         immich_url: f.immich_url.value.trim(),
         immich_album: f.immich_album.value,
+        ha_url: f.ha_url.value.trim(),
         map_mode: f.map_mode.value,
         map_config_json: f.map_config_json.value.trim(),
         wall_nets: f.wall_nets.value.trim(),

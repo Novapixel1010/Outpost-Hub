@@ -688,6 +688,18 @@
       </div>
       <p class="field-hint" data-role="map-floor-status" role="status"></p>
     </section>
+    <section class="addon-card">
+      <p class="addon-name">Home Assistant (Home Map candles)</p>
+      <p class="field-hint">A candle on the Home Map can switch a Home Assistant light: tapping it on the wall turns the light on or off, and the
+        map shows the light as it is. Make a long-lived access token on your Home Assistant profile page (Security → Long-lived access tokens);
+        it stays on this server. Then link each candle to a light in <b>Edit Pins</b> on the wall.</p>
+      <label class="field big-field"><span>Home Assistant address</span>
+        <input type="url" name="ha_url" placeholder="http://homeassistant.local:8123" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
+      <label class="field big-field"><span>Long-lived access token</span>
+        <input type="password" name="ha_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+      <button type="button" class="btn btn-small" data-role="big-clear" data-token="ha_token" hidden>Remove saved token</button>
+      <p class="field-hint" data-role="big-ha-status" role="status"></p>
+    </section>
     <section class="addon-card is-soon">
       <p class="addon-name">Map tiles <span class="tag">Coming soon</span></p>
       <label class="field big-field"><span>Map type</span>

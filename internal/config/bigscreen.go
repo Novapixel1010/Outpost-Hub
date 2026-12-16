@@ -60,6 +60,10 @@ type BigScreen struct {
 	ImmichURL   string
 	ImmichToken string
 	ImmichAlbum string
+	// Home Assistant: the Home Map's candles can switch a light. HAToken
+	// is a long-lived access token (a secret).
+	HAURL   string
+	HAToken string
 	// MapMode is "floorplan" (a custom SVG) or "tiles" (a tile URL).
 	MapMode       string
 	MapConfigJSON string
@@ -155,9 +159,9 @@ func (b BigScreen) String() string {
 			pins++
 		}
 	}
-	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d member_tokens:%d member_pins:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s beaconcal_calendar:%q beaconcal_write:%d immich:%q immich_token:%s album:%q map:%q nets:%q newspaper:%d unassigned:%v}",
+	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d member_tokens:%d member_pins:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s beaconcal_calendar:%q beaconcal_write:%d immich:%q immich_token:%s album:%q ha:%q ha_token:%s map:%q nets:%q newspaper:%d unassigned:%v}",
 		b.Enabled, b.Title, b.DonetickURL, set(b.DonetickToken), len(b.Members), tokens, pins, b.VoiceWSURL, set(b.VoiceWebhookToken),
-		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.BeaconCalCalendarID, b.BeaconCalWriteCalendarID, b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.MapMode,
+		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.BeaconCalCalendarID, b.BeaconCalWriteCalendarID, b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.HAURL, set(b.HAToken), b.MapMode,
 		b.WallNets, b.NewspaperMinutes, b.ShowUnassigned)
 }
 
@@ -292,6 +296,7 @@ func (b BigScreen) validate() error {
 		{"the AI endpoint", b.AIEndpointURL},
 		{"the BeaconCal address", b.BeaconCalURL},
 		{"the Immich address", b.ImmichURL},
+		{"the Home Assistant address", b.HAURL},
 	} {
 		if _, err := CleanServiceURL(u.what, u.v); err != nil {
 			return err
@@ -305,6 +310,7 @@ func (b BigScreen) validate() error {
 		{"the voice webhook token", b.VoiceWebhookToken},
 		{"the BeaconCal token", b.BeaconCalToken},
 		{"the Immich token", b.ImmichToken},
+		{"the Home Assistant token", b.HAToken},
 	} {
 		if c, err := CleanBigScreenSecret(s.what, s.v); err != nil {
 			return err

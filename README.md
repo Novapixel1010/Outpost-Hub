@@ -178,9 +178,16 @@ over the config file.
   [{"id", "floor_id", "label", "kind", "x_pct", "y_pct", "lit"}],
   "signed_in"}` (`entity_id` only for a signed-in admin); `GET
   /api/big-screen/map/floors/<id>/svg` serves a floor's cleaned drawing
-  (`image/svg+xml`, sandboxed); `POST /api/big-screen/map/pins/<id>/light`
-  lights or snuffs a candle (`{"lit": true}`, same-origin JSON, from the
-  wall)
+  (`image/svg+xml`, sandboxed); `POST /api/big-screen/map/pins/<id>/toggle`
+  lights or snuffs a candle (`{"lit": true}`, or `{}` to flip it;
+  same-origin JSON, from the wall). A candle linked to a Home Assistant
+  light switches it too; when Home Assistant can't, the candle still
+  changes and the answer carries `"ha": {"ok": false, "error"}`
+- `GET /api/big-screen/ha/lights`: Home Assistant's `light.*` entities,
+  `{"configured", "lights": [{"entity_id", "name", "state"}]}` by name,
+  for the candle picker in Edit Pins (signed in only; `"configured":
+  false` with a message when it isn't set up, `502` with an `error` when
+  it can't be reached; `?fresh=1` skips the 5-second cache)
 - `GET`/`POST /api/big-screen/map/floors`, `PUT`/`DELETE
   /api/big-screen/map/floors/<id>`: list, add, rename or replace, and
   delete floors (signed in only; multipart `name` and `svg`, at most 2 MB;
@@ -277,11 +284,13 @@ Two files in the same folder (`/data` in Docker):
     blank for every calendar), `beaconcal_write_calendar_id` (the
     BeaconCal calendar events added on the wall go to; `0`, the default,
     keeps them in Outpost Hub), `immich_url`, `immich_token`,
-    `immich_album` (the chosen album's id), `map_mode` (`floorplan` or
+    `immich_album` (the chosen album's id), `ha_url` and `ha_token` (Home
+    Assistant's address and long-lived access token, for the Home Map's
+    candles; schema version 14), `map_mode` (`floorplan` or
     `tiles`), `map_config_json`, `show_calendar`, `show_photos`,
     `show_map`, `show_timers`, `show_note` (each default `1`), `wall_nets`
     (default `private`) and `newspaper_minutes` (default `10`; `0` turns
-    the newspaper off). The four tokens are secrets.
+    the newspaper off). The five tokens are secrets.
   - `big_screen_members`: the roster, one row per person: `id`, `name`,
     `avatar_color`, `donetick_user_id`, `donetick_token` (their own
     Donetick API token, a secret), `pin_hash` (a bcrypt hash of their
@@ -301,7 +310,7 @@ Two files in the same folder (`/data` in Docker):
     drawing), `width`, `height` (its viewBox size) and `updated_at`.
   - `big_screen_map_pins` (schema version 14): the map's pins: `id`,
     `floor_id`, `label`, `kind` (`candle`, `presence` or `media`),
-    `entity_id` (a Home Assistant entity id, stored only), `x_pct`,
+    `entity_id` (the Home Assistant light a candle switches, or empty), `x_pct`,
     `y_pct` (0 to 100 across and down the floor's drawing), `lit` (candles
     only) and `updated_at`. Pins are never written into the SVG, so
     replacing a floor's drawing keeps them. Backups include both tables;
@@ -912,8 +921,10 @@ Big Screen tabs are:
   (optionally) which calendar ids to show, and where events added on the
   wall go (**Load calendars** fills the list); Immich's address and API key
   and the album the picture of the day comes from (**Load albums** fills
-  the list); and the [Home Map](#home-map)'s floors (add, rename, replace
-  or delete each floor's SVG).
+  the list); the [Home Map](#home-map)'s floors (add, rename, replace
+  or delete each floor's SVG); and Home Assistant's address and
+  long-lived access token, for the map's candles (saving checks them and
+  says how many lights it found).
 
 Saved tokens and PINs are never sent back to the browser: the fields say
 *Saved*, leaving one blank keeps it, and **Remove** deletes it. The wall
@@ -1088,9 +1099,21 @@ drag a pin to move it (arrow keys nudge the selected one); **Delete** asks
 twice. Pins are stored as percentages of the floor's drawing, so they stay
 put at any screen size and when the drawing is replaced.
 
-Outpost Hub doesn't talk to Home Assistant: the entity id is kept with the
-pin for later and isn't sent to the wall unless an admin is signed in, and
-lighting a candle only changes the map.
+**Candles that switch lights.** With Home Assistant's address and a
+long-lived access token saved (Admin → Big Screen → Calendar · Immich ·
+Map; make the token on your Home Assistant profile page under Security),
+a candle can be linked to a light: in Edit Pins, the candle's **Light it
+switches** list shows every `light.*` entity with its name and whether
+it's on (or type an entity id by hand, or leave it *Not linked*).
+Tapping a linked candle on the wall turns that light on or off
+(`light.turn_on` / `light.turn_off`), and the map shows each linked
+candle the way its light is, so a light switched elsewhere shows up on
+an open map within about 15 seconds. If Home Assistant isn't set up or
+can't be reached, candles still light and snuff on the map, and the
+wall says what went wrong. The token and Home Assistant's address stay
+on the server: the wall only learns that a candle is linked, and the
+entity id is shown only to a signed-in admin. Outpost Hub only switches
+lights; it doesn't run scenes or scripts.
 
 **Trusted networks.** The display, its live updates, its task buttons and
 the voice webhook only answer devices on the networks listed in **Trusted

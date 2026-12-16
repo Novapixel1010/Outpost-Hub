@@ -90,6 +90,11 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 		// Backups from before the Big Screen keep its current settings.
 		st.BigScreen, st.hasBigScreen = s.state.BigScreen.Clone(), true
 	}
+	if !st.hasHA {
+		// Backups from before Home Assistant keep its current settings.
+		st.BigScreen.HAURL, st.BigScreen.HAToken = s.state.BigScreen.HAURL, s.state.BigScreen.HAToken
+		st.hasHA = true
+	}
 	if !st.hasTabs {
 		// Backups from before the Tabs add-on keep the current tabs, and
 		// cards in both keep their current tab.

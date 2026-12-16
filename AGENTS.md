@@ -30,8 +30,8 @@ These have been asked for explicitly. Don't break them.
   no build step). Don't add React or TypeScript to the simple
   server-rendered parts.
 - **Secrets never reach the browser.** This covers the Donetick token
-  (household and per-person), BeaconCal, Immich and Linkding keys, and the
-  voice webhook token. Don't put them in page markup, JS, or any
+  (household and per-person), BeaconCal, Immich and Linkding keys, the
+  Home Assistant token, and the voice webhook token. Don't put them in page markup, JS, or any
   unauthenticated response. Admin `GET` responses report only
   `*_token_set`. Admin inputs show *Saved: leave blank to keep it*. A
   blank field keeps the value and `""` (the **Remove** button) deletes it.
@@ -75,7 +75,8 @@ internal/server/          HTTP handlers; routes are in server.go New()
   bigscreen_tasks.go      Donetick proxy, complete (PIN), account list
   bigscreen_cal.go        calendar + Add Event + BeaconCal writes
   bigscreen_more.go       timers, note, photo of the day
-  bigscreen_map.go        Home Map: floors (Admin), pins (Edit Pins), candles
+  bigscreen_map.go        Home Map: floors (Admin), pins (Edit Pins)
+  bigscreen_ha.go         Home Assistant lights list, candle toggle, live sync
   wallnets.go             trusted-network fence for the wall
 internal/service/         Caddy discovery -> cards, layout, tabs
 internal/caddy/           Caddy Admin API client
@@ -83,6 +84,7 @@ internal/donetick/        Donetick client (chores, complete, members, history)
 internal/beaconcal/       BeaconCal client (read, write, access check)
 internal/calendar/        calendar providers: BeaconCal, Local (wall), Combined
 internal/immich/          Immich client (albums, picture of the day)
+internal/homeassistant/   Home Assistant client (light.* states, turn_on/off)
 internal/floorplan/       floor SVG sanitizer (allowlist of shapes and text)
 internal/linkding/        Linkding search client
 internal/bigscreen/       Big Screen SSE hub (timers, announcements) and note ops
@@ -166,6 +168,18 @@ docker/                   Dockerfile and compose.yaml
 - The non-destructive access check is `DELETE /api/v1/events/0`: 400 for
   a write key, 403 `read_only_key` for a read-only key, 405 for an old
   BeaconCal.
+
+## Home Assistant facts
+
+- REST API with `Authorization: Bearer <long-lived token>`. Lights come
+  from `GET /api/states` (filtered to `light.*`). Switching uses
+  `POST /api/services/light/turn_on` (or `turn_off`) with
+  `{"entity_id": "light.x"}`. 401 means a bad token.
+- A candle pin is linked when its `entity_id` is a `light.*`. Toggling
+  always updates the pin in SQLite; a Home Assistant failure
+  is reported (`"ha": {"ok": false}`), never fatal. The map reflects live
+  states through a 5 s cache (`haCache`); the wall polls every 15 s while
+  the map is open and a candle is linked.
 
 ## Checks before every commit
 

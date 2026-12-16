@@ -208,7 +208,12 @@
             <label><input type="radio" name="kind" value="presence"> <span>Presence</span></label>
             <label><input type="radio" name="kind" value="media"> <span>Media</span></label>
           </fieldset>
-          <label class="bs-hmap-field"><span>Home Assistant entity <i>(optional)</i></span><input type="text" name="entity_id" maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="light.kitchen"></label>
+          <div class="bs-hmap-light" id="bs-hmap-light">
+            <label class="bs-hmap-field"><span>Light it switches <i>(Home Assistant)</i></span>
+              <select name="light" aria-describedby="bs-hmap-light-msg"><option value="">Not linked</option></select></label>
+            <p class="bs-hmap-light-msg" id="bs-hmap-light-msg" role="status"></p>
+          </div>
+          <label class="bs-hmap-field"><span>Entity id <i>(optional, or type one)</i></span><input type="text" name="entity_id" maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="light.kitchen"></label>
           <div class="bs-hmap-form-actions">
             <button type="submit" class="bs-hmap-btn is-primary" id="bs-hmap-save">Save pin</button>
             <button type="button" class="bs-hmap-btn is-danger" id="bs-hmap-delete">Delete</button>

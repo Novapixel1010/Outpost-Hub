@@ -113,7 +113,7 @@ func TestBigScreenMap(t *testing.T) {
 	ch, _, cancel, _ := s.big.hub.Subscribe()
 	defer cancel()
 	light := func(body string, h map[string]string) int {
-		req := httptest.NewRequest("POST", path+"/light", strings.NewReader(body))
+		req := httptest.NewRequest("POST", path+"/toggle", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		for k, v := range h {
 			req.Header.Set(k, v)

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/novapixel1010/outpost-hub/internal/auth"
 	"github.com/novapixel1010/outpost-hub/internal/bigscreen"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/floorplan"
+	"github.com/novapixel1010/outpost-hub/internal/homeassistant"
 	"github.com/novapixel1010/outpost-hub/internal/store"
 )
 
@@ -44,10 +44,13 @@ type mapPinJSON struct {
 	X        float64 `json:"x_pct"`
 	Y        float64 `json:"y_pct"`
 	Lit      bool    `json:"lit"`
+	// Linked: a candle that switches a Home Assistant light.
+	Linked bool `json:"linked,omitempty"`
 }
 
 func pinJSON(p store.MapPin, admin bool) mapPinJSON {
-	out := mapPinJSON{ID: p.ID, FloorID: p.FloorID, Label: p.Label, Kind: p.Kind, X: p.X, Y: p.Y, Lit: p.Lit}
+	out := mapPinJSON{ID: p.ID, FloorID: p.FloorID, Label: p.Label, Kind: p.Kind, X: p.X, Y: p.Y, Lit: p.Lit,
+		Linked: p.Kind == store.PinCandle && homeassistant.IsLight(p.EntityID)}
 	if admin {
 		out.EntityID = p.EntityID
 	}
@@ -95,7 +98,8 @@ func (s *Server) mapFloorsJSON(r *http.Request) ([]mapFloorJSON, []store.MapPin,
 // from …/floors/{id}/svg) and every pin. Entity ids go to the admin only.
 func (s *Server) handleBigScreenMap(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if _, ok := s.mapReady(w, r); !ok {
+	b, ok := s.mapReady(w, r)
+	if !ok {
 		return
 	}
 	admin := s.auth.Authenticated(r)
@@ -105,6 +109,8 @@ func (s *Server) handleBigScreenMap(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Couldn't read the map.")
 		return
 	}
+	// Linked candles show their light as Home Assistant has it.
+	syncCandles(pins, s.haStates(r.Context(), b, pins))
 	out := make([]mapPinJSON, 0, len(pins))
 	for _, p := range pins {
 		out = append(out, pinJSON(p, admin))
@@ -369,37 +375,3 @@ func (s *Server) handleDeleteMapPin(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleLightCandle lights or snuffs a candle from the wall: {"lit": bool}.
-// Anyone at the wall may (no session); it changes nothing but the candle.
-func (s *Server) handleLightCandle(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Lit *bool `json:"lit"`
-	}
-	cfg, ok := s.wallJSON(w, r, 256, &in)
-	if !ok {
-		return
-	}
-	if !cfg.BigScreen.ShowMap {
-		writeError(w, http.StatusNotFound, "The Home Map is turned off.")
-		return
-	}
-	id, ok := pinID(r)
-	if !ok || in.Lit == nil {
-		writeError(w, http.StatusBadRequest, "Say whether the candle is lit.")
-		return
-	}
-	if !s.big.limit.allow("candle "+auth.ClientKey(r), candleGap) {
-		writeError(w, http.StatusTooManyRequests, "One moment…")
-		return
-	}
-	p, err := s.db.SetCandle(r.Context(), id, *in.Lit)
-	if errors.Is(err, store.ErrMapNotFound) {
-		writeError(w, http.StatusNotFound, "That candle isn't on the map any more.")
-		return
-	}
-	if err != nil {
-		s.mapWriteError(w, err)
-		return
-	}
-	s.mapChanged()
-	writeJSON(w, http.StatusOK, map[string]any{"pin": pinJSON(p, s.auth.Authenticated(r))})
-}

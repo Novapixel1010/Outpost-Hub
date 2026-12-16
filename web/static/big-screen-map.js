@@ -20,6 +20,10 @@
   var form = $("bs-hmap-form");
   var hint = $("bs-hmap-hint");
   var delBtn = $("bs-hmap-delete");
+  var lightBox = $("bs-hmap-light");
+  var lightSel = form.elements.light;
+  var lightMsg = $("bs-hmap-light-msg");
+  var lights = null; // Home Assistant's lights, loaded when editing starts
   var signin = $("bs-hmap-signin");
   var signinForm = $("bs-hmap-signin-form");
   var signinMsg = $("bs-hmap-signin-msg");
@@ -323,7 +327,7 @@
   function pinsOn(floorId) { return data.pins.filter(function (p) { return p.floor_id === floorId; }); }
   function describe(p) {
     var name = p.label || (p.kind === "candle" ? "A candle" : p.kind === "media" ? "Music" : "Someone");
-    if (p.kind === "candle") return name + ": the candle " + (p.lit ? "burns" : "sleeps");
+    if (p.kind === "candle") return name + ": the candle " + (p.lit ? "burns" : "sleeps") + (p.linked ? " (it switches a light)" : "");
     if (p.kind === "media") return name + ": music plays here";
     return name + (DOGGY.test(p.label || "") ? ": the dogs" : ": someone is about");
   }
@@ -359,17 +363,76 @@
     floorsEl.querySelectorAll(".bs-hmap-plan").forEach(function (b) { renderPins(b, false); });
   }
 
+  // A tap lights or snuffs the candle at once; a candle linked to a Home
+  // Assistant light switches it too (if Home Assistant can't, the candle
+  // still changes on the map and the status line says why).
   function lightCandle(p, btn) {
     var want = !p.lit;
     p.lit = want; // at once; put back if the server says no
     btn.classList.toggle("is-lit", want);
     renderAllPins();
-    json("/api/big-screen/map/pins/" + p.id + "/light", { method: "POST", body: { lit: want } }).then(function (res) {
-      if (res.r.ok) { say(""); return; }
+    var name = p.label || "The light";
+    if (p.linked) say(want ? "Turning " + name + " on…" : "Turning " + name + " off…");
+    json("/api/big-screen/map/pins/" + p.id + "/toggle", { method: "POST", body: { lit: want } }).then(function (res) {
+      if (res.r.ok) {
+        if (res.d.pin) p.lit = !!res.d.pin.lit;
+        renderAllPins();
+        updateCard();
+        var ha = res.d.ha;
+        if (ha && !ha.ok) say(ha.error || "Home Assistant didn’t switch the light.", true);
+        else say(ha ? name + (want ? " is on." : " is off.") : "");
+        return;
+      }
       p.lit = !want;
       renderAllPins();
       if (res.r.status !== 429) say(res.d.error || "The candle didn’t take.", true);
     }).catch(function () { p.lit = !want; renderAllPins(); say("Can’t reach the dashboard.", true); });
+  }
+
+  // ---- Home Assistant lights for the candle picker ------------------------------
+  function lightLabel(l) {
+    var state = l.state === "on" ? "on" : l.state === "off" ? "off" : l.state || "?";
+    return (l.name ? l.name + " · " : "") + l.entity_id + " (" + state + ")";
+  }
+  function fillLights(chosen) {
+    lightSel.textContent = "";
+    var none = el("option", "", "Not linked");
+    none.value = "";
+    lightSel.append(none);
+    var found = !chosen;
+    (lights || []).forEach(function (l) {
+      var o = el("option", "", lightLabel(l));
+      o.value = l.entity_id;
+      if (l.entity_id === chosen) found = true;
+      lightSel.append(o);
+    });
+    if (!found) {
+      var typed = el("option", "", chosen + " (typed)");
+      typed.value = chosen;
+      lightSel.append(typed);
+    }
+    lightSel.value = chosen || "";
+  }
+  function loadLights() {
+    lightMsg.textContent = "Loading Home Assistant’s lights…";
+    lightMsg.classList.remove("is-bad");
+    return json("/api/big-screen/ha/lights?fresh=1").then(function (res) {
+      if (res.r.status === 401) { needSignIn("Your sign-in ran out. Sign in again to keep editing."); return; }
+      lights = res.d.lights || [];
+      if (!res.r.ok) { lightMsg.textContent = res.d.error || "Couldn’t load Home Assistant’s lights."; lightMsg.classList.add("is-bad"); }
+      else if (!res.d.configured) lightMsg.textContent = res.d.message || "Home Assistant isn’t set up.";
+      else lightMsg.textContent = lights.length ? "" : "Home Assistant has no lights.";
+      if (selected) fillLights(form.elements.entity_id.value.trim());
+    }).catch(function () { lights = []; lightMsg.textContent = "Can’t reach the dashboard."; lightMsg.classList.add("is-bad"); });
+  }
+  lightSel.addEventListener("change", function () {
+    form.elements.entity_id.value = lightSel.value;
+  });
+  form.elements.entity_id.addEventListener("input", function () {
+    fillLights(form.elements.entity_id.value.trim().toLowerCase());
+  });
+  function syncLightBox(kind) {
+    lightBox.hidden = kind !== "candle";
   }
 
   // ---- Edit Pins ---------------------------------------------------------------------
@@ -456,6 +519,8 @@
       form.elements.label.value = p.label || "";
       form.elements.entity_id.value = p.entity_id || "";
       Array.from(form.elements.kind).forEach(function (r) { r.checked = r.value === p.kind; });
+      fillLights(p.entity_id || "");
+      syncLightBox(p.kind);
       delBtn.textContent = p.id ? "Delete" : "Discard";
       delBtn.dataset.armed = "";
       $("bs-hmap-save").textContent = p.id ? "Save pin" : "Add pin";
@@ -496,7 +561,14 @@
     savePin(formPin(), selected.id ? "Saved." : "Pin added.");
   });
   // The type changes the pin straight away, so it can be seen before saving.
-  form.addEventListener("change", function () { if (selected) { var p = formPin(); selected.kind = p.kind; selected.label = p.label; renderAllPins(); } });
+  form.addEventListener("change", function (e) {
+    if (!selected || e.target === lightSel) return;
+    var p = formPin();
+    selected.kind = p.kind;
+    selected.label = p.label;
+    syncLightBox(p.kind);
+    renderAllPins();
+  });
   delBtn.addEventListener("click", function () {
     if (!selected) return;
     if (!selected.id) { select(null); say("Discarded."); return; }
@@ -542,7 +614,7 @@
   });
   function startEditing() {
     // Reload as the admin, so each pin's entity id is there to edit.
-    load().then(function () { setEditing(true); });
+    load().then(function () { setEditing(true); loadLights(); });
   }
 
   // ---- Signing in (the dashboard's own admin sign-in) -------------------------
@@ -649,6 +721,15 @@
       else renderAllPins();
     }).catch(function () { /* keep what's shown */ });
   });
+  // Lights switched elsewhere (a wall switch, Home Assistant itself) show
+  // up on the open map within a few seconds.
+  setInterval(function () {
+    if (root.hidden || editing || document.hidden || !data.pins.some(function (p) { return p.linked; })) return;
+    var before = JSON.stringify(data.pins.map(function (p) { return [p.id, p.lit]; }));
+    load().then(function () {
+      if (JSON.stringify(data.pins.map(function (p) { return [p.id, p.lit]; })) !== before) renderAllPins();
+    }).catch(function () { /* keep what's shown */ });
+  }, 15000);
   document.addEventListener("visibilitychange", function () { if (!document.hidden && root.hidden) loadCard(); });
 
   // ---- The card on the wall ------------------------------------------------------------
