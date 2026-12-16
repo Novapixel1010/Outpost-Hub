@@ -310,12 +310,36 @@
   var dismissed = {};
   var rang = {};
   var armed = {}; // hub timer id -> when its chip was tapped once (tap again to cancel)
-  var chipsExpanded = 0; // until when every chip shows
-  var CHIPS_SHOWN = 2;
+  var CHIPS_SHOWN = 1; // in Stop press; the rest are in the timers card
   var CHIP_C = 2 * Math.PI * 14;
   var chips = $("bs-timer-chips");
   var chipEls = {};
   var moreChip = null;
+  var timersCard = $("bs-timers");
+  var cardChips = $("bs-timers-list");
+  var cardChipEls = {};
+  var timersOpener = null;
+  function openTimersCard(from) {
+    if (!timersCard) return;
+    timersOpener = from || null;
+    timersCard.hidden = false;
+    renderTimers();
+    $("bs-timers-close").focus();
+  }
+  function closeTimersCard() {
+    if (!timersCard || timersCard.hidden) return;
+    timersCard.hidden = true;
+    cardChips.textContent = "";
+    cardChipEls = {};
+    if (timersOpener && document.contains(timersOpener)) timersOpener.focus();
+    timersOpener = null;
+  }
+  if (timersCard) {
+    $("bs-timers-close").addEventListener("click", closeTimersCard);
+    timersCard.addEventListener("click", function (e) { if (e.target === timersCard) closeTimersCard(); });
+    var addMore = $("bs-timers-add");
+    if (addMore) addMore.addEventListener("click", function () { closeTimersCard(); openSheet(); });
+  }
   var ringing = $("bs-ringing");
   var ringingLabel = $("bs-ringing-label");
   var SVGNS = "http://www.w3.org/2000/svg";
@@ -381,21 +405,14 @@
     renderTimers();
   }
 
-  function renderTimers() {
-    var list = allTimers();
-    var ringingNow = [];
+  // Draws the timers as chips in one list, reusing each timer's chip.
+  function drawChips(ul, els, list) {
     var keep = {};
-    var expanded = Date.now() < chipsExpanded;
     list.forEach(function (tm, i) {
-      if (tm.done) {
-        if (tm.id.indexOf("lva:") !== 0 && !rang[tm.id]) { rang[tm.id] = true; chime(); }
-        ringingNow.push(tm);
-      }
       keep[tm.id] = true;
-      var li = chipEls[tm.id] || (chipEls[tm.id] = makeChip(tm.id));
+      var li = els[tm.id] || (els[tm.id] = makeChip(tm.id));
       var isArmed = armed[tm.id] && Date.now() - armed[tm.id] < 4000;
       li.className = "bs-chip" + (tm.done ? " is-done" : "") + (isArmed ? " is-armed" : "");
-      li.hidden = !expanded && i >= CHIPS_SHOWN && list.length > CHIPS_SHOWN + 1;
       li.querySelector(".bs-chip-label").textContent = tm.label;
       var time = tm.done ? "Done!" : fmt(tm.left);
       if (isArmed) time = tm.id.indexOf("lva:") === 0 ? "Ask the assistant" : "Cancel?";
@@ -404,24 +421,50 @@
       li.querySelector(".bs-chip-fill").setAttribute("stroke-dashoffset", (CHIP_C * (1 - frac)).toFixed(1));
       li.querySelector("button").setAttribute("aria-label", tm.label + ": " + (tm.done ? "done, tap to stop" : fmt(tm.left) + " left" +
         (tm.id.indexOf("lva:") === 0 ? "" : ", tap twice to cancel")));
-      if (chips.children[i] !== li) chips.insertBefore(li, chips.children[i] || null);
+      if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] || null);
     });
-    Object.keys(chipEls).forEach(function (id) {
-      if (!keep[id]) { chipEls[id].remove(); delete chipEls[id]; delete armed[id]; }
+    Object.keys(els).forEach(function (id) {
+      if (!keep[id]) { els[id].remove(); delete els[id]; }
     });
-    var hiddenCount = list.length > CHIPS_SHOWN + 1 && !expanded ? list.length - CHIPS_SHOWN : 0;
-    if (hiddenCount) {
+  }
+
+  function renderTimers() {
+    var list = allTimers();
+    var ringingNow = [];
+    list.forEach(function (tm) {
+      if (tm.done) {
+        if (tm.id.indexOf("lva:") !== 0 && !rang[tm.id]) { rang[tm.id] = true; chime(); }
+        ringingNow.push(tm);
+      }
+    });
+    Object.keys(armed).forEach(function (id) {
+      if (!list.some(function (tm) { return tm.id === id; })) delete armed[id];
+    });
+    // Stop press shows the first timer; with two or more, "+N more" opens
+    // the timers card with all of them.
+    drawChips(chips, chipEls, list.slice(0, CHIPS_SHOWN));
+    var hiddenCount = list.length - CHIPS_SHOWN;
+    if (hiddenCount > 0) {
       if (!moreChip) {
         moreChip = el("li", "bs-chip bs-chip-more");
         var mb = el("button", "bs-chip-btn");
         mb.type = "button";
-        mb.addEventListener("click", function () { chipsExpanded = Date.now() + 10000; renderTimers(); });
+        mb.setAttribute("aria-haspopup", "dialog");
+        mb.addEventListener("click", function () { openTimersCard(mb); });
         moreChip.append(mb);
       }
       moreChip.firstChild.textContent = "+" + hiddenCount + " more";
+      moreChip.firstChild.setAttribute("aria-label", "See all " + list.length + " timers");
       chips.append(moreChip);
     } else if (moreChip) {
       moreChip.remove();
+    }
+    if (timersCard && !timersCard.hidden) {
+      if (list.length <= CHIPS_SHOWN) closeTimersCard(); // the last one is in Stop press
+      else {
+        drawChips(cardChips, cardChipEls, list);
+        $("bs-timers-sub").textContent = plural(list.length, "timer") + " running";
+      }
     }
     if (ringingNow.length) {
       ringingLabel.textContent = ringingNow.map(function (tm) { return tm.label; }).join(" · ");
@@ -1291,14 +1334,14 @@
   });
 
   function overlaysClosed() {
-    return [pinModal, calView, addEl, taskSheet, $("bs-housemap")].every(function (o) { return !o || o.hidden; });
+    return [pinModal, calView, addEl, taskSheet, timersCard, $("bs-housemap")].every(function (o) { return !o || o.hidden; });
   }
 
   function idleCheck() {
     var idle = Date.now() - lastTouch;
     if (member !== "all" && idle > PERSON_IDLE) choose("all");
     if (idle > PERSON_IDLE && !live) {
-      closeNote(); closeSheet(); closePinModal(); closeAdd(); closeCal(); closeTaskSheet();
+      closeNote(); closeSheet(); closePinModal(); closeAdd(); closeCal(); closeTaskSheet(); closeTimersCard();
       // The Home Map (big-screen-map.js) closes itself on this.
       document.dispatchEvent(new CustomEvent("bs:idle"));
     }
@@ -1597,7 +1640,7 @@
     }).catch(function () { note(calNote, "Can’t reach the dashboard. Trying again shortly.", true); });
   }
 
-  // ---- The front page's words: weather, supper, countdown, notice -------------------
+  // ---- The front page's words: weather, supper, countdown ---------------------------
   var loadingFront = false;
   function loadFront() {
     if (loadingFront) return;
@@ -1652,11 +1695,6 @@
         setText("np-count-days", String(c.days)); setText("np-count-unit", c.days === 1 ? "day until" : "days until");
         setText("np-count-what", c.title);
       }
-    }
-    var n = $("np-notice");
-    if (n) {
-      n.textContent = f.notice || "No notices today.";
-      n.classList.toggle("is-empty", !f.notice);
     }
   }
 
@@ -2219,6 +2257,7 @@
       else if (pinModal && !pinModal.hidden) closePinModal();
       else if (calView && !calView.hidden) closeCal();
       else if (taskSheet && !taskSheet.hidden) closeTaskSheet();
+      else if (timersCard && !timersCard.hidden) closeTimersCard();
       else { closeSheet(); closeNote(); }
     }
   });

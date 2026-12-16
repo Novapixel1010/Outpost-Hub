@@ -122,7 +122,6 @@ func TestDaysUntilDST(t *testing.T) {
 
 func TestValidateFront(t *testing.T) {
 	ok := DefaultBigScreen()
-	ok.NoticeText = "Line one\nLine two"
 	ok.WeatherLat, ok.WeatherLon = 40.7, -74
 	if err := ok.validateFront(); err != nil {
 		t.Fatal(err)
@@ -132,7 +131,7 @@ func TestValidateFront(t *testing.T) {
 		"date":   func(b *BigScreen) { b.CountdownDate = "12/25" },
 		"unit":   func(b *BigScreen) { b.WeatherUnit = "kelvin" },
 		"lat":    func(b *BigScreen) { b.WeatherLat = 91 },
-		"long":   func(b *BigScreen) { b.NoticeText = strings.Repeat("x", MaxNoticeLen+1) },
+		"long":   func(b *BigScreen) { b.MastheadTitle = strings.Repeat("x", MaxMastheadLen+1) },
 		"ctl":    func(b *BigScreen) { b.MastheadTitle = "A\tB" },
 		"supper": func(b *BigScreen) { b.SupperWeek[2] = " padded " },
 	} {
@@ -141,8 +140,5 @@ func TestValidateFront(t *testing.T) {
 		if err := b.validateFront(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
-	}
-	if c, _ := CleanNotice(" a \r\n\n\n\n b "); c != "a\n\nb" {
-		t.Errorf("notice clean: %q", c)
 	}
 }

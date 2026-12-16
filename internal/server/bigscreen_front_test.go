@@ -23,7 +23,6 @@ type frontRes struct {
 		Override bool   `json:"override"`
 	} `json:"supper"`
 	Countdown *config.Countdown `json:"countdown"`
-	Notice    string            `json:"notice"`
 	Weather   map[string]any    `json:"weather"`
 }
 
@@ -69,19 +68,19 @@ func TestBigScreenFrontPage(t *testing.T) {
 	// Defaults: the default masthead, nothing planned, no countdown.
 	f := getFront(t, wall)
 	if f.Masthead != config.DefaultMastheadTitle || f.Supper.Text != config.NoSupperText || f.Supper.Planned ||
-		f.Countdown != nil || f.Notice != "" || f.Weather["status"] != "unconfigured" || f.Date != today {
+		f.Countdown != nil || f.Weather["status"] != "unconfigured" || f.Date != today {
 		t.Fatalf("defaults: %+v", f)
 	}
 
-	// Admin: the weekly plan, a notice, a masthead, the weather spot.
+	// Admin: the weekly plan, a masthead, the weather spot.
 	day := config.Weekdays[now.Weekday()]
 	rec := putBigScreen(s, `{"masthead_title":"  The Daily   Burrow ","supper_week":{"`+day+`":"Tacos","SAT":"Pizza"},
-		"notice_text":"Bins out\r\nDog to vet","weather_location":"Albany, New York","weather_lat":42.65,"weather_lon":-73.75,"weather_unit":"c"}`)
+		"weather_location":"Albany, New York","weather_lat":42.65,"weather_lon":-73.75,"weather_unit":"c"}`)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"masthead_title": "The Daily Burrow"`) || !strings.Contains(rec.Body.String(), `"weather_unit": "celsius"`) {
 		t.Fatalf("save: %d %s", rec.Code, rec.Body)
 	}
 	f = getFront(t, wall)
-	if f.Masthead != "The Daily Burrow" || f.Notice != "Bins out\nDog to vet" || (day != "sat" && f.Supper.Text != "Tacos") || f.Supper.Override {
+	if f.Masthead != "The Daily Burrow" || (day != "sat" && f.Supper.Text != "Tacos") || f.Supper.Override {
 		t.Fatalf("weekly: %+v", f)
 	}
 	if f.Weather["status"] != "ok" || f.Weather["temp"] != float64(38) || f.Weather["condition"] != "Overcast" || f.Weather["location"] != "Albany, New York" {
@@ -161,7 +160,7 @@ func TestBigScreenFrontPage(t *testing.T) {
 		t.Errorf("geocode: %d %s", rec.Code, rec.Body)
 	}
 
-	// The voice webhook sets tonight's supper and the notice.
+	// The voice webhook sets tonight's supper.
 	putBigScreen(s, `{"voice_webhook_token":"the-webhook-token-123"}`)
 	ch, _, cancel, _ := s.big.hub.Subscribe()
 	defer cancel()
@@ -185,14 +184,15 @@ func TestBigScreenFrontPage(t *testing.T) {
 	if b := db.Get().BigScreen; b.SupperOverrideDate != today {
 		t.Fatalf("override date: %q", b.SupperOverrideDate)
 	}
-	if rec := hook(`{"action":"notice","text":"Swim club moved to 5pm"}`); rec.Code != 200 {
-		t.Fatal(rec.Body)
+	if rec := hook(`{"action":"tonight_supper","text":"` + strings.Repeat("x", config.MaxSupperLen+1) + `"}`); rec.Code != 400 {
+		t.Errorf("long supper: %d", rec.Code)
 	}
-	if f = getFront(t, wall); f.Notice != "Swim club moved to 5pm" {
-		t.Fatalf("notice hook: %q", f.Notice)
+	// The notice is gone: neither the webhook nor Admin takes one.
+	if rec := hook(`{"action":"notice","text":"Swim club moved to 5pm"}`); rec.Code != 400 {
+		t.Errorf("notice hook: %d %s", rec.Code, rec.Body)
 	}
-	if rec := hook(`{"action":"notice","text":"` + strings.Repeat("x", 601) + `"}`); rec.Code != 400 {
-		t.Errorf("long notice: %d", rec.Code)
+	if rec := putBigScreen(s, `{"notice_text":"Bins out"}`); rec.Code != 400 {
+		t.Errorf("notice setting: %d", rec.Code)
 	}
 	hook(`{"action":"supper","text":""}`)
 	if f = getFront(t, wall); f.Supper.Override {

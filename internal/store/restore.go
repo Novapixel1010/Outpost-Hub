@@ -100,7 +100,7 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 		cur, b := s.state.BigScreen, &st.BigScreen
 		b.MastheadTitle, b.VoiceButtonLabel, b.SupperWeek = cur.MastheadTitle, cur.VoiceButtonLabel, cur.SupperWeek
 		b.SupperOverrideDate, b.SupperOverrideText = cur.SupperOverrideDate, cur.SupperOverrideText
-		b.CountdownMode, b.CountdownTitle, b.CountdownDate, b.NoticeText = cur.CountdownMode, cur.CountdownTitle, cur.CountdownDate, cur.NoticeText
+		b.CountdownMode, b.CountdownTitle, b.CountdownDate = cur.CountdownMode, cur.CountdownTitle, cur.CountdownDate
 		b.WeatherLocation, b.WeatherLat, b.WeatherLon, b.WeatherUnit = cur.WeatherLocation, cur.WeatherLat, cur.WeatherLon, cur.WeatherUnit
 		st.hasFront = true
 	}

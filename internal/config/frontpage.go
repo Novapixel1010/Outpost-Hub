@@ -28,7 +28,6 @@ const (
 	MaxVoiceLabelLen  = 30
 	MaxSupperLen      = 120
 	MaxCountdownLen   = 80
-	MaxNoticeLen      = 600
 	MaxWeatherNameLen = 100
 
 	// DateLayout is the YYYY-MM-DD form the front page stores dates in.
@@ -47,27 +46,6 @@ func CleanLine(what, s string, max int) (string, error) {
 		return "", fmt.Errorf("%s is longer than %d characters", what, max)
 	case strings.ContainsFunc(s, unicode.IsControl):
 		return "", fmt.Errorf("%s contains control characters", what)
-	}
-	return s, nil
-}
-
-// CleanNotice trims the notice: line breaks are kept (at most two in a
-// row), other control characters are refused.
-func CleanNotice(s string) (string, error) {
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = strings.Join(strings.Fields(l), " ")
-	}
-	s = strings.TrimSpace(strings.Join(lines, "\n"))
-	for strings.Contains(s, "\n\n\n") {
-		s = strings.ReplaceAll(s, "\n\n\n", "\n\n")
-	}
-	switch {
-	case utf8.RuneCountInString(s) > MaxNoticeLen:
-		return "", fmt.Errorf("the notice is longer than %d characters", MaxNoticeLen)
-	case strings.ContainsFunc(s, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }):
-		return "", errors.New("the notice contains control characters")
 	}
 	return s, nil
 }
@@ -273,11 +251,6 @@ func (b BigScreen) validateFront() error {
 		return err
 	} else if w != b.SupperWeek {
 		return errors.New("the weekly supper plan isn't in its clean form")
-	}
-	if c, err := CleanNotice(b.NoticeText); err != nil {
-		return err
-	} else if c != b.NoticeText {
-		return errors.New("the notice isn't in its clean form")
 	}
 	for _, d := range []struct{ what, v string }{
 		{"the supper override date", b.SupperOverrideDate},

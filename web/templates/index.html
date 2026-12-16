@@ -714,7 +714,7 @@
   </div>
   <div id="big-front" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-front" hidden>
     <p class="field-hint big-lead">The wall’s front page is laid out like a newspaper: the masthead and weather up top, a photo from this day in
-      years past, the day ahead and the chore report, then tonight’s supper, a countdown and a pinned notice.</p>
+      years past, the day ahead and the chore report, then tonight’s supper, a countdown and The Note.</p>
     <section class="addon-card">
       <p class="addon-name">Masthead &amp; dock</p>
       <label class="field big-field"><span>Masthead title</span>
@@ -778,12 +778,6 @@
         <label class="field big-field"><span>Date</span>
           <input type="date" name="countdown_date"></label>
       </div>
-    </section>
-    <section class="addon-card">
-      <p class="addon-name">Notice</p>
-      <label class="field big-field"><span>Pinned notice <span class="field-optional">(optional)</span></span>
-        <textarea name="notice_text" rows="3" maxlength="600" placeholder="Bins go out Thursday night."></textarea></label>
-      <p class="field-hint">Or from the voice webhook: <code>{"action":"notice","text":"…"}</code> (an empty text clears it).</p>
     </section>
   </div>
   <p class="icon-status" data-role="status" role="status"></p>

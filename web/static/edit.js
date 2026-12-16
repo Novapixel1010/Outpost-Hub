@@ -2471,7 +2471,7 @@
         "  -H 'Content-Type: application/json' \\\n" +
         "  -d '{\"action\":\"start_timer\",\"seconds\":300,\"label\":\"Pasta\"}'\n\n" +
         "Actions: start_timer, cancel_timer, announce (text, seconds), refresh (target: tasks|calendar|map|front|page), voice_state (state),\n" +
-        "tonight_supper (text), notice (text; \"\" clears it)";
+        "tonight_supper (text; \"\" clears it)";
       hookState.textContent = set ? "A webhook token is saved. Generating a new one replaces it." : "No token yet, so the webhook is off.";
       hookGenerate.textContent = set ? "Generate a new token" : "Generate token";
       hookClear.hidden = !set;
@@ -2516,7 +2516,6 @@
       f.countdown_title.value = d.countdown_title || "";
       f.countdown_date.value = d.countdown_date || "";
       syncCountdown();
-      f.notice_text.value = d.notice_text || "";
       f.weather_location.value = d.weather_location || "";
       f.weather_lat.value = d.weather_lat ? String(d.weather_lat) : "";
       f.weather_lon.value = d.weather_lon ? String(d.weather_lon) : "";
@@ -2679,7 +2678,6 @@
         countdown_mode: f.countdown_mode.value,
         countdown_title: f.countdown_title.value.trim(),
         countdown_date: f.countdown_date.value,
-        notice_text: f.notice_text.value,
         weather_location: f.weather_location.value.trim(),
         weather_lat: parseFloat(f.weather_lat.value) || 0,
         weather_lon: parseFloat(f.weather_lon.value) || 0,

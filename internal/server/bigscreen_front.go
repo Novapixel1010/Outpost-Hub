@@ -104,7 +104,7 @@ func (s *Server) countdownEvents(ctx context.Context, b config.BigScreen, now ti
 const calendarMaxDays = 61
 
 // handleBigScreenFront is the front page's words: {"date", "masthead",
-// "supper", "countdown", "notice", "weather"}.
+// "supper", "countdown", "weather"}.
 func (s *Server) handleBigScreenFront(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	b, ok := s.wallGet(w, r)
@@ -116,7 +116,6 @@ func (s *Server) handleBigScreenFront(w http.ResponseWriter, r *http.Request) {
 		"date":     now.Format(config.DateLayout),
 		"masthead": b.Masthead(),
 		"supper":   supperOf(b, now),
-		"notice":   b.NoticeText,
 	}
 	var events []config.CountdownEvent
 	if b.CountdownMode != config.CountdownPinned || !pinnedLive(b, now) {
@@ -182,32 +181,23 @@ func (s *Server) handleWeatherPlaces(w http.ResponseWriter, r *http.Request) {
 }
 
 // voiceFront handles the webhook's front-page actions: tonight_supper
-// (or supper) and notice, each with "text" ("" clears it). handled is
-// false for any other action.
+// (or supper), with "text" ("" clears it). handled is false for any
+// other action.
 func (s *Server) voiceFront(ctx context.Context, a bigscreen.Action) (res map[string]any, handled bool, err error) {
 	action := strings.ToLower(strings.TrimSpace(a.Action))
-	if action != "tonight_supper" && action != "supper" && action != "notice" {
+	if action != "tonight_supper" && action != "supper" {
 		return nil, false, nil
 	}
-	var set func(*config.BigScreen, time.Time)
-	if action == "notice" {
-		text, err := config.CleanNotice(a.Text)
-		if err != nil {
-			return nil, true, err
+	text, err := config.CleanLine("tonight's supper", a.Text, config.MaxSupperLen)
+	if err != nil {
+		return nil, true, err
+	}
+	set := func(b *config.BigScreen, now time.Time) {
+		if text == "" {
+			b.SupperOverrideDate, b.SupperOverrideText = "", ""
+			return
 		}
-		set = func(b *config.BigScreen, _ time.Time) { b.NoticeText = text }
-	} else {
-		text, err := config.CleanLine("tonight's supper", a.Text, config.MaxSupperLen)
-		if err != nil {
-			return nil, true, err
-		}
-		set = func(b *config.BigScreen, now time.Time) {
-			if text == "" {
-				b.SupperOverrideDate, b.SupperOverrideText = "", ""
-				return
-			}
-			b.SupperOverrideDate, b.SupperOverrideText = now.Format(config.DateLayout), text
-		}
+		b.SupperOverrideDate, b.SupperOverrideText = now.Format(config.DateLayout), text
 	}
 	now := time.Now()
 	for attempt := 0; ; attempt++ {
@@ -224,12 +214,7 @@ func (s *Server) voiceFront(ctx context.Context, a bigscreen.Action) (res map[st
 	}
 	ev, _ := s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "front"})
 	b := s.db.Get().BigScreen
-	res = map[string]any{"ok": true, "event": ev, "displays": s.big.hub.Subscribers()}
-	if action == "notice" {
-		res["notice"] = b.NoticeText
-	} else {
-		res["supper"] = supperOf(b, now)
-	}
+	res = map[string]any{"ok": true, "event": ev, "displays": s.big.hub.Subscribers(), "supper": supperOf(b, now)}
 	return res, true, nil
 }
 
@@ -250,7 +235,6 @@ func frontSettings(b config.BigScreen) map[string]any {
 		"countdown_mode":         firstNonEmpty(b.CountdownMode, config.CountdownAuto),
 		"countdown_title":        b.CountdownTitle,
 		"countdown_date":         b.CountdownDate,
-		"notice_text":            b.NoticeText,
 		"weather_location":       b.WeatherLocation,
 		"weather_lat":            b.WeatherLat,
 		"weather_lon":            b.WeatherLon,
@@ -269,7 +253,6 @@ type frontInput struct {
 	CountdownMode      *string            `json:"countdown_mode"`
 	CountdownTitle     *string            `json:"countdown_title"`
 	CountdownDate      *string            `json:"countdown_date"`
-	NoticeText         *string            `json:"notice_text"`
 	WeatherLocation    *string            `json:"weather_location"`
 	WeatherLat         *float64           `json:"weather_lat"`
 	WeatherLon         *float64           `json:"weather_lon"`
@@ -333,13 +316,6 @@ func (in frontInput) apply(b *config.BigScreen) error {
 			return err
 		}
 		b.SupperWeek = w
-	}
-	if in.NoticeText != nil {
-		v, err := config.CleanNotice(*in.NoticeText)
-		if err != nil {
-			return err
-		}
-		b.NoticeText = v
 	}
 	if in.CountdownMode != nil {
 		switch m := strings.ToLower(strings.TrimSpace(*in.CountdownMode)); m {

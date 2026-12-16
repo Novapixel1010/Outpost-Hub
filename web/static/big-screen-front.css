@@ -296,7 +296,7 @@ p.np-kicker { border-bottom: 0; padding: 0; color: var(--bs-faint); font-size: c
 .np-people .bs-person-count { font-size: clamp(14px, 1vw, 19px); font-variant-numeric: tabular-nums; color: var(--bs-text); font-weight: 600; }
 .np-people .bs-person[data-tasks=""] .bs-person-count { color: var(--bs-faint); font-weight: 400; }
 
-/* ---- Right column: supper, countdown, notice ---- */
+/* ---- Right column: supper, countdown, the note ---- */
 .np-right .np-story + .np-story { padding-top: clamp(8px, 0.8vw, 14px); border-top: 1px solid var(--np-rule); }
 .np-supper-text {
   margin: 0;
@@ -323,36 +323,43 @@ p.np-kicker { border-bottom: 0; padding: 0; color: var(--bs-faint); font-size: c
 .np-count.is-empty .np-count-what { font-weight: 400; font-style: italic; color: var(--bs-muted); font-size: clamp(16px, 1.15vw, 22px); }
 .np-count.is-today .np-count-big b { color: var(--bs-green); }
 
-.np-notice { flex: 1 1 auto; }
-.np-notice-text {
-  margin: 0;
-  padding: clamp(10px, 1vw, 18px);
-  border: 1px dashed var(--np-rule-strong);
-  background: rgba(255, 244, 228, 0.04);
-  font-family: var(--bs-serif);
-  font-size: clamp(17px, 1.3vw, 26px);
-  line-height: 1.35;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-  overflow: auto;
-  min-height: 0;
+/* The Note: the family's handwritten slip, tap to write on it. */
+.np-note { flex: 1 1 auto; }
+.np-note-slip {
+  flex: 1 1 auto;
+  min-height: clamp(120px, 14vh, 220px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
-.np-notice-text.is-empty { font-style: italic; color: var(--bs-muted); }
-
-/* ---- The Note, as a dock button with its little picture ---- */
-.bs-note-dock { gap: 12px; padding-left: 10px; }
-.bs-note-dock .bs-note-mini {
-  position: static;
-  flex: none;
-  width: 64px;
-  height: 44px;
+.np-note-paper {
+  flex: 1 1 auto;
+  display: block;
   border-radius: 6px;
   background: #f7efd9;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+  transform: rotate(-0.6deg);
 }
-.bs-note-dock-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
-.bs-note-dock-text small { font-size: 0.8em; color: var(--bs-faint); }
-.bs-note-dock[data-note="written"] .bs-note-dock-text small { color: var(--bs-amber-2); }
+.np-note-slip:focus-visible { outline: 3px solid var(--bs-amber); outline-offset: 4px; border-radius: 6px; }
+.np-note-slip:active .np-note-paper { transform: rotate(-0.6deg) scale(0.99); }
+.np-note-foot { margin: 0; }
+.np-note-slip[data-note="written"] .np-note-foot { color: var(--bs-amber-2); }
+
+/* ---- The timers card (every running timer) ---- */
+.np-timersheet .bs-sheet-card { width: min(920px, 100%); max-height: calc(100dvh - 48px); display: flex; flex-direction: column; gap: clamp(12px, 1.2vw, 20px); }
+.np-timersheet .bs-sheet-head { margin-bottom: 0; }
+.np-timersheet .bs-timer-chips { flex-direction: column; align-items: stretch; flex-wrap: nowrap; overflow: auto; min-height: 0; gap: 12px; padding: 2px 4px 2px 2px; }
+.np-timersheet .bs-chip-btn { width: 100%; min-height: 72px; justify-content: flex-start; font-size: clamp(18px, 1.4vw, 26px); }
+.np-timersheet .bs-chip-label { max-width: none; flex: 1 1 auto; text-align: left; }
+.np-timersheet .bs-chip-ring { width: 54px; height: 54px; }
+.np-timers-foot { margin: 0; color: var(--bs-muted); font-size: clamp(14px, 1vw, 18px); }
 
 /* ---- The task sheet (a person's chores) ---- */
 .np-tasksheet .bs-sheet-card { width: min(1100px, 100%); max-height: calc(100dvh - 48px); display: flex; flex-direction: column; }
@@ -383,4 +390,26 @@ p.np-kicker { border-bottom: 0; padding: 0; color: var(--bs-faint); font-size: c
   .np-day-list .bs-ev-who { grid-column: 1 / -1; }
   .np-tasksheet .bs-sheet-head p { display: none; }
 }
+.bs-note-dock-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
+.bs-note-dock-text small { font-size: 0.8em; color: var(--bs-faint); }
 .bs-map-open .bs-note-dock-text small:empty { display: none; }
+.np-timers-add {
+  align-self: flex-start;
+  min-height: 60px;
+  padding: 0 28px;
+  border-radius: 14px;
+  border: 2px dashed var(--sh-gold);
+  background: transparent;
+  color: var(--bs-amber-2);
+  font: inherit;
+  font-size: clamp(17px, 1.2vw, 22px);
+  font-weight: 700;
+  cursor: pointer;
+}
+.np-timers-add:hover { background: rgba(255, 196, 120, 0.08); }
+.np-timers-add:focus-visible { outline: 3px solid var(--bs-amber); outline-offset: 3px; }
+@media (max-width: 640px) {
+  .np-stop { flex-wrap: wrap; row-gap: 8px; }
+  .np-stop-kicker { flex-basis: 100%; }
+  .np-stop .bs-timer-chips { flex-wrap: nowrap; }
+}

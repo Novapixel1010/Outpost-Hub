@@ -37,7 +37,6 @@ func TestFrontPageSettingsRoundTripAndRestore(t *testing.T) {
 		b.SupperWeek[1], b.SupperWeek[5] = "Soup", "Pizza"
 		b.SupperOverrideDate, b.SupperOverrideText = "2026-12-16", "Leftovers"
 		b.CountdownMode, b.CountdownTitle, b.CountdownDate = config.CountdownPinned, "Ski trip", "2027-01-20"
-		b.NoticeText = "Bins out Thursday\nDog has the vet"
 		b.WeatherLocation, b.WeatherLat, b.WeatherLon, b.WeatherUnit = "Albany, NY", 42.65, -73.75, config.WeatherCelsius
 	})
 	want := db.Get().BigScreen
@@ -67,17 +66,17 @@ func TestFrontPageSettingsRoundTripAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []string{"masthead_title", "voice_button_label", "supper_weekly_json", "supper_override_date", "supper_override_text",
-		"countdown_mode", "countdown_title", "countdown_date", "notice_text", "weather_location", "weather_lat", "weather_lon", "weather_unit"} {
+		"countdown_mode", "countdown_title", "countdown_date", "weather_location", "weather_lat", "weather_lon", "weather_unit"} {
 		if _, err := raw.Exec(`ALTER TABLE big_screen_settings DROP COLUMN ` + c); err != nil {
 			t.Fatal(err)
 		}
 	}
 	raw.Close()
-	setFront(t, db, func(b *config.BigScreen) { b.MastheadTitle, b.NoticeText = "KEPT", "kept notice" })
+	setFront(t, db, func(b *config.BigScreen) { b.MastheadTitle, b.CountdownTitle = "KEPT", "Kept trip" })
 	if err := db.Restore(ctx, bytes.NewReader(readFile(t, old))); err != nil {
 		t.Fatal(err)
 	}
-	if got := db.Get().BigScreen; got.MastheadTitle != "KEPT" || got.NoticeText != "kept notice" || got.SupperWeek[1] != "Soup" {
+	if got := db.Get().BigScreen; got.MastheadTitle != "KEPT" || got.CountdownTitle != "Kept trip" || got.SupperWeek[1] != "Soup" {
 		t.Fatalf("old backup changed the front page: %+v", got)
 	}
 }

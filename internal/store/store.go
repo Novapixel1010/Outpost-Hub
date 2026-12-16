@@ -172,7 +172,6 @@ var schema = []string{
 		countdown_mode        TEXT    NOT NULL DEFAULT 'auto',
 		countdown_title       TEXT    NOT NULL DEFAULT '',
 		countdown_date        TEXT    NOT NULL DEFAULT '',
-		notice_text           TEXT    NOT NULL DEFAULT '',
 		weather_location      TEXT    NOT NULL DEFAULT '',
 		weather_lat           REAL    NOT NULL DEFAULT 0,
 		weather_lon           REAL    NOT NULL DEFAULT 0,
@@ -533,7 +532,6 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		{"big_screen_settings", "countdown_mode", "TEXT NOT NULL DEFAULT 'auto'"},                // version 14
 		{"big_screen_settings", "countdown_title", "TEXT NOT NULL DEFAULT ''"},                   // version 14
 		{"big_screen_settings", "countdown_date", "TEXT NOT NULL DEFAULT ''"},                    // version 14
-		{"big_screen_settings", "notice_text", "TEXT NOT NULL DEFAULT ''"},                       // version 14
 		{"big_screen_settings", "weather_location", "TEXT NOT NULL DEFAULT ''"},                  // version 14
 		{"big_screen_settings", "weather_lat", "REAL NOT NULL DEFAULT 0"},                        // version 14
 		{"big_screen_settings", "weather_lon", "REAL NOT NULL DEFAULT 0"},                        // version 14
@@ -892,9 +890,9 @@ func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool,
 	}
 	if hasFront {
 		extra += `, masthead_title, voice_button_label, supper_weekly_json, supper_override_date, supper_override_text,
-			countdown_mode, countdown_title, countdown_date, notice_text, weather_location, weather_lat, weather_lon, weather_unit`
+			countdown_mode, countdown_title, countdown_date, weather_location, weather_lat, weather_lon, weather_unit`
 	} else {
-		extra += `, 'THE DAILY DASHBOARD', 'Talk to AI', '', '', '', 'auto', '', '', '', '', 0, 0, 'fahrenheit'`
+		extra += `, 'THE DAILY DASHBOARD', 'Talk to AI', '', '', '', 'auto', '', '', '', 0, 0, 'fahrenheit'`
 	}
 	var members, week string
 	err = q.QueryRowContext(ctx, `SELECT big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
@@ -907,7 +905,7 @@ func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool,
 		&b.ImmichURL, &b.ImmichToken, &b.ImmichAlbum, &b.MapMode, &b.MapConfigJSON,
 		&b.ShowCalendar, &b.ShowPhotos, &b.ShowMap, &b.ShowTimers, &b.WallNets, &b.NewspaperMinutes, &b.ShowNote, &b.BeaconCalCalendarID, &b.BeaconCalWriteCalendarID, &b.ShowUnassigned, &b.HAURL, &b.HAToken,
 		&b.MastheadTitle, &b.VoiceButtonLabel, &week, &b.SupperOverrideDate, &b.SupperOverrideText,
-		&b.CountdownMode, &b.CountdownTitle, &b.CountdownDate, &b.NoticeText, &b.WeatherLocation, &b.WeatherLat, &b.WeatherLon, &b.WeatherUnit)
+		&b.CountdownMode, &b.CountdownTitle, &b.CountdownDate, &b.WeatherLocation, &b.WeatherLat, &b.WeatherLon, &b.WeatherUnit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return config.DefaultBigScreen(), true, nil
 	}
@@ -976,9 +974,9 @@ func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
 			immich_url, immich_token, immich_album, map_mode, map_config_json,
 			show_calendar, show_photos, show_map, show_timers, wall_nets, newspaper_minutes, show_note, beaconcal_calendar_id, beaconcal_write_calendar_id, show_unassigned, ha_url, ha_token,
 			masthead_title, voice_button_label, supper_weekly_json, supper_override_date, supper_override_text,
-			countdown_mode, countdown_title, countdown_date, notice_text, weather_location, weather_lat, weather_lon, weather_unit)
+			countdown_mode, countdown_title, countdown_date, weather_location, weather_lat, weather_lon, weather_unit)
 		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			big_screen_enabled = excluded.big_screen_enabled, title = excluded.title,
 			donetick_url = excluded.donetick_url, donetick_token = excluded.donetick_token,
@@ -999,7 +997,7 @@ func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
 			supper_weekly_json = excluded.supper_weekly_json, supper_override_date = excluded.supper_override_date,
 			supper_override_text = excluded.supper_override_text, countdown_mode = excluded.countdown_mode,
 			countdown_title = excluded.countdown_title, countdown_date = excluded.countdown_date,
-			notice_text = excluded.notice_text, weather_location = excluded.weather_location,
+			weather_location = excluded.weather_location,
 			weather_lat = excluded.weather_lat, weather_lon = excluded.weather_lon, weather_unit = excluded.weather_unit`,
 		b.Enabled, b.Title, b.DonetickURL, b.DonetickToken, string(membersJSON),
 		b.VoiceWSURL, b.VoiceWebhookToken, b.AIEndpointURL, b.BeaconCalURL, b.BeaconCalToken,
@@ -1007,7 +1005,7 @@ func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
 		b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers, b.WallNets, b.NewspaperMinutes, b.ShowNote, b.BeaconCalCalendarID, b.BeaconCalWriteCalendarID, b.ShowUnassigned,
 		b.HAURL, b.HAToken,
 		b.MastheadTitle, b.VoiceButtonLabel, config.SupperWeekJSON(b.SupperWeek), b.SupperOverrideDate, b.SupperOverrideText,
-		b.CountdownMode, b.CountdownTitle, b.CountdownDate, b.NoticeText, b.WeatherLocation, b.WeatherLat, b.WeatherLon, b.WeatherUnit,
+		b.CountdownMode, b.CountdownTitle, b.CountdownDate, b.WeatherLocation, b.WeatherLat, b.WeatherLon, b.WeatherUnit,
 	); err != nil {
 		return fmt.Errorf("save big screen settings: %w", err)
 	}

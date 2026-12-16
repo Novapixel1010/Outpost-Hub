@@ -134,10 +134,18 @@
         <p class="np-count-big"><b id="np-count-days">—</b> <span id="np-count-unit"></span></p>
         <p class="np-count-what" id="np-count-what">Nothing to count down to yet.</p>
       </section>
-      <section class="np-story np-notice" aria-labelledby="np-notice-head">
-        <h2 class="np-kicker" id="np-notice-head">Notice</h2>
-        <p class="np-notice-text is-empty" id="np-notice">No notices today.</p>
+      {{- if .ShowNote}}
+      <section class="np-story np-note" aria-labelledby="np-note-head">
+        <h2 class="np-kicker" id="np-note-head">The Note</h2>
+        <button type="button" class="np-note-slip" id="bs-note-open" data-note="none" aria-label="The Note: tap to write on it">
+          <span class="bs-note-paper np-note-paper">
+            <canvas class="bs-note-mini" id="bs-note-mini" aria-hidden="true"></canvas>
+            <span class="bs-note-empty" id="bs-note-empty">No note yet</span>
+          </span>
+          <span class="np-byline np-note-foot" id="bs-note-foot">+ Leave a note</span>
+        </button>
       </section>
+      {{- end}}
     </div>
   </main>
 
@@ -147,13 +155,6 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></svg>
         <span>Dashboard</span>
       </a>
-      {{- if .ShowNote}}
-      <button type="button" class="bs-dock-home bs-note-dock" id="bs-note-open" data-note="none" aria-label="The Note: tap to write on it">
-        <canvas class="bs-note-mini" id="bs-note-mini" aria-hidden="true"></canvas>
-        <span class="bs-note-dock-text"><b>The Note</b> <small id="bs-note-foot">+ Leave a note</small></span>
-        <span class="visually-hidden" id="bs-note-empty">No note yet</span>
-      </button>
-      {{- end}}
       {{- if .ShowMap}}
       <button type="button" class="bs-dock-home bs-map-open" id="bs-map-open">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/></svg>
@@ -183,6 +184,22 @@
     </header>
     <p class="bs-note" id="bs-tasks-note" role="status">{{if .Tasks}}Loading tasks…{{else}}Donetick isn’t set up yet. Connect it in Admin → Big Screen → Donetick.{{end}}</p>
     <ul class="bs-task-list" id="bs-task-list" aria-labelledby="bs-tasks-for"></ul>
+  </div>
+</div>
+
+<div class="bs-sheet np-timersheet" id="bs-timers" role="dialog" aria-modal="true" aria-labelledby="bs-timers-title" hidden>
+  <div class="bs-sheet-card">
+    <header class="bs-sheet-head">
+      <svg class="bs-sheet-icon" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="18" r="11"/><path d="M16 18l4-6M13 3h6M16 3v4M25 8l2-2"/></svg>
+      <h2 id="bs-timers-title">Timers</h2>
+      <p id="bs-timers-sub"></p>
+      <button type="button" class="bs-sheet-close" id="bs-timers-close">✕ Close</button>
+    </header>
+    <ul class="bs-timer-chips" id="bs-timers-list" aria-labelledby="bs-timers-title"></ul>
+    <p class="np-timers-foot">Tap a timer twice to cancel it. A ringing one stops with one tap{{if .VoiceWS}}; the voice assistant’s own timers are cancelled by voice{{end}}.</p>
+    {{- if .ShowTimers}}
+    <button type="button" class="np-timers-add" id="bs-timers-add">+ Start another timer</button>
+    {{- end}}
   </div>
 </div>
 
@@ -305,7 +322,7 @@
           <button type="button" data-key="clear" class="is-word">Clear</button><button type="button" data-key="0">0</button><button type="button" data-key="back" class="is-word" aria-label="Back">⌫ Back</button>
         </div>
         <button type="button" class="bs-ts-start" id="bs-ts-start" disabled><b>Start</b><small id="bs-ts-start-hint">type the minutes first</small></button>
-        <p class="bs-ts-foot">It chimes on the wall when it’s done{{if .VoiceWS}}, and the voice assistant can set one too{{end}}. Tap a running timer up top to cancel it.</p>
+        <p class="bs-ts-foot">It chimes on the wall when it’s done{{if .VoiceWS}}, and the voice assistant can set one too{{end}}. Tap a running timer in Stop press to cancel it.</p>
       </div>
     </div>
     <p class="bs-ts-error" id="bs-ts-error" role="alert"></p>

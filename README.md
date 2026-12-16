@@ -163,7 +163,7 @@ over the config file.
   `clear` and `unclear` with an `id`)
 - `GET /api/big-screen/front`: the [front page](#the-front-page)'s words,
   `{"date", "masthead", "supper": {"text", "planned", "override"},
-  "countdown": {"title", "date", "days", "source"} | null, "notice",
+  "countdown": {"title", "date", "days", "source"} | null,
   "weather": {"status": "ok"|"unconfigured"|"error", "temp", "high",
   "low", "condition", "code", "unit", "location"}}` (wall; the weather's
   `error` only for the signed-in admin)
@@ -214,8 +214,8 @@ over the config file.
   floor's drawing)
 - `POST /api/big-screen/voice/webhook`: actions from a voice assistant,
   with `Authorization: Bearer <webhook token>` (timers, announcements,
-  refreshes, the voice state, and the front page's `tonight_supper` and
-  `notice`; see [Voice](#big-screen)); `POST
+  refreshes, the voice state, and the front page's `tonight_supper`; see
+  [Voice](#big-screen)); `POST
   /api/big-screen/voice/talk`: the Talk button's fallback (same-origin)
 - `GET /api/themes`: lists the installed themes and the saved choice;
   `POST /api/themes`: uploads one (multipart field `file`, a `.css` or
@@ -312,7 +312,7 @@ Two files in the same folder (`/data` in Docker):
     `supper_override_date` (`YYYY-MM-DD`) and `supper_override_text`
     (tonight's special), `countdown_mode` (`auto`, the default, or
     `pinned`), `countdown_title`, `countdown_date` (`YYYY-MM-DD`),
-    `notice_text`, `weather_location`, `weather_lat`, `weather_lon` and
+    `weather_location`, `weather_lat`, `weather_lon` and
     `weather_unit` (`fahrenheit`, the default, or `celsius`). The five
     tokens are secrets.
   - `big_screen_members`: the roster, one row per person: `id`, `name`,
@@ -922,8 +922,8 @@ changes.
 also works on a tablet or phone), laid out as a newspaper front page in
 warm, dark glass (see [The front page](#the-front-page)): a masthead with
 the weather and the clock, a photo from this day in years past, the day
-ahead and the chore report, tonight's supper, a countdown and a pinned
-notice, and a dock with **The Note**, the **Home Map**, a big voice button
+ahead and the chore report, tonight's supper, a countdown and **The
+Note**, and a dock with the **Home Map**, a big voice button
 (**Talk to AI** unless you rename it) and a small link back to the
 dashboard. It has its own settings, separate from the dashboard's.
 
@@ -955,7 +955,7 @@ Big Screen tabs are:
   weather place (**Look up** finds it with Open-Meteo, and a picker
   chooses between towns with the same name) and °F or °C; the week's
   suppers and tonight's special (**Tonight** fills in today's date); the
-  countdown (automatic or pinned); and the pinned notice.
+  and the countdown (automatic or pinned).
 
 Saved tokens and PINs are never sent back to the browser: the fields say
 *Saved*, leaving one blank keeps it, and **Remove** deletes it. The wall
@@ -1063,13 +1063,16 @@ still works with the wall's own events; if BeaconCal is down it says so
 and still shows them.
 
 **Timers.** Running timers show in a **Stop Press** bar under the
-dateline, as chips with a ring that empties as they count down (two at a
-time, then *+2 more*, which shows the rest); the bar is gone while none
-run. The stopwatch **+** next to the clock opens **Start a timer**: pick a
+dateline, as a chip with a ring that empties as it counts down; the bar
+is gone while none run. With two or more running, the soonest shows with
+*+N more* next to it, which opens the **Timers** card: every running
+timer, soonest first (a ringing one on top), each with its ring and the
+time left, and **+ Start another timer**. Escape, ✕ or a tap outside
+closes it. The stopwatch **+** next to the clock opens **Start a timer**: pick a
 name if you like (Dinner, Bath, Homework, Piano, Reading, Bedtime,
 Laundry, Tidy up, Teeth, Dogs), then tap a length (1 minute to 2 hours)
 and it starts; or type the minutes on the keypad and tap **Start**. Tap a
-chip once and it asks *Cancel?*; tap again to cancel it. A finished timer
+chip (in the bar or the card) once and it asks *Cancel?*; tap again to cancel it. A finished timer
 chimes and fills the screen with a **Stop** button. Timers started on the
 wall, by the webhook or by the voice assistant all show up on every
 display.
@@ -1078,8 +1081,9 @@ display.
 write on with a finger. Tap it to open the full board: five inks (black,
 blue, red, green, gold), an eraser, three widths, **Undo**, and **Clear**,
 which offers **Bring it back** for 30 seconds. Every line is saved in
-`dashboard.db` as it's drawn and appears on every open display; its
-button in the dock shows a small copy of the whole note. The note holds up
+`dashboard.db` as it's drawn and appears on every open display. On the
+front page it sits in the right-hand column, under the countdown, as a
+small copy of the whole note on its slip of paper; tap it to write. The note holds up
 to 400 lines.
 
 **One Year Ago Today.** With Immich set up and an album chosen, the front
@@ -1131,7 +1135,7 @@ The wall is set like a newspaper's front page, in the wall's own colours:
   wall; the tag isn't shown), looking about four months ahead. *Pinned*
   counts down to the event and date set in Admin, and goes back to
   automatic once that day has passed.
-- **Notice**: a pinned note from Admin or the voice webhook's `notice`.
+- **The Note**: the family's handwritten note (see above).
 
 Changes from Admin or the webhook show on every open display at once.
 Everything on the page is set as text, never as HTML.
@@ -1241,11 +1245,10 @@ curl -X POST http://outpost.lan:8080/api/big-screen/voice/webhook \
 | `announce` | `text` (up to 280 characters), `seconds` (default 12, up to 300) | Shows the text full screen; a tap dismisses it. |
 | `refresh` | `target`: `tasks` (default), `calendar`, `map`, `front` or `page` | Reloads the task list, the calendar, the Home Map, the front page's words, or the whole page. |
 | `tonight_supper` (or `supper`) | `text` (up to 120 characters; `""` clears it) | Sets tonight's special for today; the weekly menu is back tomorrow. |
-| `notice` | `text` (up to 600 characters, line breaks kept; `""` clears it) | Sets the pinned notice. |
 | `voice_state` | `state`: `idle`, `listening`, `thinking`, `speaking` | Shows the assistant's state on the Talk button. |
 
 The answer is `{"ok": true, "event": {…}, "displays": <open displays>}`
-(with `supper` or `notice` for those two).
+(with `supper` for `tonight_supper`).
 The webhook answers `404` while the Big Screen is off, `403` from outside
 the trusted networks or until a token is generated, `401` for a missing or wrong token and `400` for a bad
 action. Timers live in memory: a restart clears them.

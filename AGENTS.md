@@ -14,8 +14,9 @@ calendar sync, Linkding bookmark search, Tabs). It also has a `/big-screen`
 family wall display laid out as a newspaper front page: weather, a
 masthead and clock, an Immich photo from this day in years past, the day
 ahead (BeaconCal plus events added on the wall), a chore report from
-Donetick, tonight's supper, a countdown and a pinned notice, plus timers,
-a handwritten note, the Home Map, an idle newspaper, and a voice assistant.
+Donetick, tonight's supper, a countdown and the handwritten note, plus
+timers (a Timers card when two or more run), the Home Map, an idle
+newspaper, and a voice assistant.
 
 It is **one Go binary**: Go `net/http`, Go `html/template` pages, vanilla
 JS and CSS, and SQLite through `modernc.org/sqlite` (pure Go, no CGO).
@@ -80,8 +81,8 @@ internal/server/          HTTP handlers; routes are in server.go New()
   bigscreen_more.go       timers, note, photo of the day
   bigscreen_map.go        Home Map: floors (Admin), pins (Edit Pins)
   bigscreen_ha.go         Home Assistant lights list, candle toggle, live sync
-  bigscreen_front.go      front page: /front (supper, countdown, notice, weather),
-                          Open-Meteo cache, place lookup, webhook supper/notice
+  bigscreen_front.go      front page: /front (supper, countdown, weather),
+                          Open-Meteo cache, place lookup, webhook supper
   wallnets.go             trusted-network fence for the wall
 internal/service/         Caddy discovery -> cards, layout, tabs
 internal/caddy/           Caddy Admin API client
@@ -190,7 +191,7 @@ docker/                   Dockerfile and compose.yaml
 - Weather: Open-Meteo, no key, cached 15 min (5 min after an error);
   `OUTPOST_OPEN_METEO_URL` / `OUTPOST_OPEN_METEO_GEOCODING_URL` point at a
   self-hosted one (or a fake in E2E tests).
-- The voice webhook's `tonight_supper` and `notice` write settings through
+- The voice webhook's `tonight_supper` writes the setting through
   `db.Update` and broadcast `refresh` → `front`.
 
 ## Home Assistant facts

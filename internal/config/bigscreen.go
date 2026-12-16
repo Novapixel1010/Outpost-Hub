@@ -83,7 +83,7 @@ type BigScreen struct {
 
 	// The front page (see frontpage.go): the masthead title, the voice
 	// button's label, tonight's supper (a weekly plan and a one-night
-	// override), the countdown, the pinned notice and the weather spot.
+	// override), the countdown and the weather spot.
 	MastheadTitle      string
 	VoiceButtonLabel   string
 	SupperWeek         [7]string // Sunday first
@@ -92,7 +92,6 @@ type BigScreen struct {
 	CountdownMode      string // "auto" or "pinned"
 	CountdownTitle     string
 	CountdownDate      string // YYYY-MM-DD
-	NoticeText         string
 	WeatherLocation    string
 	WeatherLat         float64
 	WeatherLon         float64

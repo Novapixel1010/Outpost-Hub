@@ -225,7 +225,7 @@ func (h *Hub) Apply(a Action) (Event, error) {
 		h.state = state
 		ev.Type, ev.State = "voice_state", state
 	default:
-		return ev, invalid("unknown action %q (use start_timer, cancel_timer, announce, refresh, voice_state, tonight_supper or notice)", a.Action)
+		return ev, invalid("unknown action %q (use start_timer, cancel_timer, announce, refresh, voice_state or tonight_supper)", a.Action)
 	}
 	h.broadcastLocked(encode(ev))
 	return ev, nil
