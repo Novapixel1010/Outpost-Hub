@@ -112,6 +112,7 @@ func CleanKey(raw string) (string, error) {
 
 // Event is one event as BeaconCal's API returns it (the fields used).
 type Event struct {
+	ID        int64     `json:"id"`
 	Title     string    `json:"title"`
 	Start     time.Time `json:"start"`
 	End       time.Time `json:"end"`
@@ -131,6 +132,12 @@ type eventsResponse struct {
 // more events than it sent. Errors are *FetchError, saying which step
 // failed and what to check.
 func Fetch(ctx context.Context, client *http.Client, base, key string, start, end time.Time) (events []Event, truncated bool, err error) {
+	return FetchCalendars(ctx, client, base, key, start, end, "")
+}
+
+// FetchCalendars is Fetch limited to calendarIDs ("3" or "3,7"; "" for
+// every calendar the key can read).
+func FetchCalendars(ctx context.Context, client *http.Client, base, key string, start, end time.Time, calendarIDs string) (events []Event, truncated bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	base = TrimAPIPath(base)
@@ -138,6 +145,9 @@ func Fetch(ctx context.Context, client *http.Client, base, key string, start, en
 	q.Set("start", start.UTC().Format(time.RFC3339))
 	q.Set("end", end.UTC().Format(time.RFC3339))
 	q.Set("limit", fmt.Sprint(Limit))
+	if calendarIDs != "" {
+		q.Set("calendar_id", calendarIDs)
+	}
 	target := base + EventsPath
 	tr := &trace{began: time.Now()}
 	fail := func(stage, msg string, cause error) error {

@@ -160,6 +160,10 @@
       case "unconfigured":
         note(taskNote, "Donetick isn’t set up yet. Connect it in Admin → Big Screen → Donetick.");
         return;
+      case "no_token":
+        renderPeople(data.people);
+        note(taskNote, data.message || "This person doesn’t have a Donetick token yet.");
+        return;
       case "loading":
         note(taskNote, "Loading tasks…");
         scheduleTasks(3000);
@@ -194,7 +198,7 @@
       var done = el("button", "bs-done", "Done");
       done.type = "button";
       done.setAttribute("aria-label", "Mark “" + t.name + "” done");
-      done.addEventListener("click", function () { complete(t, li, done); });
+      done.addEventListener("click", function () { openPinFor(t, li, done); });
       li.append(text, done);
       taskList.append(li);
     });
@@ -237,27 +241,6 @@
         scheduleTasks(15000);
       })
       .finally(function () { if (loadingTasks === ctl) loadingTasks = null; });
-  }
-
-  function complete(t, li, btn) {
-    btn.disabled = true;
-    btn.textContent = "…";
-    fetch("/api/big-screen/tasks/" + encodeURIComponent(t.id) + "/complete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // Ticked off from someone's list: they get the credit and points.
-      body: JSON.stringify(member === "all" ? {} : { member: member })
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (data) {
-        if (!r.ok) throw new Error(data.error || "Couldn’t mark it done.");
-        li.classList.add("is-done");
-        setTimeout(loadTasks, 350);
-      });
-    }).catch(function (e) {
-      btn.disabled = false;
-      btn.textContent = "Done";
-      note(taskNote, e.message, true);
-    });
   }
 
   // ---- Timers ------------------------------------------------------------
@@ -1244,15 +1227,779 @@
     }, { capture: true, passive: false });
   });
 
+  function overlaysClosed() {
+    return [pinModal, calView, addEl].every(function (o) { return !o || o.hidden; });
+  }
+
   function idleCheck() {
     var idle = Date.now() - lastTouch;
     if (member !== "all" && idle > PERSON_IDLE) choose("all");
-    if (idle > PERSON_IDLE && !live) { closeNote(); closeSheet(); }
+    if (idle > PERSON_IDLE && !live) { closeNote(); closeSheet(); closePinModal(); closeAdd(); closeCal(); }
     if (paperMinutes > 0 && idle > paperMinutes * 60000 && paper.hidden && announce.hidden &&
         ringing.hidden && voice === "idle" && !document.hidden &&
-        (!noteBoard || noteBoard.hidden) && (!tsheet || tsheet.hidden)) {
+        (!noteBoard || noteBoard.hidden) && (!tsheet || tsheet.hidden) && overlaysClosed()) {
       openPaper();
     }
+  }
+
+  // ---- The family and their PINs ---------------------------------------------
+  // Each person's tile carries whether they have a PIN and a Donetick token
+  // (never the token or PIN themselves). Their PIN ticks chores off as them
+  // and puts their name on events they add.
+  var people = tiles.filter(function (t) { return t.dataset.member !== "all"; }).map(function (t) {
+    return {
+      id: t.dataset.member, name: t.dataset.name, color: t.style.getPropertyValue("--who") || PALETTE[0],
+      pin: t.dataset.pin === "1", tasks: t.dataset.tasks === "1"
+    };
+  });
+  function person(id) {
+    for (var i = 0; i < people.length; i++) if (people[i].id === id) return people[i];
+    return null;
+  }
+  function badge(p) {
+    var b = el("span", "bs-badge", initials(p.name));
+    b.style.setProperty("--who", p.color);
+    b.title = p.name;
+    return b;
+  }
+  function familyBadge() {
+    var b = el("span", "bs-badge is-family");
+    b.title = "The family";
+    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></svg>'; // fixed markup
+    return b;
+  }
+  function badges(ids, wrap) {
+    var list = (ids || []).map(person).filter(Boolean);
+    if (!list.length) wrap.append(familyBadge());
+    list.slice(0, 4).forEach(function (p) { wrap.append(badge(p)); });
+    if (list.length > 4) wrap.append(el("span", "bs-badge is-more", "+" + (list.length - 4)));
+    return wrap;
+  }
+
+  // A 4-digit PIN pad: four pips, 0–9, Clear and Back. onPin gets the PIN
+  // as soon as the fourth digit is in; the caller then says how it went.
+  function makePinPad(onPin) {
+    var root = el("div", "bs-pinpad");
+    var title = el("h3", "bs-pin-title", "Your PIN");
+    var pips = el("div", "bs-pips");
+    pips.setAttribute("aria-hidden", "true");
+    for (var i = 0; i < 4; i++) pips.append(el("span", "bs-pip"));
+    var shown = el("p", "visually-hidden");
+    shown.setAttribute("aria-live", "polite");
+    var keys = el("div", "bs-pin-keys");
+    ["1", "2", "3", "4", "5", "6", "7", "8", "9", "clear", "0", "back"].forEach(function (k) {
+      var b = el("button", "bs-pin-key" + (k.length > 1 ? " is-word" : ""));
+      b.type = "button";
+      b.dataset.key = k;
+      if (k === "clear") b.textContent = "Clear";
+      else if (k === "back") { b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h11v14H9l-6-7z M12 9l6 6M18 9l-6 6"/></svg>'; b.append(" Back"); b.setAttribute("aria-label", "Back"); }
+      else b.textContent = k;
+      keys.append(b);
+    });
+    var msg = el("p", "bs-pin-msg");
+    msg.setAttribute("role", "status");
+    var foot = el("p", "bs-pin-foot", "After 3 wrong PINs the pad rests for 10 seconds.");
+    root.append(title, pips, shown, keys, msg, foot);
+    var digits = "", busy = false, off = false, lockUntil = 0, lockTimer = null;
+    function draw() {
+      Array.prototype.forEach.call(pips.children, function (p, i) { p.classList.toggle("is-on", i < digits.length); });
+      shown.textContent = digits.length ? plural(digits.length, "digit") + " typed" : "";
+      var locked = Date.now() < lockUntil;
+      root.classList.toggle("is-locked", locked);
+      Array.prototype.forEach.call(keys.children, function (b) { b.disabled = busy || locked || off; });
+    }
+    keys.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-key]");
+      if (!b || b.disabled) return;
+      var k = b.dataset.key;
+      if (k === "clear") digits = "";
+      else if (k === "back") digits = digits.slice(0, -1);
+      else if (digits.length < 4) digits += k;
+      msg.textContent = "";
+      msg.classList.remove("is-error");
+      draw();
+      if (digits.length === 4) { busy = true; draw(); onPin(digits); }
+    });
+    var api = {
+      el: root,
+      setName: function (name) { title.textContent = name ? name + ", your PIN" : "Your PIN"; },
+      reset: function () { digits = ""; busy = false; msg.textContent = ""; msg.classList.remove("is-error"); draw(); },
+      enable: function (on, why) { off = !on; if (why != null) { msg.textContent = why; msg.classList.remove("is-error"); } draw(); },
+      say: function (text, bad) { digits = ""; busy = false; msg.textContent = text || ""; msg.classList.toggle("is-error", !!bad); draw(); },
+      wrong: function (left) {
+        root.classList.remove("is-shake");
+        void root.offsetWidth; // restart the shake
+        root.classList.add("is-shake");
+        api.say("That PIN isn’t right · " + plural(left, "try", "tries") + " left", true);
+      },
+      lock: function (secs) {
+        lockUntil = Date.now() + secs * 1000;
+        digits = ""; busy = false;
+        clearInterval(lockTimer);
+        var tick = function () {
+          var left = Math.ceil((lockUntil - Date.now()) / 1000);
+          if (left <= 0) {
+            clearInterval(lockTimer);
+            msg.textContent = "Try again now.";
+            msg.classList.remove("is-error");
+          } else {
+            msg.textContent = "Too many wrong PINs. Try again in " + left + "s";
+            msg.classList.add("is-error");
+          }
+          draw();
+        };
+        tick();
+        lockTimer = setInterval(tick, 250);
+      }
+    };
+    draw();
+    return api;
+  }
+
+  // What a PIN-gated request answered: true when it went through.
+  function pinAnswer(pad, r, data) {
+    if (r.ok) return true;
+    if (data.code === "wrong_pin") pad.wrong(data.attempts_left || 0);
+    else if (data.code === "locked") pad.lock(data.retry_in || 10);
+    else pad.say(data.error || "That didn’t work. Try again.", true);
+    return false;
+  }
+
+  function postJSON(url, body) {
+    return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { r: r, data: d }; }); });
+  }
+
+  // ---- Ticking a chore off: who did it, and their PIN ---------------------------
+  var pinModal = $("bs-pinmodal");
+  var pinTask = null, pinWho = null;
+  var taskPad = null;
+  function pickWho(id) {
+    pinWho = id;
+    var p = person(id);
+    $("bs-pm-who").querySelectorAll("[data-who]").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.who === id)); });
+    taskPad.setName(p ? p.name : "");
+    taskPad.reset();
+    if (!p) taskPad.enable(false, "Tap who did it first.");
+    else if (!p.pin) taskPad.enable(false, p.name + " doesn’t have a PIN yet. Set one in Admin → Big Screen.");
+    else taskPad.enable(true, "");
+  }
+  function openPinFor(t, li, btn) {
+    if (!pinModal) return;
+    pinTask = { t: t, li: li, btn: btn };
+    $("bs-pm-task").textContent = t.name;
+    var can = (t.members || []).map(person).filter(Boolean);
+    var grid = $("bs-pm-who");
+    grid.textContent = "";
+    can.forEach(function (p) {
+      var b = el("button", "bs-who-tile" + (p.pin ? "" : " is-nopin"));
+      b.type = "button";
+      b.dataset.who = p.id;
+      b.setAttribute("aria-pressed", "false");
+      b.append(badge(p), el("span", "bs-who-name", p.name));
+      if (!p.pin) b.append(el("small", "", "no PIN yet"));
+      b.addEventListener("click", function () { pickWho(p.id); });
+      grid.append(b);
+    });
+    $("bs-pm-none").hidden = can.length > 0;
+    var first = null;
+    if (member !== "all" && person(member) && (t.members || []).indexOf(member) >= 0) first = member;
+    else if (t.who_id && (t.members || []).indexOf(t.who_id) >= 0) first = t.who_id;
+    else if (can.length === 1) first = can[0].id;
+    pickWho(first);
+    if (!can.length) taskPad.enable(false, "");
+    pinModal.hidden = false;
+    closePaper();
+    $("bs-pm-cancel").focus();
+  }
+  function closePinModal() {
+    if (!pinModal || pinModal.hidden) return;
+    pinModal.hidden = true;
+    if (taskPad) taskPad.reset();
+    pinTask = null;
+  }
+  if (pinModal) {
+    taskPad = makePinPad(function (pin) {
+      var job = pinTask;
+      if (!job || !pinWho) return;
+      postJSON("/api/big-screen/tasks/complete", { member_id: pinWho, chore_id: job.t.id, pin: pin }).then(function (res) {
+        if (!pinAnswer(taskPad, res.r, res.data)) return;
+        closePinModal();
+        job.li.classList.add("is-done");
+        job.btn.disabled = true;
+        note(taskNote, "Ticked off for " + (person(res.data.member) || { name: "you" }).name + ". Nice!");
+        setTimeout(loadTasks, 350);
+      }).catch(function () { taskPad.say("Can’t reach the dashboard. Try again.", true); });
+    });
+    $("bs-pm-pad").append(taskPad.el);
+    $("bs-pm-cancel").addEventListener("click", closePinModal);
+    pinModal.addEventListener("click", function (e) { if (e.target === pinModal) closePinModal(); });
+  }
+
+  // ---- Calendar: dates and events ----------------------------------------------
+  var calOn = body.dataset.calendar === "1";
+  var calCard = $("bs-cal-list");
+  var calNote = $("bs-cal-note");
+  function ymd(d) {
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  function midnight(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+  function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+  function sameDay(a, b) { return ymd(a) === ymd(b); }
+  function timeText(d) {
+    return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }).replace(":00 ", " ").replace(/^0/, "");
+  }
+  function dayWord(d, long) {
+    var today = midnight(new Date(now()));
+    if (sameDay(d, today)) return "Today";
+    if (sameDay(d, addDays(today, 1))) return "Tomorrow";
+    return d.toLocaleDateString(undefined, long ? { weekday: "long", day: "numeric", month: "long" } : { weekday: "short", day: "numeric", month: "short" });
+  }
+  // The events touching the day d.
+  function eventsOn(evs, d) {
+    var k = ymd(d), from = midnight(d).getTime(), to = addDays(d, 1).getTime();
+    return evs.filter(function (e) {
+      if (e.all_day) return e.start_date <= k && k < e.end_date;
+      var s = Date.parse(e.start), en = Date.parse(e.end);
+      if (en <= s) en = s + 60000;
+      return s < to && en > from;
+    });
+  }
+  function whenText(e, d) {
+    if (e.all_day) return "All day";
+    var s = new Date(e.start), en = new Date(e.end);
+    if (d && !sameDay(s, d)) return en > addDays(d, 1) ? "All day" : "Until " + timeText(en);
+    return timeText(s) + (en > s ? " – " + timeText(en) : "");
+  }
+  function fetchCal(from, to) {
+    return fetch("/api/big-screen/calendar?start=" + ymd(from) + "&end=" + ymd(to), { cache: "no-store" }).then(function (r) {
+      if (r.status === 403) { window.location.reload(); return null; }
+      if (!r.ok) throw new Error("calendar " + r.status);
+      return r.json();
+    });
+  }
+  function eventRow(e, d, cls) {
+    var li = el("li", "bs-ev" + (cls ? " " + cls : "") + (e.all_day ? " is-allday" : ""));
+    var who = e.who || [];
+    if (who.length === 1 && person(who[0])) li.style.setProperty("--who", person(who[0]).color);
+    li.append(el("span", "bs-ev-time", whenText(e, d)));
+    li.append(el("span", "bs-ev-title", e.title));
+    li.append(badges(who, el("span", "bs-ev-who")));
+    return li;
+  }
+
+  // The card: today and the next week, a day at a time.
+  function loadCalCard() {
+    if (!calOn || !calCard) return;
+    var today = midnight(new Date(now()));
+    fetchCal(today, addDays(today, 8)).then(function (data) {
+      if (!data) return;
+      calCard.textContent = "";
+      var evs = data.events || [];
+      var shown = 0;
+      for (var i = 0; i < 8 && shown < 7; i++) {
+        var d = addDays(today, i);
+        var on = eventsOn(evs, d).filter(function (e) { return e.all_day || i > 0 || Date.parse(e.end) > now(); });
+        if (!on.length) continue;
+        var day = el("li", "bs-cal-day");
+        day.append(el("p", "bs-cal-dayname", dayWord(d)));
+        var list = el("ul", "bs-ev-list");
+        on.slice(0, 7 - shown).forEach(function (e) { list.append(eventRow(e, d)); shown++; });
+        day.append(list);
+        calCard.append(day);
+      }
+      var msg = "";
+      if (!evs.length) msg = data.status === "unconfigured" ? "Nothing yet. Add an event, or connect BeaconCal in Admin → Big Screen." : "A quiet week: nothing on the calendar.";
+      else if (!shown) msg = "Nothing more this week.";
+      if (data.status === "error") msg = (msg ? msg + " " : "") + "BeaconCal isn’t answering, so only events added here show." + (data.error ? " (" + data.error + ")" : "");
+      note(calNote, msg, data.status === "error");
+    }).catch(function () { note(calNote, "Can’t reach the dashboard. Trying again shortly.", true); });
+  }
+
+  // ---- Calendar: the full view (Today / Week / Month) ---------------------------------
+  var calView = $("bs-calview");
+  var cv = { view: "month", date: midnight(new Date()), seq: 0 };
+  var WEEKDAYS = [0, 1, 2, 3, 4, 5, 6].map(function (i) { return new Date(2023, 0, 1 + i).toLocaleDateString(undefined, { weekday: "short" }); });
+  function cvRange() {
+    var d = cv.date;
+    if (cv.view === "day") return [d, addDays(d, 1)];
+    if (cv.view === "week") { var s = addDays(d, -d.getDay()); return [s, addDays(s, 7)]; }
+    var first = new Date(d.getFullYear(), d.getMonth(), 1);
+    var start = addDays(first, -first.getDay());
+    return [start, addDays(start, 42)];
+  }
+  function cvLabel() {
+    var d = cv.date;
+    if (cv.view === "day") return dayWord(d, true);
+    if (cv.view === "week") {
+      var r = cvRange(), last = addDays(r[1], -1);
+      return r[0].toLocaleDateString(undefined, { day: "numeric", month: "short" }) + " – " + last.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    }
+    return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  }
+  function renderCal(evs) {
+    var bodyEl = $("bs-cv-body");
+    bodyEl.textContent = "";
+    bodyEl.dataset.view = cv.view;
+    var today = midnight(new Date(now()));
+    var r = cvRange();
+    if (cv.view === "day") {
+      var on = eventsOn(evs, cv.date);
+      var list = el("ul", "bs-ev-list bs-day-list");
+      on.forEach(function (e) {
+        var li = eventRow(e, cv.date, "is-big");
+        if (e.added_by && person(e.added_by)) li.append(el("span", "bs-ev-by", "Added by " + person(e.added_by).name));
+        list.append(li);
+      });
+      if (!on.length) bodyEl.append(el("p", "bs-cv-empty", "Nothing on the calendar " + (sameDay(cv.date, today) ? "today" : "that day") + "."));
+      bodyEl.append(list);
+      var add = el("button", "bs-btn is-accent bs-cv-addday", "+ Add an event " + (sameDay(cv.date, today) ? "today" : "on " + dayWord(cv.date)));
+      add.type = "button";
+      add.addEventListener("click", function () { openAdd(cv.date); });
+      bodyEl.append(add);
+      return;
+    }
+    var head = el("div", "bs-cv-weekdays");
+    WEEKDAYS.forEach(function (w, i) {
+      var h = el("span", "", w);
+      if (cv.view === "month" && i === today.getDay()) h.className = "is-today";
+      head.append(h);
+    });
+    var grid = el("div", "bs-cv-grid");
+    var days = Math.round((r[1] - r[0]) / 86400000);
+    var quiet = true;
+    for (var i = 0; i < days; i++) {
+      var d = addDays(r[0], i);
+      var cell = el("button", "bs-cv-cell");
+      cell.type = "button";
+      if (sameDay(d, today)) cell.classList.add("is-today");
+      if (d < today) cell.classList.add("is-past");
+      if (cv.view === "month" && d.getMonth() !== cv.date.getMonth()) cell.classList.add("is-other");
+      var num = el("span", "bs-cv-num", cv.view === "week" ? d.toLocaleDateString(undefined, { weekday: "short", day: "numeric" }) : String(d.getDate()));
+      if (cv.view === "month" && (d.getDate() === 1 || i === 0) && d.getMonth() !== cv.date.getMonth()) num.append(el("small", "", " " + d.toLocaleDateString(undefined, { month: "short" })));
+      if (sameDay(d, today)) num.append(el("b", "bs-cv-todaytag", " Today"));
+      cell.append(num);
+      var on = eventsOn(evs, d);
+      if (on.length) quiet = false;
+      var max = cv.view === "week" ? 8 : 3;
+      var list = el("ul", "bs-ev-list");
+      on.slice(0, on.length > max ? max - 1 : max).forEach(function (e) { list.append(eventRow(e, d, "is-small")); });
+      cell.append(list);
+      if (on.length > max) cell.append(el("span", "bs-cv-more", "+" + (on.length - max + 1) + " more"));
+      cell.setAttribute("aria-label", dayWord(d, true) + ": " + (on.length ? plural(on.length, "event") : "nothing on"));
+      (function (day) { cell.addEventListener("click", function () { cv.view = "day"; cv.date = day; showCal(); }); })(d);
+      grid.append(cell);
+    }
+    bodyEl.append(head, grid);
+    if (quiet) bodyEl.append(el("p", "bs-cv-quiet", cv.view === "week" ? "A quiet week: nothing on the calendar" : "A quiet month: nothing on the calendar"));
+  }
+  function showCal() {
+    if (!calView) return;
+    $("bs-cv-label").textContent = cvLabel();
+    calView.querySelectorAll("[data-view]").forEach(function (b) {
+      var on = b.dataset.view === cv.view && (cv.view !== "day" || sameDay(cv.date, midnight(new Date(now()))));
+      b.setAttribute("aria-pressed", String(on || (b.dataset.view === "today" && cv.view === "day" && sameDay(cv.date, midnight(new Date(now()))))));
+    });
+    var seq = ++cv.seq;
+    var r = cvRange();
+    note($("bs-cv-status"), "Loading…");
+    fetchCal(r[0], r[1]).then(function (data) {
+      if (!data || seq !== cv.seq) return;
+      renderCal(data.events || []);
+      note($("bs-cv-status"), data.status === "error" ? "BeaconCal isn’t answering: only events added here show." + (data.error ? " (" + data.error + ")" : "") :
+        data.status === "unconfigured" ? "BeaconCal isn’t connected: these are the events added here." : "", data.status === "error");
+    }).catch(function () { if (seq === cv.seq) note($("bs-cv-status"), "Can’t reach the dashboard. Try again.", true); });
+  }
+  function openCal() {
+    if (!calView) return;
+    calView.hidden = false;
+    closePaper();
+    showCal();
+    $("bs-cv-close").focus();
+  }
+  function closeCal() { if (calView) calView.hidden = true; }
+  if (calView) {
+    $("bs-cv-close").addEventListener("click", closeCal);
+    $("bs-cv-add").addEventListener("click", function () { openAdd(cv.view === "day" ? cv.date : null); });
+    $("bs-cv-prev").addEventListener("click", function () { step(-1); });
+    $("bs-cv-next").addEventListener("click", function () { step(1); });
+    calView.querySelectorAll("[data-view]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        if (b.dataset.view === "today") { cv.view = "day"; cv.date = midnight(new Date(now())); }
+        else cv.view = b.dataset.view;
+        showCal();
+      });
+    });
+  }
+  function step(n) {
+    var d = cv.date;
+    if (cv.view === "day") cv.date = addDays(d, n);
+    else if (cv.view === "week") cv.date = addDays(d, 7 * n);
+    else cv.date = new Date(d.getFullYear(), d.getMonth() + n, 1);
+    showCal();
+  }
+  if ($("bs-cal-open")) $("bs-cal-open").addEventListener("click", function () { cv.view = "month"; cv.date = midnight(new Date(now())); openCal(); });
+  if ($("bs-cal-add")) $("bs-cal-add").addEventListener("click", function () { openAdd(null); });
+  if (calCard) calCard.addEventListener("click", function () { cv.view = "week"; cv.date = midnight(new Date(now())); openCal(); });
+
+  // ---- Add an event: who (and their PIN), what, which day, what time ----------------------
+  var addEl = $("bs-add");
+  var ev = null; // the event being made
+  var addPad = null;
+  var undoTimer = null;
+  var STEP_NAMES = ["Who", "What", "Day", "Time"];
+  var LENGTHS_MIN = [[30, "30 min"], [60, "1 hour"], [90, "1½ hours"], [120, "2 hours"], [180, "3 hours"]];
+  function freshEvent(keepWho) {
+    return {
+      step: keepWho && ev && ev.pin ? 2 : 1, who: keepWho && ev ? ev.who : null, pin: keepWho && ev ? ev.pin : "",
+      title: "", attendees: [], date: null, hour: 0, minute: 0, pm: true, allDay: false, minutes: 60, dayOffset: 0, shift: true
+    };
+  }
+  function eventTimes() {
+    var h = ev.hour % 12 + (ev.pm ? 12 : 0);
+    var s = new Date(ev.date.getFullYear(), ev.date.getMonth(), ev.date.getDate(), h, ev.minute);
+    return [s, new Date(s.getTime() + ev.minutes * 60000)];
+  }
+  function lengthWord(min) {
+    for (var i = 0; i < LENGTHS_MIN.length; i++) if (LENGTHS_MIN[i][0] === min) return LENGTHS_MIN[i][1];
+    return min + " min";
+  }
+  function whenLine() {
+    if (!ev.date) return null;
+    var day = ev.date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+    if (ev.allDay) return day + " · all day";
+    if (!ev.hour) return day;
+    var t = eventTimes();
+    return day + " · " + timeText(t[0]) + " – " + timeText(t[1]);
+  }
+  function drawHead() {
+    var stepNo = ev.step === "done" ? 4 : ev.step;
+    $("bs-add-step").textContent = ev.step === "done" ? "The new event · added" : "The new event · step " + stepNo + " of 4, " + STEP_NAMES[stepNo - 1].toLowerCase();
+    var t = $("bs-add-title");
+    t.textContent = ev.title || "What is it?";
+    t.classList.toggle("is-pending", !ev.title);
+    if (!ev.title) t.append(el("span", "bs-add-notyet", " · not yet"));
+    var w = $("bs-add-when");
+    var line = whenLine();
+    w.textContent = line || "Which day and what time?";
+    w.classList.toggle("is-pending", !line);
+    if (!line) w.append(el("span", "bs-add-notyet", " · not yet"));
+    var who = $("bs-add-badges");
+    who.textContent = "";
+    badges(ev.attendees, who);
+    $("bs-add-by").textContent = ev.who && person(ev.who) ? person(ev.who).name : "—";
+    var crumbs = $("bs-add-crumbs");
+    crumbs.textContent = "";
+    STEP_NAMES.forEach(function (n, i) {
+      var li = el("li", "");
+      var state = ev.step === "done" || i + 1 < stepNo ? "done" : i + 1 === stepNo ? "now" : "next";
+      li.className = "is-" + state;
+      li.append(el("b", "", n), " " + state);
+      if (state === "now") li.setAttribute("aria-current", "step");
+      crumbs.append(li);
+    });
+    var back = $("bs-add-back"), next = $("bs-add-next");
+    back.hidden = ev.step === 1 || ev.step === "done" || (ev.step === 2 && false);
+    next.hidden = ev.step === 1 || ev.step === "done";
+    next.textContent = ev.step === 4 ? "Save" : "Next";
+    next.classList.toggle("is-save", ev.step === 4);
+    next.disabled = (ev.step === 2 && !ev.title.trim()) || (ev.step === 3 && !ev.date) || (ev.step === 4 && !ev.allDay && !ev.hour);
+    $("bs-add-cancel").hidden = ev.step === "done";
+  }
+  function showStep(n) {
+    ev.step = n;
+    addEl.querySelectorAll("[data-step]").forEach(function (s) { s.hidden = String(s.dataset.step) !== String(n); });
+    $("bs-add-error").textContent = "";
+    if (n === 1) drawWho();
+    if (n === 2) drawWhat();
+    if (n === 3) drawDays();
+    if (n === 4) drawTime();
+    drawHead();
+  }
+  function openAdd(day) {
+    if (!addEl) return;
+    clearInterval(undoTimer);
+    ev = freshEvent(false);
+    if (day) ev.date = midnight(day);
+    addEl.hidden = false;
+    closePaper();
+    showStep(1);
+  }
+  function closeAdd() {
+    if (!addEl || addEl.hidden) return;
+    addEl.hidden = true;
+    clearInterval(undoTimer);
+    ev = null; // forget the PIN
+    if (addPad) addPad.reset();
+  }
+
+  // Step 1: who's adding it, and their PIN.
+  function drawWho() {
+    var grid = $("bs-add-people");
+    grid.textContent = "";
+    people.forEach(function (p) {
+      var b = el("button", "bs-who-tile" + (p.pin ? "" : " is-nopin"));
+      b.type = "button";
+      b.dataset.who = p.id;
+      b.setAttribute("aria-pressed", String(ev.who === p.id));
+      b.append(badge(p), el("span", "bs-who-name", p.name));
+      if (!p.pin) b.append(el("small", "", "no PIN yet"));
+      b.addEventListener("click", function () { ev.who = p.id; ev.pin = ""; drawWho(); drawHead(); });
+      grid.append(b);
+    });
+    if (!people.length) grid.append(el("p", "bs-note", "Add the family in Admin → Big Screen → General & Roster first."));
+    var p = person(ev.who);
+    addPad.setName(p ? p.name : "");
+    addPad.reset();
+    if (!p) addPad.enable(false, "Tap your name first.");
+    else if (!p.pin) addPad.enable(false, p.name + " needs a PIN first: set one in Admin → Big Screen.");
+    else addPad.enable(true, "");
+  }
+
+  // Step 2: what it is (an on-screen keyboard) and who it's for.
+  var KB_ROWS = ["1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM,.?"];
+  function typeKey(k) {
+    if (k === "back") ev.title = ev.title.slice(0, -1);
+    else if (k === "clear") ev.title = "";
+    else if (k === "shift") { ev.shift = !ev.shift; drawKeyboard(); return; }
+    else if (ev.title.length < 80) {
+      var ch = k === "space" ? " " : (ev.shift ? k.toUpperCase() : k.toLowerCase());
+      if (ch === " " && (!ev.title || / $/.test(ev.title))) return;
+      ev.title += ch;
+    }
+    ev.shift = ev.title === "" || /[.?!] $/.test(ev.title);
+    drawTitle();
+    drawKeyboard();
+    drawHead();
+  }
+  function drawTitle() {
+    var t = $("bs-add-text");
+    t.textContent = ev.title;
+    t.classList.toggle("is-empty", !ev.title);
+    $("bs-add-count").textContent = ev.title.length > 60 ? (80 - ev.title.length) + " letters left" : "";
+  }
+  function drawKeyboard() {
+    var kb = $("bs-add-kb");
+    kb.textContent = "";
+    KB_ROWS.forEach(function (row) {
+      var r = el("div", "bs-kb-row");
+      Array.from(row).forEach(function (c) {
+        var b = el("button", "bs-key", /[A-Z]/.test(c) ? (ev.shift ? c : c.toLowerCase()) : c);
+        b.type = "button";
+        b.dataset.k = c;
+        r.append(b);
+      });
+      kb.append(r);
+    });
+    var last = el("div", "bs-kb-row");
+    [["shift", "⇧ Shift"], ["space", "Space"], ["back", "⌫ Back"], ["clear", "Clear"]].forEach(function (k) {
+      var b = el("button", "bs-key is-" + k[0], k[1]);
+      b.type = "button";
+      b.dataset.k = k[0];
+      if (k[0] === "shift") b.setAttribute("aria-pressed", String(ev.shift));
+      last.append(b);
+    });
+    kb.append(last);
+  }
+  function drawWhat() {
+    drawTitle();
+    drawKeyboard();
+    var grid = $("bs-add-for");
+    grid.textContent = "";
+    people.forEach(function (p) {
+      var on = ev.attendees.indexOf(p.id) >= 0;
+      var b = el("button", "bs-for-chip");
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(on));
+      b.append(badge(p), el("span", "", p.name));
+      b.addEventListener("click", function () {
+        var i = ev.attendees.indexOf(p.id);
+        if (i >= 0) ev.attendees.splice(i, 1); else ev.attendees.push(p.id);
+        drawWhat();
+        drawHead();
+      });
+      grid.append(b);
+    });
+  }
+
+  // Step 3: which day.
+  function drawDays() {
+    var grid = $("bs-add-days");
+    grid.textContent = "";
+    var today = midnight(new Date(now()));
+    var start = addDays(today, ev.dayOffset);
+    for (var i = 0; i < 28; i++) {
+      var d = addDays(start, i);
+      var b = el("button", "bs-day-tile");
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(!!ev.date && sameDay(d, ev.date)));
+      var word = sameDay(d, today) ? "Today" : sameDay(d, addDays(today, 1)) ? "Tomorrow" : d.toLocaleDateString(undefined, { weekday: "short" });
+      b.append(el("span", "bs-day-word", word), el("b", "", String(d.getDate())), el("span", "bs-day-month", d.toLocaleDateString(undefined, { month: "short" })));
+      if (d.getDay() === 0 || d.getDay() === 6) b.classList.add("is-weekend");
+      (function (day) { b.addEventListener("click", function () { ev.date = day; showStep(4); }); })(d);
+      grid.append(b);
+    }
+    $("bs-add-days-prev").disabled = ev.dayOffset <= 0;
+    $("bs-add-days-label").textContent = start.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + " – " +
+      addDays(start, 27).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  }
+
+  // Step 4: what time: the hour on a clock, the minutes, AM or PM, how long.
+  function drawTime() {
+    var face = $("bs-add-clock");
+    if (!face.childElementCount) {
+      var hand = svg("svg", { viewBox: "0 0 200 200", class: "bs-clock-hands", "aria-hidden": "true" });
+      hand.append(svg("line", { x1: 100, y1: 100, x2: 100, y2: 30, class: "bs-hand", id: "bs-add-hand" }), svg("circle", { cx: 100, cy: 100, r: 7, class: "bs-hub" }));
+      face.append(hand);
+      for (var h = 1; h <= 12; h++) {
+        var a = h / 12 * 2 * Math.PI;
+        var b = el("button", "bs-hour", String(h));
+        b.type = "button";
+        b.dataset.hour = h;
+        b.style.left = (50 + 40 * Math.sin(a)).toFixed(2) + "%";
+        b.style.top = (50 - 40 * Math.cos(a)).toFixed(2) + "%";
+        b.setAttribute("aria-label", h + " o’clock");
+        face.append(b);
+      }
+      face.addEventListener("click", function (e) {
+        var b = e.target.closest("[data-hour]");
+        if (!b) return;
+        ev.hour = +b.dataset.hour;
+        ev.allDay = false;
+        drawTime();
+        drawHead();
+      });
+    }
+    face.querySelectorAll("[data-hour]").forEach(function (b) { b.setAttribute("aria-pressed", String(+b.dataset.hour === ev.hour)); });
+    var deg = ((ev.hour % 12) + ev.minute / 60) * 30;
+    $("bs-add-hand").setAttribute("transform", "rotate(" + deg + " 100 100)");
+    $("bs-add-hand").style.opacity = ev.hour ? 1 : 0;
+    face.classList.toggle("is-off", ev.allDay);
+    $("bs-add-minutes").querySelectorAll("[data-min]").forEach(function (b) { b.setAttribute("aria-pressed", String(+b.dataset.min === ev.minute)); b.disabled = ev.allDay; });
+    $("bs-add-ampm").querySelectorAll("[data-pm]").forEach(function (b) { b.setAttribute("aria-pressed", String((b.dataset.pm === "1") === ev.pm)); b.disabled = ev.allDay; });
+    $("bs-add-allday").setAttribute("aria-pressed", String(ev.allDay));
+    var lens = $("bs-add-lengths");
+    if (!lens.childElementCount) {
+      LENGTHS_MIN.forEach(function (l) {
+        var b = el("button", "bs-pill", l[1]);
+        b.type = "button";
+        b.dataset.len = l[0];
+        lens.append(b);
+      });
+    }
+    lens.querySelectorAll("[data-len]").forEach(function (b) { b.setAttribute("aria-pressed", String(+b.dataset.len === ev.minutes)); b.disabled = ev.allDay; });
+    var sum = $("bs-add-summary");
+    if (ev.allDay) sum.textContent = "All day";
+    else if (ev.hour) { var t = eventTimes(); sum.textContent = timeText(t[0]) + " – " + timeText(t[1]) + " · " + lengthWord(ev.minutes); }
+    else sum.textContent = "Tap the hour on the clock.";
+  }
+
+  function saveEvent() {
+    var next = $("bs-add-next");
+    next.disabled = true;
+    var body = { member_id: ev.who, pin: ev.pin, title: ev.title.trim(), who: ev.attendees, date: ymd(ev.date), all_day: ev.allDay };
+    if (!ev.allDay) {
+      body.start = String(ev.hour % 12 + (ev.pm ? 12 : 0)).padStart(2, "0") + ":" + String(ev.minute).padStart(2, "0");
+      body.minutes = ev.minutes;
+    }
+    postJSON("/api/big-screen/calendar/events", body).then(function (res) {
+      if (!res.r.ok) {
+        if (res.data.code === "wrong_pin" || res.data.code === "locked" || res.data.code === "no_pin") {
+          ev.pin = "";
+          showStep(1);
+          pinAnswer(addPad, res.r, res.data);
+          return;
+        }
+        $("bs-add-error").textContent = res.data.error || "Couldn’t add the event.";
+        next.disabled = false;
+        return;
+      }
+      ev.added = res.data.event;
+      showStep("done");
+      $("bs-add-done-title").textContent = "Added";
+      $("bs-add-done-what").textContent = ev.title.trim();
+      $("bs-add-done-when").textContent = whenLine();
+      var left = Math.max(10, Math.min(60, (res.data.undo_seconds || 60) - 10));
+      var undo = $("bs-add-undo");
+      undo.hidden = false;
+      undo.disabled = false;
+      clearInterval(undoTimer);
+      var tick = function () {
+        undo.textContent = "↶ Undo (" + left + "s)";
+        if (left-- <= 0) { clearInterval(undoTimer); undo.hidden = true; }
+      };
+      tick();
+      undoTimer = setInterval(tick, 1000);
+      $("bs-add-done-msg").textContent = "It’s on the calendar for everyone.";
+      loadCalCard();
+      if (calView && !calView.hidden) showCal();
+    }).catch(function () {
+      $("bs-add-error").textContent = "Can’t reach the dashboard. Try again.";
+      next.disabled = false;
+    });
+  }
+
+  if (addEl) {
+    addPad = makePinPad(function (pin) {
+      var who = ev && ev.who;
+      if (!who) return;
+      postJSON("/api/big-screen/pin", { member_id: who, pin: pin }).then(function (res) {
+        if (!ev || ev.who !== who || !pinAnswer(addPad, res.r, res.data)) return;
+        ev.pin = pin;
+        showStep(2);
+      }).catch(function () { addPad.say("Can’t reach the dashboard. Try again.", true); });
+    });
+    $("bs-add-pad").append(addPad.el);
+    $("bs-add-kb").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-k]");
+      if (b) typeKey(b.dataset.k);
+    });
+    document.addEventListener("keydown", function (e) {
+      if (!ev || addEl.hidden || ev.step !== 2 || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "Backspace") { e.preventDefault(); typeKey("back"); }
+      else if (e.key === "Enter") { if (ev.title.trim()) showStep(3); }
+      else if (e.key.length === 1 && /[\w '.,?!&:-]/.test(e.key)) {
+        e.preventDefault();
+        if (e.key === " ") typeKey("space");
+        else if (ev.title.length < 80) { ev.title += e.key; ev.shift = false; drawTitle(); drawKeyboard(); drawHead(); }
+      }
+    });
+    $("bs-add-days-prev").addEventListener("click", function () { ev.dayOffset = Math.max(0, ev.dayOffset - 28); drawDays(); });
+    $("bs-add-days-next").addEventListener("click", function () { if (ev.dayOffset < 336) { ev.dayOffset += 28; drawDays(); } });
+    $("bs-add-minutes").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-min]");
+      if (b) { ev.minute = +b.dataset.min; drawTime(); drawHead(); }
+    });
+    $("bs-add-ampm").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-pm]");
+      if (b) { ev.pm = b.dataset.pm === "1"; drawTime(); drawHead(); }
+    });
+    $("bs-add-allday").addEventListener("click", function () { ev.allDay = !ev.allDay; drawTime(); drawHead(); });
+    $("bs-add-lengths").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-len]");
+      if (b) { ev.minutes = +b.dataset.len; drawTime(); drawHead(); }
+    });
+    $("bs-add-next").addEventListener("click", function () {
+      if (ev.step === 4) saveEvent();
+      else if (ev.step === 2 || ev.step === 3) showStep(ev.step + 1);
+    });
+    $("bs-add-back").addEventListener("click", function () {
+      if (ev.step === 2) { ev.pin = ""; showStep(1); } else if (ev.step > 2) showStep(ev.step - 1);
+    });
+    $("bs-add-cancel").addEventListener("click", closeAdd);
+    $("bs-add-home").addEventListener("click", function () { closeAdd(); closeCal(); });
+    $("bs-add-another").addEventListener("click", function () { clearInterval(undoTimer); ev = freshEvent(true); showStep(ev.step); });
+    $("bs-add-undo").addEventListener("click", function () {
+      var undo = $("bs-add-undo");
+      if (!ev || !ev.added) return;
+      undo.disabled = true;
+      postJSON("/api/big-screen/calendar/events/" + encodeURIComponent(ev.added.id) + "/undo", {}).then(function (res) {
+        clearInterval(undoTimer);
+        undo.hidden = true;
+        $("bs-add-done-msg").textContent = res.r.ok ? "Taken back: it’s off the calendar." : (res.data.error || "Couldn’t take it back.");
+        if (res.r.ok) { $("bs-add-done-title").textContent = "Undone"; loadCalCard(); if (calView && !calView.hidden) showCal(); }
+      }).catch(function () { undo.disabled = false; });
+    });
   }
 
   // ---- Live events (SSE) -------------------------------------------------
@@ -1277,6 +2024,7 @@
         break;
       case "refresh":
         if (ev.target === "page") window.location.reload();
+        else if (ev.target === "calendar") { loadCalCard(); if (calView && !calView.hidden) showCal(); }
         else loadTasks();
         break;
       case "voice_state":
@@ -1313,13 +2061,20 @@
   renderNote();
   loadPhoto();
   setInterval(loadPhoto, 15 * 60 * 1000);
+  loadCalCard();
+  setInterval(loadCalCard, 5 * 60 * 1000);
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") { closeSheet(); closeNote(); }
+    if (e.key === "Escape") {
+      if (addEl && !addEl.hidden) closeAdd();
+      else if (pinModal && !pinModal.hidden) closePinModal();
+      else if (calView && !calView.hidden) closeCal();
+      else { closeSheet(); closeNote(); }
+    }
   });
   connectEvents();
   connectWS();
   // Coming back to a sleeping tablet: catch up straight away.
   document.addEventListener("visibilitychange", function () {
-    if (!document.hidden) { tickClock(); loadTasks(); loadNote(); loadPhoto(); }
+    if (!document.hidden) { tickClock(); loadTasks(); loadNote(); loadPhoto(); loadCalCard(); }
   });
 })();

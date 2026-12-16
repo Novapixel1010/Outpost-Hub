@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -24,11 +25,14 @@ type BigScreen struct {
 	Title string
 
 	// Donetick: the family's tasks. "" for both falls back to the main
-	// dashboard's Donetick add-on settings.
+	// dashboard's Donetick add-on settings. DonetickToken is the optional
+	// household token: it only reads (Everyone's list and the people
+	// board's points and history); each person's own list and every
+	// completion use that person's token (Member.DonetickToken).
 	DonetickURL   string
 	DonetickToken string
-	// Members is the family roster for the Tasks card's dropdown, each
-	// mapped to a Donetick user id.
+	// Members is the family roster: each person's Donetick user id and
+	// token, and the hash of their 4-digit PIN.
 	Members []Member
 
 	// Voice assistant (Linux Voice Assistant / Home Assistant):
@@ -41,13 +45,15 @@ type BigScreen struct {
 	VoiceWebhookToken string
 	AIEndpointURL     string
 
-	// Widgets that are coming soon: their settings are kept for when
-	// they're wired up.
-	BeaconCalURL   string
-	BeaconCalToken string
-	ImmichURL      string
-	ImmichToken    string
-	ImmichAlbum    string
+	// BeaconCal: the Calendar card's events (read only). BeaconCalCalendarID
+	// is "" for every calendar the key can read, or ids like "3" or "3,7".
+	BeaconCalURL        string
+	BeaconCalToken      string
+	BeaconCalCalendarID string
+	// Immich (the picture of the day) and the house map (coming soon).
+	ImmichURL   string
+	ImmichToken string
+	ImmichAlbum string
 	// MapMode is "floorplan" (a custom SVG) or "tiles" (a tile URL).
 	MapMode       string
 	MapConfigJSON string
@@ -76,7 +82,16 @@ type Member struct {
 	DonetickUserID int64 `json:"donetick_user_id"`
 	// Color is a #rrggbb accent for the person's chip; "" for the default.
 	Color string `json:"color,omitempty"`
+	// DonetickToken is this person's own Donetick API token: their list,
+	// and the chores they tick off, use it. Never serialized.
+	DonetickToken string `json:"-"`
+	// PinHash is the bcrypt hash of their 4-digit PIN, asked before they
+	// tick off a chore or add an event. Never serialized.
+	PinHash string `json:"-"`
 }
+
+// HasPIN reports whether the person has a PIN set.
+func (m Member) HasPIN() bool { return m.PinHash != "" }
 
 // Big Screen defaults and limits.
 const (
@@ -125,9 +140,18 @@ func (b BigScreen) String() string {
 		}
 		return "set"
 	}
-	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s immich:%q immich_token:%s album:%q map:%q nets:%q newspaper:%d}",
-		b.Enabled, b.Title, b.DonetickURL, set(b.DonetickToken), len(b.Members), b.VoiceWSURL, set(b.VoiceWebhookToken),
-		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.MapMode,
+	tokens, pins := 0, 0
+	for _, m := range b.Members {
+		if m.DonetickToken != "" {
+			tokens++
+		}
+		if m.PinHash != "" {
+			pins++
+		}
+	}
+	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d member_tokens:%d member_pins:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s beaconcal_calendar:%q immich:%q immich_token:%s album:%q map:%q nets:%q newspaper:%d}",
+		b.Enabled, b.Title, b.DonetickURL, set(b.DonetickToken), len(b.Members), tokens, pins, b.VoiceWSURL, set(b.VoiceWebhookToken),
+		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.BeaconCalCalendarID, b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.MapMode,
 		b.WallNets, b.NewspaperMinutes)
 }
 
@@ -223,6 +247,12 @@ func CleanMembers(in []Member) ([]Member, error) {
 			return nil, fmt.Errorf("%q: the Donetick user id can't be negative", name)
 		case m.Color != "" && !hexColor.MatchString(m.Color):
 			return nil, fmt.Errorf("%q: the colour must look like #3b82f6", name)
+		case m.PinHash != "" && !strings.HasPrefix(m.PinHash, "$2"):
+			return nil, fmt.Errorf("%q: the PIN isn't stored as a bcrypt hash", name)
+		}
+		token, err := CleanBigScreenSecret(name+"'s Donetick token", m.DonetickToken)
+		if err != nil {
+			return nil, err
 		}
 		names[strings.ToLower(name)] = true
 		id := m.ID
@@ -237,7 +267,8 @@ func CleanMembers(in []Member) ([]Member, error) {
 			}
 		}
 		ids[id] = true
-		out = append(out, Member{ID: id, Name: name, DonetickUserID: m.DonetickUserID, Color: strings.ToLower(m.Color)})
+		out = append(out, Member{ID: id, Name: name, DonetickUserID: m.DonetickUserID, Color: strings.ToLower(m.Color),
+			DonetickToken: token, PinHash: m.PinHash})
 	}
 	return out, nil
 }
@@ -277,6 +308,11 @@ func (b BigScreen) validate() error {
 	}
 	if b.VoiceWebhookToken != "" && len(b.VoiceWebhookToken) < MinWebhookTokenLen {
 		return fmt.Errorf("the voice webhook token must be at least %d characters", MinWebhookTokenLen)
+	}
+	if c, err := CleanCalendarIDs(b.BeaconCalCalendarID); err != nil {
+		return err
+	} else if c != b.BeaconCalCalendarID {
+		return fmt.Errorf("the BeaconCal calendar %q isn't in its clean form", b.BeaconCalCalendarID)
 	}
 	if b.MapMode != "" && b.MapMode != MapModeFloorplan && b.MapMode != MapModeTiles {
 		return fmt.Errorf("the map mode must be %q or %q", MapModeFloorplan, MapModeTiles)
@@ -423,4 +459,30 @@ func (n WallNets) Contains(a netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// CleanCalendarIDs checks BeaconCal calendar ids: "" for every calendar,
+// or positive whole numbers separated by commas ("3", "3, 7" → "3,7").
+func CleanCalendarIDs(raw string) (string, error) {
+	var ids []string
+	seen := map[string]bool{}
+	for _, f := range strings.Split(raw, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(f, 10, 64)
+		if err != nil || n <= 0 {
+			return "", fmt.Errorf("the BeaconCal calendar must be a number like 3, or numbers separated by commas (%q isn't)", f)
+		}
+		f = strconv.FormatInt(n, 10)
+		if !seen[f] {
+			seen[f] = true
+			ids = append(ids, f)
+		}
+	}
+	if len(ids) > 20 {
+		return "", errors.New("pick at most 20 BeaconCal calendars")
+	}
+	return strings.Join(ids, ","), nil
 }

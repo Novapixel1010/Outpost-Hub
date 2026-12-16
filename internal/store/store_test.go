@@ -11,10 +11,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/novapixel1010/outpost-hub/internal/calendar"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 )
 
@@ -1568,8 +1571,10 @@ func TestBigScreenSettings(t *testing.T) {
 	want := config.BigScreen{
 		Enabled: true, Title: "The Burrow",
 		DonetickURL: "https://dt.example", DonetickToken: "dt-secret-token",
-		Members:    []config.Member{{ID: "mum", Name: "Mum", DonetickUserID: 1, Color: "#ff8800"}, {ID: "sam", Name: "Sam", DonetickUserID: 2}},
-		VoiceWSURL: "ws://127.0.0.1:6055", VoiceWebhookToken: "voice-secret-token-0123", AIEndpointURL: "http://ha.lan:8123/api/ai",
+		Members: []config.Member{{ID: "mum", Name: "Mum", DonetickUserID: 1, Color: "#ff8800", DonetickToken: "mum-own-token", PinHash: "$2a$10$abcdefghijklmnopqrstuuMumPinHashForTheTestOnly0123456"},
+			{ID: "sam", Name: "Sam", DonetickUserID: 2}},
+		BeaconCalCalendarID: "3,7",
+		VoiceWSURL:          "ws://127.0.0.1:6055", VoiceWebhookToken: "voice-secret-token-0123", AIEndpointURL: "http://ha.lan:8123/api/ai",
 		BeaconCalURL: "http://beaconcal:8081", BeaconCalToken: "bcal-secret", ImmichURL: "http://immich:2283", ImmichToken: "immich-secret",
 		ImmichAlbum: "Family", MapMode: config.MapModeFloorplan, MapConfigJSON: `{"svg":"/icons/floor.svg"}`,
 		ShowCalendar: true, ShowPhotos: false, ShowMap: true, ShowTimers: true,
@@ -1592,7 +1597,7 @@ func TestBigScreenSettings(t *testing.T) {
 	db.Close()
 	db = openTest(t, dir, seedBase())
 	check("after restart")
-	for _, secret := range []string{"dt-secret-token", "voice-secret-token-0123", "bcal-secret", "immich-secret"} {
+	for _, secret := range []string{"dt-secret-token", "voice-secret-token-0123", "bcal-secret", "immich-secret", "mum-own-token", "MumPinHash"} {
 		if s := fmt.Sprintf("%v %+v %#v", want, want, db.Get()); strings.Contains(s, secret) {
 			t.Fatalf("%s printed: %s", secret, s)
 		}
@@ -1636,5 +1641,42 @@ func TestBigScreenSettings(t *testing.T) {
 		if err := db.Update(ctx, "", func(c *config.Config) error { c.BigScreen = b; return nil }); err == nil {
 			t.Errorf("%s: saved", name)
 		}
+	}
+}
+
+func TestWallEventsSurviveRestore(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db := openTest(t, dir, seedBase())
+	loc := time.FixedZone("test", 3600)
+	start := time.Date(2026, 12, 17, 18, 30, 0, 0, loc)
+	snap := backupBytes(t, db)
+	e := calendar.Event{ID: "wall-1", Title: "Movie night", Start: start, End: start.Add(time.Hour), Who: []string{"sam"}, AddedBy: "mum", Created: start}
+	if err := db.AddWallEvent(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddWallEvent(ctx, calendar.Event{ID: "wall-2", Title: "Camping", AllDay: true, Start: start, End: start.AddDate(0, 0, 2),
+		StartDate: "2026-12-17", EndDate: "2026-12-19", Created: start}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.WallEvents(ctx, start.Add(-time.Hour), start.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Slice(got, func(i, j int) bool { return got[i].ID > got[j].ID })
+	if len(got) != 2 || got[1].Title != "Movie night" || !got[1].Start.Equal(start) || got[1].Who[0] != "sam" || got[1].AddedBy != "mum" || !got[0].AllDay || got[0].EndDate != "2026-12-19" {
+		t.Fatalf("after restore: %+v", got)
+	}
+	if ok, err := db.DeleteWallEvent(ctx, "wall-1"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, _ := db.DeleteWallEvent(ctx, "wall-1"); ok {
+		t.Fatal("deleted twice")
+	}
+	if got, _ := db.WallEvents(ctx, start.AddDate(0, 0, 3), start.AddDate(0, 0, 4)); len(got) != 0 {
+		t.Fatalf("out of range: %+v", got)
 	}
 }

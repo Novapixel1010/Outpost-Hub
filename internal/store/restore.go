@@ -152,6 +152,9 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 	if err == nil {
 		err = keepNote(ctx, fresh, note)
 	}
+	if err == nil {
+		err = keepWallEvents(ctx, s.db, fresh) // and the events added on the wall
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return err
@@ -390,6 +393,23 @@ func keepNote(ctx context.Context, path string, n NoteRow) error {
 	}
 	defer db.Close()
 	if err := writeNote(ctx, db, n); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	return db.Close()
+}
+
+// keepWallEvents copies the events added on the wall into the restored
+// database at path.
+func keepWallEvents(ctx context.Context, src querier, path string) error {
+	db, err := openSQL(path, false)
+	if err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `DELETE FROM big_screen_events`); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	if err := copyWallEvents(ctx, src, db); err != nil {
 		return fmt.Errorf("prepare restored database: %w", err)
 	}
 	return db.Close()
