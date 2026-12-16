@@ -20,6 +20,9 @@ type Editor struct {
 	// and hosts without an entry when show_unconfigured is off.
 	Hidden  []Item `json:"hidden"`
 	Warning string `json:"warning,omitempty"`
+	// Tabs is set while the Tabs add-on is on; every card then has its
+	// Tab.
+	Tabs *TabsView `json:"tabs,omitempty"`
 }
 
 // BuildEditor returns the editor view for cfg and the discovered hosts.
@@ -38,6 +41,10 @@ func BuildEditor(cfg config.Config, version string, hosts []caddy.Host, discover
 	for host, ov := range all.Services {
 		ov.Hidden = false
 		all.Services[host] = ov
+	}
+	for id, c := range all.CustomCards {
+		c.Hidden = false
+		all.CustomCards[id] = c
 	}
 	var hidden []Item
 	for _, g := range Build(all, hosts, nil).Groups {
@@ -62,6 +69,10 @@ func BuildEditor(cfg config.Config, version string, hosts []caddy.Host, discover
 	if ed.Hidden == nil {
 		ed.Hidden = []Item{}
 	}
+	if cfg.Tabs.Enabled {
+		v := tabsView(cfg, version, visible.Tabs)
+		ed.Tabs = &v
+	}
 	return ed
 }
 
@@ -82,6 +93,27 @@ type Layout struct {
 	// Names sets the display name of the given hosts; "" goes back to the
 	// name made from the hostname.
 	Names map[string]string `json:"names,omitempty"`
+	// Rive sets the Rive animation of the given hosts' cards; an empty
+	// asset removes it.
+	Rive map[string]CardRive `json:"rive,omitempty"`
+	// Tabs moves the given hosts' cards to another tab (by id); ""
+	// puts a card back on the default tab.
+	Tabs map[string]string `json:"tabs,omitempty"`
+}
+
+// CardRive is a card's Rive animation: a .riv reference (see
+// config.CleanRiveAsset), its playback mode (see config.CardRiveLoops; ""
+// follows the theme), whether it's on, and the state machine to play.
+// It applies to services and custom cards alike.
+type CardRive struct {
+	Asset string `json:"asset"`
+	Loop  string `json:"loop"`
+	// Enabled defaults to true when left out.
+	Enabled *bool  `json:"enabled,omitempty"`
+	State   string `json:"state,omitempty"`
+	// Trigger is the older name of Loop ("hover", "focus" or "always"),
+	// still accepted when Loop is empty.
+	Trigger string `json:"trigger,omitempty"`
 }
 
 // Rename is one group rename.
@@ -109,9 +141,23 @@ const OrderStep = 10
 
 // ApplyLayout writes l into cfg. known reports whether a host may be
 // placed: it must be discovered or already have a config entry. iconOK
-// reports whether an icon reference may be stored; "" (no icon) is always
-// allowed.
-func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, iconOK func(ref string) bool) error {
+// reports whether an icon reference may be stored, riveOK whether a card
+// animation may; "" (none) is always allowed.
+//
+// Keys starting with config.CustomCardPrefix name custom cards; they are
+// known when the card exists, and their changes go to cfg.CustomCards,
+// never to cfg.Services.
+func ApplyLayout(cfg *config.Config, l Layout, knownHost func(host string) bool, iconOK, riveOK func(ref string) bool) error {
+	customID := func(key string) (string, bool) {
+		return strings.CutPrefix(key, config.CustomCardPrefix)
+	}
+	known := func(key string) bool {
+		if id, ok := customID(key); ok {
+			_, exists := cfg.CustomCards[id]
+			return exists
+		}
+		return knownHost(key)
+	}
 	// Validate everything before changing anything.
 	renames := map[string]string{}
 	for _, r := range l.Renames {
@@ -200,7 +246,59 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		if err != nil {
 			return invalid("%v", err)
 		}
+		if _, custom := customID(h); custom && clean == "" {
+			return invalid("the title of %q is required", h)
+		}
 		setNames[h] = clean
+	}
+
+	setRive := map[string]config.CardRive{}
+	for raw, cr := range l.Rive {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if h == "" {
+			return invalid("empty service host")
+		}
+		if !known(h) {
+			return invalid("unknown service %q", h)
+		}
+		asset, err := config.CleanRiveAsset(cr.Asset)
+		if err != nil {
+			return invalid("%v", err)
+		}
+		if asset != "" && (riveOK == nil || !riveOK(asset)) {
+			return invalid("there's no Rive animation %q", asset)
+		}
+		loop := strings.TrimSpace(cr.Loop)
+		if loop == "" {
+			loop = strings.TrimSpace(cr.Trigger)
+		}
+		if !config.ValidCardRiveLoop(loop) {
+			return invalid("animation playback %q for %q must be empty (follow the theme) or one of %s", loop, h, strings.Join(config.CardRiveLoops, ", "))
+		}
+		state, err := config.CleanRiveState(cr.State)
+		if err != nil {
+			return invalid("%v", err)
+		}
+		r := config.CardRive{Asset: asset, Loop: loop, State: state, Disabled: cr.Enabled != nil && !*cr.Enabled}
+		if asset == "" {
+			r = config.CardRive{} // no animation: nothing else to keep
+		}
+		setRive[h] = r
+	}
+
+	setTabs := map[string]string{}
+	for raw, tab := range l.Tabs {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if h == "" {
+			return invalid("empty service host")
+		}
+		if !known(h) {
+			return invalid("unknown service %q", h)
+		}
+		if tab != "" && !cfg.Tabs.Has(tab) {
+			return invalid("there's no tab %q (it may have been removed; reload the page)", tab)
+		}
+		setTabs[h] = tab
 	}
 
 	if err := cfg.RenameGroups(renames); err != nil {
@@ -209,6 +307,14 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 
 	for i, name := range names {
 		for j, h := range hosts[i] {
+			if id, ok := customID(h); ok {
+				c := cfg.CustomCards[id]
+				c.Group = name
+				c.Order = (j + 1) * OrderStep
+				c.Hidden = false
+				cfg.CustomCards[id] = c
+				continue
+			}
 			s := cfg.Services[h]
 			s.Group = name
 			s.Order = (j + 1) * OrderStep
@@ -217,6 +323,12 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		}
 	}
 	for _, h := range hide {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.Hidden = true
+			cfg.CustomCards[id] = c
+			continue
+		}
 		s, ok := cfg.Services[h]
 		if !ok && !cfg.Defaults.ShowUnconfigured {
 			// Already off the dashboard; don't add an entry just to say so.
@@ -227,6 +339,12 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 	}
 
 	for h, name := range setNames {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.Title = name
+			cfg.CustomCards[id] = c
+			continue
+		}
 		s, ok := cfg.Services[h]
 		if !ok && name == "" {
 			continue
@@ -234,7 +352,41 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 		s.Name = name
 		cfg.Services[h] = s
 	}
+	for h, cr := range setRive {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.SetRive(cr)
+			cfg.CustomCards[id] = c
+			continue
+		}
+		s, ok := cfg.Services[h]
+		if !ok && cr.Asset == "" {
+			continue // nothing to remove
+		}
+		s.SetRive(cr)
+		cfg.Services[h] = s
+	}
+	for h, tab := range setTabs {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.Tab = tab
+			cfg.CustomCards[id] = c
+			continue
+		}
+		s, ok := cfg.Services[h]
+		if !ok && (tab == "" || !cfg.Defaults.ShowUnconfigured) {
+			continue // nothing to change, or it would show a card that's off
+		}
+		s.Tab = tab
+		cfg.Services[h] = s
+	}
 	for h, ref := range setIcons {
+		if id, ok := customID(h); ok {
+			c := cfg.CustomCards[id]
+			c.Icon = ref
+			cfg.CustomCards[id] = c
+			continue
+		}
 		s, ok := cfg.Services[h]
 		if !ok && ref == "" {
 			continue // nothing to remove
@@ -248,6 +400,9 @@ func ApplyLayout(cfg *config.Config, l Layout, known func(host string) bool, ico
 	used := map[string]bool{}
 	for _, s := range cfg.Services {
 		used[effectiveGroup(s, cfg)] = true
+	}
+	for _, c := range cfg.CustomCards {
+		used[effectiveGroup(config.Service{Group: c.Group}, cfg)] = true
 	}
 	var order []string
 	listed := map[string]bool{}
@@ -315,7 +470,7 @@ func (a *Aggregator) SaveLayout(ctx context.Context, l Layout) error {
 		return ApplyLayout(cfg, l, func(h string) bool {
 			_, configured := cfg.Services[h]
 			return discovered[h] || configured
-		}, iconOK)
+		}, iconOK, a.RiveOK)
 	})
 }
 

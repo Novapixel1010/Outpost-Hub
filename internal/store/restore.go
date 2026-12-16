@@ -51,11 +51,103 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 	}
 	// Backups from before the Caddy address was kept in the database
 	// don't have one; keep the current address then.
+	// The same goes for the animation setting.
+	s.mu.RLock()
 	if st.CaddyAdminURL == "" {
-		s.mu.RLock()
 		st.CaddyAdminURL = s.state.CaddyAdminURL
-		s.mu.RUnlock()
 	}
+	if !st.hasRive {
+		st.EnableRive, st.hasRive = s.state.EnableRive, true
+	}
+	if !st.hasTheme {
+		st.Theme, st.RiveTheme, st.hasTheme = s.state.Theme, s.state.RiveTheme, true
+	}
+	if !st.hasSnow {
+		st.SnowEnabled, st.hasSnow = s.state.SnowEnabled, true
+	}
+	if !st.hasAddons {
+		st.Addons, st.hasAddons = s.state.Addons, true
+	}
+	if !st.hasDonetick {
+		// Backups from before the Donetick add-on keep the current one.
+		st.Addons.DonetickEnabled, st.Addons.DonetickURL, st.Addons.DonetickToken =
+			s.state.Addons.DonetickEnabled, s.state.Addons.DonetickURL, s.state.Addons.DonetickToken
+		st.hasDonetick = true
+	}
+	if !st.hasCalendar {
+		// Backups from before calendar sync keep the current settings.
+		st.Addons.CalendarSyncEnabled, st.Addons.CalendarURL, st.Addons.CalendarAPIKey =
+			s.state.Addons.CalendarSyncEnabled, s.state.Addons.CalendarURL, s.state.Addons.CalendarAPIKey
+		st.hasCalendar = true
+	}
+	if !st.hasLinkding {
+		// Backups from before Linkding search keep the current settings.
+		st.Addons.LinkdingEnabled, st.Addons.LinkdingURL, st.Addons.LinkdingToken, st.Addons.LinkdingName =
+			s.state.Addons.LinkdingEnabled, s.state.Addons.LinkdingURL, s.state.Addons.LinkdingToken, s.state.Addons.LinkdingName
+		st.hasLinkding = true
+	}
+	if !st.hasBigScreen {
+		// Backups from before the Big Screen keep its current settings.
+		st.BigScreen, st.hasBigScreen = s.state.BigScreen.Clone(), true
+	}
+	if !st.hasHA {
+		// Backups from before Home Assistant keep its current settings.
+		st.BigScreen.HAURL, st.BigScreen.HAToken = s.state.BigScreen.HAURL, s.state.BigScreen.HAToken
+		st.hasHA = true
+	}
+	if !st.hasFront {
+		// Backups from before the front page keep its current settings.
+		cur, b := s.state.BigScreen, &st.BigScreen
+		b.MastheadTitle, b.VoiceButtonLabel, b.SupperWeek = cur.MastheadTitle, cur.VoiceButtonLabel, cur.SupperWeek
+		b.SupperOverrideDate, b.SupperOverrideText = cur.SupperOverrideDate, cur.SupperOverrideText
+		b.CountdownMode, b.CountdownTitle, b.CountdownDate = cur.CountdownMode, cur.CountdownTitle, cur.CountdownDate
+		b.WeatherLocation, b.WeatherLat, b.WeatherLon, b.WeatherUnit = cur.WeatherLocation, cur.WeatherLat, cur.WeatherLon, cur.WeatherUnit
+		st.hasFront = true
+	}
+	if !st.hasTandoor {
+		// Backups from before Tandoor keep its current settings and cache.
+		cur, b := s.state.BigScreen, &st.BigScreen
+		b.TandoorURL, b.TandoorToken, b.TandoorMealType = cur.TandoorURL, cur.TandoorToken, cur.TandoorMealType
+		b.TandoorCachedDate, b.TandoorCachedSupper, b.TandoorCachedRecipes = cur.TandoorCachedDate, cur.TandoorCachedSupper, cur.TandoorCachedRecipes
+		st.hasTandoor = true
+	}
+	if !st.hasTabs {
+		// Backups from before the Tabs add-on keep the current tabs, and
+		// cards in both keep their current tab.
+		st.Tabs = s.state.Tabs.Clone()
+		for h, sv := range st.Services {
+			if cur, ok := s.state.Services[h]; ok {
+				sv.Tab = cur.Tab
+				st.Services[h] = sv
+			}
+		}
+		for id, c := range st.CustomCards {
+			if cur, ok := s.state.CustomCards[id]; ok {
+				c.Tab = cur.Tab
+				st.CustomCards[id] = c
+			}
+		}
+		st.hasTabs = true
+	}
+	if !st.hasRiveLoop {
+		st.RiveLoop, st.hasRiveLoop = s.state.RiveLoop, true
+	}
+	if !st.hasCustomCards {
+		// Backups from before custom cards keep the current ones.
+		st.CustomCards, st.hasCustomCards = s.state.CustomCards, true
+	}
+	if !st.hasCardRive {
+		// Cards in both keep their current animation.
+		for h, sv := range st.Services {
+			if cur, ok := s.state.Services[h]; ok {
+				sv.RiveAsset, sv.RiveTrigger = cur.RiveAsset, cur.RiveTrigger
+				sv.RiveLoop, sv.RiveDisabled, sv.RiveState = cur.RiveLoop, cur.RiveDisabled, cur.RiveState
+				st.Services[h] = sv
+			}
+		}
+		st.hasCardRive = true
+	}
+	s.mu.RUnlock()
 
 	// Build the replacement next to the live file, so the swap is a rename.
 	fresh, err := s.stage(bytes.NewReader(nil), ".restore-*.db")
@@ -73,7 +165,26 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 
 	// Once the swap starts, a client hanging up must not interrupt it.
 	ctx = context.WithoutCancel(ctx)
+	// The Note is written on the wall, not a setting: it carries over.
+	noteMu.Lock()
+	defer noteMu.Unlock()
 	s.mu.Lock()
+	note, err := readNote(ctx, s.db)
+	if err == nil {
+		err = keepNote(ctx, fresh, note)
+	}
+	if err == nil {
+		err = keepWallEvents(ctx, s.db, fresh) // and the events added on the wall
+	}
+	if err == nil {
+		// The Home Map's floors and pins come from the backup; one made
+		// before the map keeps the current ones.
+		err = restoreMap(ctx, upload, s.db, fresh)
+	}
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	// The current admin password and Caddy seed carry over; a backup
 	// never sets them.
 	err = keepLocal(ctx, fresh, s.admin, s.caddySeed)
@@ -297,6 +408,39 @@ func syncDir(dir string) {
 
 // keepLocal writes the admin password hash (if any) and the Caddy seed
 // into the database at path.
+// keepNote copies The Note into the restored database at path.
+func keepNote(ctx context.Context, path string, n NoteRow) error {
+	if n.Rev == 0 {
+		return nil
+	}
+	db, err := openSQL(path, false)
+	if err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	defer db.Close()
+	if err := writeNote(ctx, db, n); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	return db.Close()
+}
+
+// keepWallEvents copies the events added on the wall into the restored
+// database at path.
+func keepWallEvents(ctx context.Context, src querier, path string) error {
+	db, err := openSQL(path, false)
+	if err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `DELETE FROM big_screen_events`); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	if err := copyWallEvents(ctx, src, db); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	return db.Close()
+}
+
 func keepLocal(ctx context.Context, path, hash, caddySeed string) error {
 	db, err := openSQL(path, false)
 	if err != nil {
@@ -309,6 +453,34 @@ func keepLocal(ctx context.Context, path, hash, caddySeed string) error {
 		}
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE settings SET caddy_admin_url_seed = ? WHERE id = 1`, caddySeed); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	return db.Close()
+}
+
+// restoreMap fills the restored database at path with the backup's floors
+// and pins, or the live ones when the backup has none.
+func restoreMap(ctx context.Context, upload string, live querier, path string) error {
+	bak, err := openSQL(upload, true)
+	if err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	defer bak.Close()
+	src := live
+	if has, err := hasTable(ctx, bak, "big_screen_floors"); err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	} else if has {
+		if pins, err := hasTable(ctx, bak, "big_screen_map_pins"); err != nil || !pins {
+			return invalidBackup("the backup has floors but no map pins table")
+		}
+		src = bak
+	}
+	db, err := openSQL(path, false)
+	if err != nil {
+		return fmt.Errorf("prepare restored database: %w", err)
+	}
+	defer db.Close()
+	if err := copyMap(ctx, src, db); err != nil {
 		return fmt.Errorf("prepare restored database: %w", err)
 	}
 	return db.Close()

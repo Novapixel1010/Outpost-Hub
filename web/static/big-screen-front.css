@@ -1,0 +1,600 @@
+/* The /big-screen front page: a newspaper's columns, rules and type set
+   in the wall's own dark-glass colours (the --bs-* tokens). */
+
+.np-frame {
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  gap: clamp(8px, 0.8vw, 16px);
+  --np-rule: var(--bs-line);
+  --np-rule-strong: rgba(255, 232, 200, 0.28);
+}
+/* Fixed rows, so the Stop Press bar can come and go. */
+.np-head { grid-row: 1; }
+.np-dateline { grid-row: 2; }
+.np-stop { grid-row: 3; }
+.np-cols { grid-row: 4; }
+.np-frame > .bs-dock { grid-row: 5; min-height: 84px; }
+
+/* ---- The head: weather ear | masthead | clock ear ---- */
+.np-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.3fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: clamp(12px, 1.4vw, 28px);
+}
+.np-ear {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  padding: clamp(8px, 0.8vw, 16px) clamp(12px, 1.2vw, 22px);
+  border: 1px solid var(--np-rule-strong);
+  outline: 1px solid var(--np-rule);
+  outline-offset: 3px;
+  background: var(--bs-glass);
+}
+.np-ear p { margin: 0; }
+.np-ear-kicker {
+  font-size: clamp(12px, 0.85vw, 16px);
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--bs-amber-2);
+}
+.np-wx-now { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 0.4em; }
+.np-wx-temp {
+  font-family: var(--bs-serif);
+  font-size: clamp(36px, 3.6vw, 76px);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.np-wx-cond { font-family: var(--bs-serif); font-style: italic; font-size: clamp(16px, 1.3vw, 26px); color: var(--bs-text); }
+.np-wx-range { font-size: clamp(14px, 1vw, 20px); color: var(--bs-muted); font-variant-numeric: tabular-nums; }
+.np-wx-place { font-size: clamp(12px, 0.85vw, 16px); color: var(--bs-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-wx-place:empty { display: none; }
+.np-weather:not([data-status="ok"]) .np-wx-now { display: none; }
+
+.np-clockear { align-items: flex-end; text-align: right; }
+.np-clockrow { display: flex; align-items: center; justify-content: flex-end; gap: clamp(10px, 1vw, 18px); }
+.np-clock { font-size: clamp(44px, 4.6vw, 96px); font-weight: 300; }
+.np-clockear .bs-timer-add { width: 64px; height: 64px; }
+
+.np-mast {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  text-align: center;
+}
+.np-title {
+  margin: 0;
+  max-width: 100%;
+  font-family: var(--bs-serif);
+  font-weight: 700;
+  font-size: clamp(34px, 4.6vw, 100px);
+  line-height: 0.95;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  color: var(--bs-text);
+  overflow-wrap: anywhere;
+}
+.np-motto {
+  margin: 6px 0 0;
+  font-family: var(--bs-serif);
+  font-style: italic;
+  font-size: clamp(14px, 1.05vw, 21px);
+  color: var(--bs-muted);
+}
+
+/* ---- Dateline: double rule above, a single rule below ---- */
+.np-dateline {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+  padding: 6px 2px;
+  border-top: 4px double var(--np-rule-strong);
+  border-bottom: 1px solid var(--np-rule-strong);
+  font-size: clamp(12px, 0.9vw, 18px);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--bs-muted);
+}
+.np-dateline .np-date { color: var(--bs-text); }
+.np-dateline .np-date { margin: 0; font-size: inherit; }
+
+/* ---- Stop press: running timers (only while there are some) ---- */
+.np-stop {
+  display: none;
+  align-items: center;
+  gap: 16px;
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 122, 102, 0.45);
+  background: rgba(255, 122, 102, 0.08);
+}
+.np-stop:has(.bs-chip:not([hidden])) { display: flex; }
+.np-stop-kicker {
+  flex: none;
+  font-size: clamp(13px, 0.95vw, 18px);
+  font-weight: 800;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--bs-red);
+}
+.np-stop .bs-timer-chips { justify-content: flex-start; }
+.np-stop .bs-chip-btn { min-height: 52px; }
+
+/* ---- The columns ---- */
+.np-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.3fr) minmax(0, 0.95fr);
+  min-height: 0;
+}
+.np-col {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(10px, 1vw, 20px);
+  min-width: 0;
+  min-height: 0;
+  padding: 0 clamp(12px, 1.3vw, 26px);
+}
+.np-col:first-child { padding-left: 0; }
+.np-col:last-child { padding-right: 0; }
+.np-col + .np-col { border-left: 1px solid var(--np-rule); }
+
+.np-kicker {
+  margin: 0;
+  padding-bottom: 6px;
+  border-bottom: 3px double var(--np-rule-strong);
+  font-family: var(--bs-font);
+  font-size: clamp(13px, 1vw, 20px);
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--bs-amber-2);
+}
+p.np-kicker { border-bottom: 0; padding: 0; color: var(--bs-faint); font-size: clamp(11px, 0.8vw, 15px); }
+.np-headline {
+  margin: 0;
+  font-family: var(--bs-serif);
+  font-weight: 700;
+  font-size: clamp(26px, 2.5vw, 54px);
+  line-height: 1.05;
+}
+.np-headline.is-small { font-size: clamp(20px, 1.6vw, 34px); font-weight: 600; }
+.np-byline { margin: 0; font-family: var(--bs-serif); font-style: italic; color: var(--bs-muted); font-size: clamp(14px, 1vw, 20px); }
+.np-byline:empty { display: none; }
+
+.np-story { display: flex; flex-direction: column; gap: clamp(6px, 0.6vw, 12px); min-height: 0; }
+.np-story-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; border-bottom: 3px double var(--np-rule-strong); }
+.np-story-head .np-kicker { border-bottom: 0; flex: 1; min-width: 0; }
+.np-kicker-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.np-add {
+  min-height: 48px;
+  margin-bottom: 6px;
+  padding: 0 18px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 207, 125, 0.55);
+  background: rgba(240, 164, 58, 0.12);
+  color: var(--bs-amber-2);
+  font: inherit;
+  font-size: clamp(14px, 1vw, 19px);
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+.np-add:active { transform: translateY(1px); }
+
+/* ---- Lead: the photo ---- */
+.np-lead .np-headline { margin-top: -4px; }
+.np-photo {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+}
+.np-photo-frame {
+  position: relative;
+  flex: 1;
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  padding: clamp(6px, 0.6vw, 12px);
+  border: 1px solid var(--np-rule-strong);
+  background: rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+}
+.np-photo-frame img {
+  position: absolute;
+  inset: clamp(6px, 0.6vw, 12px);
+  width: calc(100% - 2 * clamp(6px, 0.6vw, 12px));
+  height: calc(100% - 2 * clamp(6px, 0.6vw, 12px));
+  object-fit: cover;
+  filter: sepia(0.12) saturate(0.95);
+}
+.np-photo-frame img[hidden] { display: none; }
+.np-photo-note { margin: 0; color: var(--bs-muted); font-size: clamp(15px, 1.1vw, 22px); text-align: center; padding: 0 12px; }
+.np-photo-note:empty { display: none; }
+.np-photo-glyph { width: 30%; max-width: 160px; fill: none; stroke: var(--bs-faint); stroke-width: 2; stroke-linejoin: round; }
+.np-caption {
+  font-family: var(--bs-serif);
+  font-style: italic;
+  font-size: clamp(14px, 1.05vw, 21px);
+  color: var(--bs-muted);
+  line-height: 1.35;
+}
+.np-caption:empty { display: none; }
+
+/* ---- The day ahead ---- */
+.np-day { flex: 1 1 auto; }
+.np-day-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; align-content: start; min-height: 0; overflow: hidden; }
+.np-day-list .bs-ev {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(5.4em, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-left: 4px solid var(--who, var(--bs-faint));
+  border-bottom: 1px solid var(--np-rule);
+  border-radius: 0;
+  background: none;
+}
+.np-day-list .bs-ev-title { font-family: var(--bs-serif); font-weight: 500; }
+.np-day-list .bs-ev.is-next {
+  grid-template-columns: auto minmax(5.4em, auto) minmax(0, 1fr) auto;
+  padding: 12px;
+  background: color-mix(in srgb, var(--who, var(--bs-amber)) 14%, transparent);
+  border-left-color: var(--who, var(--bs-amber));
+}
+.np-day-list .bs-ev.is-next .bs-ev-title { font-weight: 700; font-size: clamp(19px, 1.45vw, 28px); }
+.np-day-list .bs-ev.is-next .bs-ev-time { color: var(--bs-text); font-weight: 700; }
+.np-next-tag {
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--bs-amber);
+  color: #2a1906;
+  font-size: clamp(11px, 0.8vw, 15px);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.np-day-list .bs-badge { font-size: clamp(12px, 0.85vw, 16px); }
+
+/* ---- The chore report ---- */
+.np-chores { flex: none; }
+.np-people {
+  grid-template-columns: repeat(auto-fit, minmax(clamp(92px, 6vw, 128px), 1fr));
+  gap: 8px;
+  padding: 4px 0 0;
+}
+.np-people .bs-person { padding: 10px 6px; border-radius: 16px; background: rgba(0, 0, 0, 0.18); }
+.np-people .bs-avatar { width: clamp(56px, 3.9vw, 80px); }
+.np-people .bs-person-count { font-size: clamp(14px, 1vw, 19px); font-variant-numeric: tabular-nums; color: var(--bs-text); font-weight: 600; }
+.np-people .bs-person[data-tasks=""] .bs-person-count { color: var(--bs-faint); font-weight: 400; }
+
+/* ---- Right column: supper, countdown, the note ---- */
+.np-right .np-story + .np-story { padding-top: clamp(8px, 0.8vw, 14px); border-top: 1px solid var(--np-rule); }
+.np-supper-text {
+  margin: 0;
+  font-family: var(--bs-serif);
+  font-size: clamp(24px, 2.2vw, 46px);
+  font-weight: 600;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+.np-supper-text.is-empty { font-weight: 400; font-style: italic; font-size: clamp(18px, 1.4vw, 28px); color: var(--bs-muted); }
+
+.np-count-big { margin: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 0.35em; }
+.np-count-big b {
+  font-family: var(--bs-serif);
+  font-size: clamp(56px, 6vw, 132px);
+  line-height: 0.9;
+  font-weight: 700;
+  color: var(--bs-amber-2);
+  font-variant-numeric: tabular-nums;
+}
+.np-count-big span { font-size: clamp(15px, 1.1vw, 22px); font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--bs-muted); }
+.np-count-what { margin: 0; font-family: var(--bs-serif); font-size: clamp(19px, 1.5vw, 30px); font-weight: 600; overflow-wrap: anywhere; }
+.np-count.is-empty .np-count-big { display: none; }
+.np-count.is-empty .np-count-what { font-weight: 400; font-style: italic; color: var(--bs-muted); font-size: clamp(16px, 1.15vw, 22px); }
+.np-count.is-today .np-count-big b { color: var(--bs-green); }
+
+/* The Note: the family's handwritten slip, tap to write on it. */
+.np-note { flex: 1 1 auto; }
+.np-note-slip {
+  flex: 1 1 auto;
+  min-height: clamp(120px, 14vh, 220px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.np-note-paper {
+  flex: 1 1 auto;
+  display: block;
+  border-radius: 6px;
+  background: #f7efd9;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+  transform: rotate(-0.6deg);
+}
+.np-note-slip:focus-visible { outline: 3px solid var(--bs-amber); outline-offset: 4px; border-radius: 6px; }
+.np-note-slip:active .np-note-paper { transform: rotate(-0.6deg) scale(0.99); }
+.np-note-foot { margin: 0; }
+.np-note-slip[data-note="written"] .np-note-foot { color: var(--bs-amber-2); }
+
+/* ---- The timers card (every running timer) ---- */
+.np-timersheet .bs-sheet-card { width: min(920px, 100%); max-height: calc(100dvh - 48px); display: flex; flex-direction: column; gap: clamp(12px, 1.2vw, 20px); }
+.np-timersheet .bs-sheet-head { margin-bottom: 0; }
+.np-timersheet .bs-timer-chips { flex-direction: column; align-items: stretch; flex-wrap: nowrap; overflow: auto; min-height: 0; gap: 12px; padding: 2px 4px 2px 2px; }
+.np-timersheet .bs-chip-btn { width: 100%; min-height: 72px; justify-content: flex-start; font-size: clamp(18px, 1.4vw, 26px); }
+.np-timersheet .bs-chip-label { max-width: none; flex: 1 1 auto; text-align: left; }
+.np-timersheet .bs-chip-ring { width: 54px; height: 54px; }
+.np-timers-foot { margin: 0; color: var(--bs-muted); font-size: clamp(14px, 1vw, 18px); }
+
+/* ---- The task sheet (a person's chores) ---- */
+.np-tasksheet .bs-sheet-card { width: min(1100px, 100%); max-height: calc(100dvh - 48px); display: flex; flex-direction: column; }
+.np-tasksheet .bs-task-list { overflow: auto; min-height: 0; padding-right: 4px; }
+.np-tasksheet .bs-tasks-for { margin: 0; font-size: clamp(24px, 2vw, 40px); letter-spacing: 0.08em; color: var(--bs-amber-2); white-space: normal; }
+.np-sheet-avatar { width: 64px; }
+
+/* ---- Smaller screens: the columns stack and the page scrolls ---- */
+@media (max-width: 1100px) {
+  .np-head { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .np-mast { grid-column: 1 / -1; grid-row: 1; }
+  .np-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); row-gap: 20px; }
+  .np-lead { grid-column: 1 / -1; padding: 0; }
+  .np-lead + .np-col { border-left: 0; padding-left: 0; }
+  .np-photo-frame { min-height: 320px; }
+}
+@media (max-width: 640px) {
+  .np-head { gap: 10px; }
+  .np-ear { padding: 8px 10px; }
+  .np-clockear .bs-timer-add { width: 52px; height: 52px; }
+  .np-clockear .bs-timer-add svg { width: 34px; height: 34px; }
+  .np-dateline { justify-content: center; text-align: center; letter-spacing: 0.1em; }
+  .np-cols { grid-template-columns: minmax(0, 1fr); }
+  .np-col { padding: 0 !important; border-left: 0 !important; }
+  .np-col + .np-col { border-top: 1px solid var(--np-rule); padding-top: 16px !important; }
+  .np-photo-frame { min-height: 240px; }
+  .np-day-list .bs-ev, .np-day-list .bs-ev.is-next { grid-template-columns: auto minmax(0, 1fr); }
+  .np-day-list .bs-ev-who { grid-column: 1 / -1; }
+  .np-tasksheet .bs-sheet-head p { display: none; }
+}
+.bs-note-dock-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
+.bs-note-dock-text small { font-size: 0.8em; color: var(--bs-faint); }
+.bs-map-open .bs-note-dock-text small:empty { display: none; }
+.np-timers-add {
+  align-self: flex-start;
+  min-height: 60px;
+  padding: 0 28px;
+  border-radius: 14px;
+  border: 2px dashed var(--sh-gold);
+  background: transparent;
+  color: var(--bs-amber-2);
+  font: inherit;
+  font-size: clamp(17px, 1.2vw, 22px);
+  font-weight: 700;
+  cursor: pointer;
+}
+.np-timers-add:hover { background: rgba(255, 196, 120, 0.08); }
+.np-timers-add:focus-visible { outline: 3px solid var(--bs-amber); outline-offset: 3px; }
+@media (max-width: 640px) {
+  .np-stop { flex-wrap: wrap; row-gap: 8px; }
+  .np-stop-kicker { flex-basis: 100%; }
+  .np-stop .bs-timer-chips { flex-wrap: nowrap; }
+}
+
+/* ---- Tonight's supper with a recipe: the name opens it ---- */
+.np-supper-text.has-recipe { font-size: inherit; }
+.np-supper-link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  min-height: 44px;
+  margin: 0 -8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.np-supper-name {
+  font-family: var(--bs-serif);
+  font-size: clamp(24px, 2.2vw, 46px);
+  font-weight: 600;
+  line-height: 1.1;
+  text-decoration: underline;
+  text-decoration-color: rgba(240, 164, 58, 0.45);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.18em;
+  overflow-wrap: anywhere;
+}
+.np-supper-cue {
+  font-family: var(--bs-font);
+  font-size: clamp(13px, 0.9vw, 17px);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--bs-amber-2);
+  white-space: nowrap;
+}
+.np-supper-link:hover { background: rgba(255, 196, 120, 0.06); }
+.np-supper-link:focus-visible { outline: 3px solid var(--bs-amber); outline-offset: 2px; }
+.np-supper-link:active { background: rgba(255, 196, 120, 0.1); }
+
+/* ---- The recipe card: name, ingredients on top, then steps ---- */
+.np-recipesheet .bs-sheet-card {
+  width: min(1180px, 100%);
+  max-height: calc(100dvh - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: clamp(10px, 1vw, 18px);
+}
+.np-recipesheet .bs-sheet-head { margin-bottom: 0; align-items: flex-start; flex-wrap: nowrap; }
+.np-recipe-titles { flex: 1 1 auto; min-width: 0; }
+.np-recipe-kicker { margin: 0; font-size: clamp(13px, 0.9vw, 17px); font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: var(--bs-amber-2); }
+.np-recipesheet .np-recipe-title {
+  margin: 4px 0 0;
+  font-family: var(--bs-serif);
+  font-size: clamp(30px, 2.8vw, 56px);
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+  line-height: 1.05;
+  color: var(--sh-ink);
+  overflow-wrap: anywhere;
+}
+.np-recipe-meta { margin: 6px 0 0; font-size: clamp(15px, 1.1vw, 21px); color: var(--sh-soft); }
+.np-recipe-meta:empty { display: none; }
+.np-recipe-close { flex: none; }
+.np-recipe-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.np-recipe-tab {
+  min-height: 48px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 2px solid var(--sh-gold-2);
+  background: transparent;
+  color: var(--sh-soft);
+  font: inherit;
+  font-size: clamp(16px, 1.15vw, 21px);
+  font-weight: 600;
+  cursor: pointer;
+}
+.np-recipe-tab[aria-selected="true"] { border-color: var(--sh-accent); background: var(--sh-accent); color: var(--sh-on-accent); }
+.np-recipe-tab:focus-visible { outline: 3px solid var(--bs-amber); outline-offset: 2px; }
+.np-recipe-body { overflow: auto; min-height: 0; padding-right: 6px; display: flex; flex-direction: column; gap: clamp(14px, 1.4vw, 26px); overscroll-behavior: contain; }
+.np-recipe-body:focus { outline: none; }
+.np-recipe-sub {
+  margin: 0 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 3px double var(--np-rule-strong, var(--bs-line));
+  font-size: clamp(16px, 1.15vw, 22px);
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--bs-amber-2);
+}
+.np-recipe-sub small { margin-left: 10px; font-size: 0.7em; font-weight: 500; letter-spacing: 0.04em; text-transform: none; color: var(--sh-soft); }
+.np-recipe-ings { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 6px 14px; }
+.np-ing-head {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  font-family: var(--bs-serif);
+  font-size: clamp(18px, 1.3vw, 24px);
+  font-weight: 700;
+  font-style: italic;
+  color: var(--sh-ink);
+}
+.np-ing-btn {
+  width: 100%;
+  min-height: 48px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 10px 12px 10px 48px;
+  position: relative;
+  border: 1px solid var(--sh-gold-2);
+  border-radius: 12px;
+  background: var(--sh-tile);
+  color: var(--sh-ink);
+  font: inherit;
+  font-size: clamp(17px, 1.2vw, 23px);
+  text-align: left;
+  cursor: pointer;
+}
+.np-ing-box {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  margin-top: -11px;
+  border: 2px solid var(--sh-gold);
+  border-radius: 6px;
+}
+.np-ing-qty { font-weight: 700; color: var(--bs-amber-2); font-variant-numeric: tabular-nums; }
+.np-ing-note { flex-basis: 100%; font-size: 0.82em; color: var(--sh-soft); }
+.np-ing-btn[aria-pressed="true"] { opacity: 0.55; }
+.np-ing-btn[aria-pressed="true"] .np-ing-food,
+.np-ing-btn[aria-pressed="true"] .np-ing-qty { text-decoration: line-through; }
+.np-ing-btn[aria-pressed="true"] .np-ing-box { background: var(--sh-accent); border-color: var(--sh-accent); }
+.np-ing-btn[aria-pressed="true"] .np-ing-box::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 2px;
+  width: 6px;
+  height: 11px;
+  border: solid var(--sh-on-accent);
+  border-width: 0 3px 3px 0;
+  transform: rotate(45deg);
+}
+.np-ing-btn:focus-visible { outline: 3px solid var(--bs-amber); outline-offset: 2px; }
+.np-recipe-steps { margin: 0; padding: 0; list-style: none; counter-reset: np-step; display: flex; flex-direction: column; gap: 12px; }
+.np-step {
+  counter-increment: np-step;
+  position: relative;
+  padding: 2px 0 12px clamp(52px, 4vw, 72px);
+  border-bottom: 1px solid var(--np-rule, var(--bs-line));
+}
+.np-step:last-child { border-bottom: 0; }
+.np-step::before {
+  content: counter(np-step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: clamp(38px, 3vw, 54px);
+  height: clamp(38px, 3vw, 54px);
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--sh-accent);
+  color: var(--sh-on-accent);
+  font-family: var(--bs-serif);
+  font-size: clamp(19px, 1.5vw, 28px);
+  font-weight: 700;
+}
+.np-step-head { margin: 0 0 4px; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; font-size: clamp(18px, 1.3vw, 25px); }
+.np-step-time { font-size: 0.8em; font-weight: 600; color: var(--bs-amber-2); }
+.np-step-text { margin: 0; font-size: clamp(18px, 1.35vw, 26px); line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; color: var(--sh-ink); }
+.np-recipe-none { color: var(--sh-soft); font-style: italic; list-style: none; }
+.np-recipe-steps .np-recipe-none { padding-left: 0; }
+@media (max-width: 640px) {
+  .np-recipesheet .bs-sheet-head { flex-wrap: wrap; }
+  .np-recipe-close { margin-left: 0; }
+}

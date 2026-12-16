@@ -1,0 +1,503 @@
+<!doctype html>
+{{- /* The /big-screen family wall display (see internal/server/bigscreen.go).
+     Everything here is public: no tokens, only what the display shows. */}}
+<html lang="en" class="bs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>{{.Title}}</title>
+<link rel="icon" href="/static/icons/outpost.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/big-screen.css?v={{.Version}}">
+<link rel="stylesheet" href="/static/big-screen-front.css?v={{.Version}}">
+{{- if not .Off}}
+<script src="/static/big-screen.js?v={{.Version}}" defer></script>
+{{- if .ShowMap}}
+<link rel="stylesheet" href="/static/big-screen-map.css?v={{.Version}}">
+<script src="/static/big-screen-map.js?v={{.Version}}" defer></script>
+{{- end}}
+{{- end}}
+</head>
+{{- if .Off}}
+<body class="bs-body bs-off">
+<main class="bs-off-card">
+  <h1>The Big Screen is turned off</h1>
+  {{- if .SignedIn}}
+  <p>Turn it on in the <a href="/">dashboard</a>: Admin → Big Screen → General &amp; Roster.</p>
+  {{- else}}
+  <p>Ask whoever runs this dashboard to turn it on.</p>
+  {{- end}}
+  <p><a class="bs-off-home" href="/">Back to the dashboard</a></p>
+</main>
+</body>
+{{- else}}
+<body class="bs-body" data-voice-ws="{{.VoiceWS}}" data-talk="{{if .Talk}}1{{end}}" data-tasks="{{if .Tasks}}1{{end}}" data-signed-in="{{if .SignedIn}}1{{end}}" data-newspaper="{{.Newspaper}}" data-title="{{.Title}}" data-photo="{{if .Photo}}1{{end}}" data-note="{{if .ShowNote}}1{{end}}" data-timers="{{if .ShowTimers}}1{{end}}" data-calendar="{{if .ShowCalendar}}1{{end}}">
+<div class="bs-frame np-frame">
+  <header class="np-head">
+    <div class="np-ear np-weather" id="np-weather" aria-label="Weather">
+      <p class="np-ear-kicker">Weather</p>
+      <p class="np-wx-now"><span class="np-wx-temp" id="np-wx-temp">—</span><span class="np-wx-cond" id="np-wx-cond"></span></p>
+      <p class="np-wx-range" id="np-wx-range"></p>
+      <p class="np-wx-place" id="np-wx-place"></p>
+    </div>
+    <div class="np-mast">
+      <h1 class="np-title" id="np-title">{{.Masthead}}</h1>
+      <p class="np-motto">{{.Title}}</p>
+    </div>
+    <div class="np-ear np-clockear">
+      <p class="np-ear-kicker" id="np-edition-ear"></p>
+      <div class="np-clockrow">
+        <time class="bs-clock np-clock" id="bs-clock" aria-live="off"></time>
+        {{- if .ShowTimers}}
+        <button type="button" class="bs-timer-add" id="bs-timer-add" aria-label="Start a timer" aria-haspopup="dialog">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="15" cy="18" r="10"/><path d="M15 18V12M12 4h6M15 4v4M23.5 9.5l2-2"/><circle class="bs-plus-dot" cx="24" cy="25" r="6.5"/><path class="bs-plus" d="M24 22v6M21 25h6"/></svg>
+        </button>
+        {{- end}}
+      </div>
+    </div>
+  </header>
+  <p class="np-dateline"><span id="np-vol"></span><span class="np-date" id="bs-date"></span><span id="np-edition"></span></p>
+  <div class="np-stop" id="np-stop">
+    <b class="np-stop-kicker">Stop press</b>
+    <ul class="bs-timer-chips" id="bs-timer-chips" aria-label="Running timers"></ul>
+  </div>
+
+  <main class="np-cols" id="bs-grid">
+    <article class="np-col np-lead" aria-labelledby="np-lead-head">
+      <p class="np-kicker">From the family album</p>
+      <h2 class="np-headline" id="np-lead-head">One Year Ago Today</h2>
+      {{- if and .ShowPhotos .Photo}}
+      <figure class="np-photo" id="bs-photo">
+        <div class="np-photo-frame"><img id="bs-photo-img" alt="" hidden><p class="bs-photo-note np-photo-note" id="bs-photo-note" role="status">Finding today’s picture…</p></div>
+        <figcaption class="np-caption" id="bs-photo-cap"></figcaption>
+      </figure>
+      {{- else}}
+      <figure class="np-photo is-empty">
+        <div class="np-photo-frame">
+          <svg viewBox="0 0 64 64" class="np-photo-glyph" aria-hidden="true"><rect x="6" y="12" width="52" height="40" rx="4"/><circle cx="22" cy="26" r="5"/><path d="M6 46l16-14 12 10 8-6 16 12"/></svg>
+        </div>
+        <figcaption class="np-caption">A photo from this day in years past, from an Immich album. {{if .SignedIn}}Choose one in Admin → Big Screen → Calendar · Immich · Map.{{else}}Ask whoever runs the dashboard to connect Immich.{{end}}</figcaption>
+      </figure>
+      {{- end}}
+    </article>
+
+    <div class="np-col np-mid">
+      {{- if .ShowCalendar}}
+      <section class="np-story np-day" aria-labelledby="np-day-head">
+        <div class="np-story-head">
+          <h2 class="np-kicker" id="np-day-head"><button type="button" class="np-kicker-link" id="bs-cal-open">The Day Ahead <span aria-hidden="true">›</span></button></h2>
+          <button type="button" class="np-add" id="bs-cal-add">+ Add event</button>
+        </div>
+        <p class="np-headline is-small" id="np-day-headline">Today’s events</p>
+        <ul class="np-day-list" id="bs-cal-list" aria-labelledby="np-day-head"></ul>
+        <p class="bs-note" id="bs-cal-note" role="status">Loading the calendar…</p>
+      </section>
+      {{- end}}
+
+      <section class="np-story np-chores" aria-labelledby="bs-tasks-heading">
+        <div class="np-story-head">
+          <h2 class="np-kicker" id="bs-tasks-heading">The Chore Report</h2>
+        </div>
+        {{- if .Members}}
+        <ul class="bs-people np-people" id="bs-people" aria-label="Whose chores">
+          {{- range .Members}}
+          <li><button type="button" class="bs-person" data-member="{{.ID}}" data-name="{{.Name}}"{{with .Color}} data-color="{{.}}"{{end}} data-pin="{{if .PIN}}1{{end}}" data-tasks="{{if .Tasks}}1{{end}}" aria-pressed="false" aria-haspopup="dialog">
+            <span class="bs-avatar"><svg class="bs-ring" viewBox="0 0 64 64" aria-hidden="true"><circle class="bs-ring-track" cx="32" cy="32" r="29"/><circle class="bs-ring-fill" cx="32" cy="32" r="29"/></svg><span class="bs-initials" data-role="initials"></span></span>
+            <span class="bs-person-name">{{.Name}}</span>
+            <span class="bs-person-count" data-role="count">{{if not .Tasks}}—{{end}}</span>
+            <span class="bs-points" data-role="points" hidden></span>
+          </button></li>
+          {{- end}}
+          <li><button type="button" class="bs-person" data-member="all" aria-pressed="false" aria-haspopup="dialog">
+            <span class="bs-avatar"><svg class="bs-ring" viewBox="0 0 64 64" aria-hidden="true"><circle class="bs-ring-track" cx="32" cy="32" r="29"/><circle class="bs-ring-fill" cx="32" cy="32" r="29"/></svg><span class="bs-initials">All</span></span>
+            <span class="bs-person-name">Everyone</span>
+            <span class="bs-person-count" data-role="count"></span>
+          </button></li>
+        </ul>
+        {{- else}}
+        <p class="bs-note">{{if .SignedIn}}Add the family in Admin → Big Screen → General &amp; Roster.{{else}}No one is on the roster yet.{{end}}</p>
+        {{- end}}
+        {{- if not .Tasks}}
+        <p class="bs-note">Donetick isn’t set up yet. Connect it in Admin → Big Screen → Donetick.</p>
+        {{- end}}
+      </section>
+    </div>
+
+    <div class="np-col np-right">
+      <section class="np-story np-supper" aria-labelledby="np-supper-head">
+        <h2 class="np-kicker" id="np-supper-head">Tonight’s Supper</h2>
+        <p class="np-supper-text" id="np-supper">…</p>
+        <p class="np-byline" id="np-supper-note"></p>
+      </section>
+      <section class="np-story np-count" aria-labelledby="np-count-head">
+        <h2 class="np-kicker" id="np-count-head">Counting Down</h2>
+        <p class="np-count-big"><b id="np-count-days">—</b> <span id="np-count-unit"></span></p>
+        <p class="np-count-what" id="np-count-what">Nothing to count down to yet.</p>
+      </section>
+      {{- if .ShowNote}}
+      <section class="np-story np-note" aria-labelledby="np-note-head">
+        <h2 class="np-kicker" id="np-note-head">The Note</h2>
+        <button type="button" class="np-note-slip" id="bs-note-open" data-note="none" aria-label="The Note: tap to write on it">
+          <span class="bs-note-paper np-note-paper">
+            <canvas class="bs-note-mini" id="bs-note-mini" aria-hidden="true"></canvas>
+            <span class="bs-note-empty" id="bs-note-empty">No note yet</span>
+          </span>
+          <span class="np-byline np-note-foot" id="bs-note-foot">+ Leave a note</span>
+        </button>
+      </section>
+      {{- end}}
+    </div>
+  </main>
+
+  <nav class="bs-dock" aria-label="Big Screen">
+    <div class="bs-dock-left">
+      <a class="bs-dock-home" href="/" aria-label="Back to the dashboard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></svg>
+        <span>Dashboard</span>
+      </a>
+      {{- if .ShowMap}}
+      <button type="button" class="bs-dock-home bs-map-open" id="bs-map-open">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/></svg>
+        <span class="bs-note-dock-text"><b>Home Map</b> <small id="bs-map-card-note"></small></span>
+      </button>
+      {{- end}}
+    </div>
+    <button type="button" class="bs-talk" id="bs-talk" data-state="idle"{{if not (or .Talk .VoiceWS)}} disabled{{end}} aria-describedby="bs-talk-state">
+      <span class="bs-talk-ring" aria-hidden="true"></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      <span class="bs-talk-label">{{.VoiceLabel}}</span>
+    </button>
+    <div class="bs-dock-status">
+      <p class="bs-talk-state" id="bs-talk-state" role="status">{{if or .Talk .VoiceWS}}Ready{{else}}Voice isn’t set up{{end}}</p>
+      <p class="bs-conn" id="bs-conn" data-state="connecting"><span class="bs-conn-dot" aria-hidden="true"></span><span id="bs-conn-text">Connecting…</span></p>
+    </div>
+  </nav>
+</div>
+
+<div class="bs-sheet np-tasksheet" id="bs-tasksheet" role="dialog" aria-modal="true" aria-labelledby="bs-tasks-for" hidden>
+  <div class="bs-sheet-card">
+    <header class="bs-sheet-head">
+      <span class="bs-avatar np-sheet-avatar" id="bs-tasksheet-avatar" aria-hidden="true"><span class="bs-initials" id="bs-tasksheet-initials"></span></span>
+      <h2 class="bs-tasks-for" id="bs-tasks-for" aria-live="polite">Everyone</h2>
+      <p id="bs-tasksheet-sub">tap Done and enter your PIN</p>
+      <button type="button" class="bs-sheet-close" id="bs-tasksheet-close">✕ Close</button>
+    </header>
+    <p class="bs-note" id="bs-tasks-note" role="status">{{if .Tasks}}Loading tasks…{{else}}Donetick isn’t set up yet. Connect it in Admin → Big Screen → Donetick.{{end}}</p>
+    <ul class="bs-task-list" id="bs-task-list" aria-labelledby="bs-tasks-for"></ul>
+  </div>
+</div>
+
+<div class="bs-sheet np-recipesheet" id="np-recipe" role="dialog" aria-modal="true" aria-labelledby="np-recipe-title" hidden>
+  <div class="bs-sheet-card">
+    <header class="bs-sheet-head np-recipe-head">
+      <div class="np-recipe-titles">
+        <p class="np-recipe-kicker">Tonight’s supper</p>
+        <h2 class="np-recipe-title" id="np-recipe-title"></h2>
+        <p class="np-recipe-meta" id="np-recipe-meta"></p>
+      </div>
+      <button type="button" class="bs-sheet-close np-recipe-close" id="np-recipe-close" aria-label="Close the recipe">✕ Close</button>
+    </header>
+    <div class="np-recipe-tabs" id="np-recipe-tabs" role="tablist" aria-label="Tonight’s recipes" hidden></div>
+    <div class="np-recipe-body" id="np-recipe-body" tabindex="-1">
+      <section class="np-recipe-part" aria-labelledby="np-recipe-ings-head">
+        <h3 class="np-recipe-sub" id="np-recipe-ings-head">Ingredients <small>tap one to tick it off</small></h3>
+        <ul class="np-recipe-ings" id="np-recipe-ings"></ul>
+      </section>
+      <section class="np-recipe-part" aria-labelledby="np-recipe-steps-head">
+        <h3 class="np-recipe-sub" id="np-recipe-steps-head">Steps</h3>
+        <ol class="np-recipe-steps" id="np-recipe-steps"></ol>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="bs-sheet np-timersheet" id="bs-timers" role="dialog" aria-modal="true" aria-labelledby="bs-timers-title" hidden>
+  <div class="bs-sheet-card">
+    <header class="bs-sheet-head">
+      <svg class="bs-sheet-icon" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="18" r="11"/><path d="M16 18l4-6M13 3h6M16 3v4M25 8l2-2"/></svg>
+      <h2 id="bs-timers-title">Timers</h2>
+      <p id="bs-timers-sub"></p>
+      <button type="button" class="bs-sheet-close" id="bs-timers-close">✕ Close</button>
+    </header>
+    <ul class="bs-timer-chips" id="bs-timers-list" aria-labelledby="bs-timers-title"></ul>
+    <p class="np-timers-foot">Tap a timer twice to cancel it. A ringing one stops with one tap{{if .VoiceWS}}; the voice assistant’s own timers are cancelled by voice{{end}}.</p>
+    {{- if .ShowTimers}}
+    <button type="button" class="np-timers-add" id="bs-timers-add">+ Start another timer</button>
+    {{- end}}
+  </div>
+</div>
+
+{{- if .ShowMap}}
+<div class="bs-hmap" id="bs-housemap" role="dialog" aria-modal="true" aria-labelledby="bs-hmap-title" hidden>
+  <div class="bs-hmap-sheet" id="bs-hmap-sheet">
+    <section class="bs-hmap-panel bs-hmap-left">
+      <div class="bs-hmap-cart">
+        <svg class="bs-hmap-frame" viewBox="0 0 492 246" preserveAspectRatio="none" aria-hidden="true">
+          <path class="bs-hmap-inkd" pathLength="1" data-d="0.55" stroke-width="2.2" d="M18 8H474Q484 8 484 18V228Q484 238 474 238H18Q8 238 8 228V18Q8 8 18 8Z"/>
+          <path class="bs-hmap-inkd" pathLength="1" data-d="0.7" stroke-width="1.2" d="M26 16H466V230H26Z"/>
+        </svg>
+        <p class="bs-hmap-l1" data-write="0.7" data-step="0.012">THE FAMILY’S</p>
+        <h2 class="bs-hmap-l2" id="bs-hmap-title" data-write="0.95" data-step="0.04">Map of the House</h2>
+        <svg class="bs-hmap-flourish" viewBox="0 0 200 24" aria-hidden="true">
+          <path class="bs-hmap-inkd" pathLength="1" data-d="0.9" stroke-width="1.6" d="M4 12Q54 0 100 12Q146 24 196 12"/>
+        </svg>
+        <p class="bs-hmap-l3" data-write="1.4" data-step="0.014">kept by {{.Title}}</p>
+        <button type="button" class="bs-hmap-replay bs-hmap-late" data-d="1.75" id="bs-hmap-replay">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v5h5"/></svg>
+          Draw it again
+        </button>
+      </div>
+      <section class="bs-hmap-key" aria-labelledby="bs-hmap-key-title">
+        <h3 class="bs-hmap-late" data-d="1.65" id="bs-hmap-key-title"><span>THE KEY</span><em>told by shape, not colour</em></h3>
+        <ul class="bs-hmap-rows bs-hmap-late" data-d="1.75">
+          <li><span class="bs-hmap-g" data-glyph="candle-on"></span><span>a candle burns</span></li>
+          <li><span class="bs-hmap-g" data-glyph="candle-off"></span><span>a candle sleeps</span></li>
+          <li><span class="bs-hmap-g" data-glyph="prints"></span><span>someone is about</span></li>
+          <li><span class="bs-hmap-g" data-glyph="media"></span><span>music plays</span></li>
+          <li class="bs-hmap-dogs-row"><span class="bs-hmap-g" data-glyph="paws"></span><span>the dogs</span>
+            <button type="button" class="bs-hmap-edit" id="bs-hmap-edit" aria-pressed="false">Edit Pins</button></li>
+        </ul>
+      </section>
+      <section class="bs-hmap-editor" id="bs-hmap-editor" aria-label="Edit pins" hidden>
+        <p class="bs-hmap-hint" id="bs-hmap-hint">Tap a floor to add a pin. Drag a pin to move it, or tap it to change it.</p>
+        <form class="bs-hmap-form" id="bs-hmap-form" hidden novalidate>
+          <label class="bs-hmap-field"><span>Label</span><input type="text" name="label" maxlength="40" autocomplete="off" placeholder="Kitchen lamp"></label>
+          <fieldset class="bs-hmap-kinds">
+            <legend>Pin type</legend>
+            <label><input type="radio" name="kind" value="candle" checked> <span>Candle</span></label>
+            <label><input type="radio" name="kind" value="presence"> <span>Presence</span></label>
+            <label><input type="radio" name="kind" value="media"> <span>Media</span></label>
+          </fieldset>
+          <div class="bs-hmap-light" id="bs-hmap-light">
+            <label class="bs-hmap-field"><span>Light it switches <i>(Home Assistant)</i></span>
+              <select name="light" aria-describedby="bs-hmap-light-msg"><option value="">Not linked</option></select></label>
+            <p class="bs-hmap-light-msg" id="bs-hmap-light-msg" role="status"></p>
+          </div>
+          <label class="bs-hmap-field"><span>Entity id <i>(optional, or type one)</i></span><input type="text" name="entity_id" maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="light.kitchen"></label>
+          <div class="bs-hmap-form-actions">
+            <button type="submit" class="bs-hmap-btn is-primary" id="bs-hmap-save">Save pin</button>
+            <button type="button" class="bs-hmap-btn is-danger" id="bs-hmap-delete">Delete</button>
+          </div>
+        </form>
+      </section>
+      <p class="bs-hmap-status" id="bs-hmap-status" role="status"></p>
+      <button type="button" class="bs-hmap-close bs-hmap-late" data-d="1.8" id="bs-hmap-close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+        Back to the wall
+      </button>
+    </section>
+    <div class="bs-hmap-floors" id="bs-hmap-floors"></div>
+  </div>
+  <div class="bs-hmap-signin" id="bs-hmap-signin" role="dialog" aria-modal="true" aria-labelledby="bs-hmap-signin-title" hidden>
+    <form class="bs-hmap-signin-card" id="bs-hmap-signin-form" novalidate>
+      <h2 id="bs-hmap-signin-title">Sign in to edit pins</h2>
+      <p>Only the dashboard’s admin can move the map’s pins.</p>
+      <label class="bs-hmap-field"><span>Admin password</span><input type="password" name="password" autocomplete="current-password" required></label>
+      <p class="bs-hmap-signin-msg" id="bs-hmap-signin-msg" role="alert"></p>
+      <div class="bs-hmap-form-actions">
+        <button type="submit" class="bs-hmap-btn is-primary">Sign in</button>
+        <button type="button" class="bs-hmap-btn" id="bs-hmap-signin-cancel">Cancel</button>
+      </div>
+    </form>
+  </div>
+</div>
+{{- end}}
+
+<div class="bs-transcript" id="bs-transcript" hidden aria-live="polite">
+  <p class="bs-said" id="bs-said"></p>
+  <p class="bs-reply" id="bs-reply"></p>
+</div>
+
+<div class="bs-ringing" id="bs-ringing" role="alertdialog" aria-labelledby="bs-ringing-label" hidden>
+  <div class="bs-ringing-card">
+    <p class="bs-ringing-kicker">Timer done</p>
+    <p class="bs-ringing-label" id="bs-ringing-label"></p>
+    <button type="button" class="bs-ringing-stop" id="bs-ringing-stop">Stop</button>
+  </div>
+</div>
+
+<article class="bs-paper" id="bs-paper" hidden aria-label="Today’s newspaper">
+  <div class="bs-paper-sheet" id="bs-paper-sheet"></div>
+</article>
+
+{{- if .ShowTimers}}
+<div class="bs-sheet" id="bs-timer-sheet" role="dialog" aria-modal="true" aria-labelledby="bs-ts-title" hidden>
+  <div class="bs-sheet-card">
+    <header class="bs-sheet-head">
+      <svg class="bs-sheet-icon" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="18" r="11"/><path d="M16 18l4-6M13 3h6M16 3v4M25 8l2-2"/></svg>
+      <h2 id="bs-ts-title">Start a timer</h2>
+      <p>two taps: pick a length and it starts</p>
+      <button type="button" class="bs-sheet-close" id="bs-ts-close">✕ Close</button>
+    </header>
+    <div class="bs-ts-body">
+      <div class="bs-ts-left">
+        <h3><span class="bs-step">1</span> Name it <small>if you like</small></h3>
+        <div class="bs-ts-names" id="bs-ts-names" role="group" aria-label="Name it"></div>
+        <h3><span class="bs-step">2</span> How long <small>tap one and it starts</small></h3>
+        <div class="bs-ts-lengths" id="bs-ts-lengths" role="group" aria-label="How long"></div>
+      </div>
+      <div class="bs-ts-pad">
+        <h3>Or type it <small>in minutes</small></h3>
+        <output class="bs-ts-display" id="bs-ts-display" aria-live="polite"><b id="bs-ts-minutes">0</b> min</output>
+        <div class="bs-ts-keys" id="bs-ts-keys">
+          <button type="button" data-key="1">1</button><button type="button" data-key="2">2</button><button type="button" data-key="3">3</button>
+          <button type="button" data-key="4">4</button><button type="button" data-key="5">5</button><button type="button" data-key="6">6</button>
+          <button type="button" data-key="7">7</button><button type="button" data-key="8">8</button><button type="button" data-key="9">9</button>
+          <button type="button" data-key="clear" class="is-word">Clear</button><button type="button" data-key="0">0</button><button type="button" data-key="back" class="is-word" aria-label="Back">⌫ Back</button>
+        </div>
+        <button type="button" class="bs-ts-start" id="bs-ts-start" disabled><b>Start</b><small id="bs-ts-start-hint">type the minutes first</small></button>
+        <p class="bs-ts-foot">It chimes on the wall when it’s done{{if .VoiceWS}}, and the voice assistant can set one too{{end}}. Tap a running timer in Stop press to cancel it.</p>
+      </div>
+    </div>
+    <p class="bs-ts-error" id="bs-ts-error" role="alert"></p>
+  </div>
+</div>
+{{- end}}
+
+{{- if .ShowNote}}
+<div class="bs-noteboard" id="bs-noteboard" role="dialog" aria-modal="true" aria-labelledby="bs-nb-title" hidden>
+  <header class="bs-nb-bar">
+    <h2 id="bs-nb-title">The Note</h2>
+    <p class="bs-nb-status" id="bs-nb-status" role="status"></p>
+    <button type="button" class="bs-nb-btn" id="bs-nb-undo">↶ Undo</button>
+    <button type="button" class="bs-nb-btn" id="bs-nb-clear">Clear</button>
+    <button type="button" class="bs-nb-btn is-close" id="bs-nb-close">✕ Close</button>
+  </header>
+  <div class="bs-nb-main">
+    <div class="bs-nb-sheet" id="bs-nb-sheet"><canvas id="bs-nb-canvas"></canvas></div>
+    <div class="bs-nb-pens" role="toolbar" aria-label="Pens">
+      <div class="bs-nb-inks" id="bs-nb-inks"></div>
+      <div class="bs-nb-widths" id="bs-nb-widths"></div>
+    </div>
+  </div>
+</div>
+{{- end}}
+
+{{- if .Tasks}}
+<div class="bs-modal" id="bs-pinmodal" role="dialog" aria-modal="true" aria-labelledby="bs-pm-heading" hidden>
+  <div class="bs-modal-card bs-pm-card">
+    <header class="bs-modal-head">
+      <div><p class="bs-eyebrow" id="bs-pm-heading">Tick off</p><h2 id="bs-pm-task"></h2></div>
+      <button type="button" class="bs-btn" id="bs-pm-cancel">✕ Cancel</button>
+    </header>
+    <div class="bs-pm-body">
+      <div class="bs-pm-left">
+        <h3>Who did it?</h3>
+        <div class="bs-who-grid" id="bs-pm-who" role="group" aria-label="Who did it"></div>
+        <p class="bs-note" id="bs-pm-none" hidden>No one on the roster has this chore. Check Donetick.</p>
+      </div>
+      <div class="bs-pm-pad" id="bs-pm-pad"></div>
+    </div>
+  </div>
+</div>
+{{- end}}
+
+{{- if .ShowCalendar}}
+<div class="bs-overlay bs-calview" id="bs-calview" role="dialog" aria-modal="true" aria-labelledby="bs-cv-label" hidden>
+  <header class="bs-cv-bar">
+    <button type="button" class="bs-btn" id="bs-cv-close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></svg> Home</button>
+    <button type="button" class="bs-btn is-accent" id="bs-cv-add">+ Add event</button>
+    <div class="bs-cv-nav">
+      <button type="button" class="bs-btn bs-cv-step" id="bs-cv-prev" aria-label="Back">‹</button>
+      <h2 id="bs-cv-label"></h2>
+      <button type="button" class="bs-btn bs-cv-step" id="bs-cv-next" aria-label="Forward">›</button>
+    </div>
+    <div class="bs-seg" role="group" aria-label="View">
+      <button type="button" data-view="today" aria-pressed="false">Today</button>
+      <button type="button" data-view="week" aria-pressed="false">Week</button>
+      <button type="button" data-view="month" aria-pressed="true">Month</button>
+    </div>
+  </header>
+  <p class="bs-note bs-cv-status" id="bs-cv-status" role="status"></p>
+  <div class="bs-cv-body" id="bs-cv-body"></div>
+</div>
+
+<div class="bs-overlay bs-add" id="bs-add" role="dialog" aria-modal="true" aria-labelledby="bs-add-step" hidden>
+  <header class="bs-add-head">
+    <div class="bs-add-sum">
+      <p class="bs-eyebrow" id="bs-add-step"></p>
+      <h2 class="bs-add-title" id="bs-add-title"></h2>
+      <p class="bs-add-when" id="bs-add-when"></p>
+    </div>
+    <div class="bs-add-meta">
+      <span class="bs-ev-who" id="bs-add-badges"></span>
+      <p class="bs-add-byline"><small>Added by</small> <b id="bs-add-by">—</b></p>
+    </div>
+    <div class="bs-add-actions">
+      <button type="button" class="bs-btn" id="bs-add-back">‹ Back</button>
+      <button type="button" class="bs-btn" id="bs-add-cancel">✕ Cancel</button>
+      <button type="button" class="bs-btn is-accent" id="bs-add-next">Next</button>
+    </div>
+  </header>
+  <ol class="bs-crumbs" id="bs-add-crumbs" aria-label="Steps"></ol>
+  <p class="bs-add-error" id="bs-add-error" role="alert"></p>
+
+  <section class="bs-add-step bs-add-who" data-step="1" aria-label="Who is adding it">
+    <div class="bs-add-left">
+      <h3><span class="bs-step">1</span> Who’s adding it?</h3>
+      <div class="bs-who-grid is-big" id="bs-add-people" role="group" aria-label="Who is adding it"></div>
+    </div>
+    <div class="bs-add-pad" id="bs-add-pad"></div>
+  </section>
+
+  <section class="bs-add-step bs-add-what" data-step="2" aria-label="What is it" hidden>
+    <div class="bs-add-typed">
+      <h3><span class="bs-step">2</span> What is it?</h3>
+      <p class="bs-add-text is-empty" id="bs-add-text" data-placeholder="Soccer practice, Dentist, Grandma’s birthday…" aria-live="polite"></p>
+      <small class="bs-add-count" id="bs-add-count"></small>
+    </div>
+    <div class="bs-kb" id="bs-add-kb" role="group" aria-label="Keyboard"></div>
+    <h3>Who’s it for? <small>tap everyone going, or no one for the whole family</small></h3>
+    <div class="bs-for" id="bs-add-for" role="group" aria-label="Who it is for"></div>
+  </section>
+
+  <section class="bs-add-step bs-add-day" data-step="3" aria-label="Which day" hidden>
+    <div class="bs-add-dayhead">
+      <h3><span class="bs-step">3</span> Which day?</h3>
+      <button type="button" class="bs-btn bs-cv-step" id="bs-add-days-prev" aria-label="Earlier days">‹</button>
+      <span id="bs-add-days-label"></span>
+      <button type="button" class="bs-btn bs-cv-step" id="bs-add-days-next" aria-label="Later days">›</button>
+    </div>
+    <div class="bs-days" id="bs-add-days" role="group" aria-label="Which day"></div>
+  </section>
+
+  <section class="bs-add-step bs-add-time" data-step="4" aria-label="What time" hidden>
+    <div class="bs-clock-face" id="bs-add-clock" role="group" aria-label="Hour"></div>
+    <div class="bs-add-timeopts">
+      <h3><span class="bs-step">4</span> What time?</h3>
+      <div class="bs-tiles4" id="bs-add-minutes" role="group" aria-label="Minutes">
+        <button type="button" data-min="0">:00</button><button type="button" data-min="15">:15</button><button type="button" data-min="30">:30</button><button type="button" data-min="45">:45</button>
+      </div>
+      <div class="bs-ampm-row">
+        <div class="bs-seg is-big" id="bs-add-ampm" role="group" aria-label="AM or PM">
+          <button type="button" data-pm="0">AM</button><button type="button" data-pm="1">PM</button>
+        </div>
+        <button type="button" class="bs-pill is-allday" id="bs-add-allday" aria-pressed="false">All day</button>
+      </div>
+      <h3>How long?</h3>
+      <div class="bs-pills" id="bs-add-lengths" role="group" aria-label="How long"></div>
+      <p class="bs-add-summary" id="bs-add-summary" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <section class="bs-add-step bs-add-done" data-step="done" aria-live="polite" hidden>
+    <div class="bs-done-mark" aria-hidden="true"><svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="21"/><path d="M14 25l7 7 13-15"/></svg></div>
+    <h3 id="bs-add-done-title">Added</h3>
+    <p class="bs-done-what" id="bs-add-done-what"></p>
+    <p class="bs-done-when" id="bs-add-done-when"></p>
+    <p class="bs-note" id="bs-add-done-msg"></p>
+    <div class="bs-done-actions">
+      <button type="button" class="bs-btn" id="bs-add-home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></svg> Home</button>
+      <button type="button" class="bs-btn" id="bs-add-undo">↶ Undo</button>
+      <button type="button" class="bs-btn is-accent" id="bs-add-another">+ Add another</button>
+    </div>
+  </section>
+</div>
+{{- end}}
+
+<div class="bs-announce" id="bs-announce" role="alert" hidden>
+  <p id="bs-announce-text"></p>
+</div>
+</body>
+{{- end}}
+</html>

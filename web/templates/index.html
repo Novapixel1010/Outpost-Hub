@@ -1,5 +1,6 @@
 <!doctype html>
-<html lang="en">
+{{- /* The main theme is a plain CSS file (themes/<slug>/theme.css), so it never depends on Rive. */}}
+<html lang="en" data-theme-slug="{{.Theme.Slug}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,19 +8,69 @@
 <title>{{.Title}}</title>
 <link rel="icon" href="/static/icons/outpost.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css?v={{.Version}}">
+{{- with .Theme.URL}}
+<link rel="stylesheet" id="theme-css" href="{{.}}">
+{{- end}}
 <script src="/static/app.js?v={{.Version}}" defer></script>
 <script src="/static/edit.js?v={{.Version}}" defer></script>
+{{- if .Rive}}
+<script src="/static/motion.js?v={{.Version}}" defer></script>
+{{- end}}
+{{- if .Snow}}
+<script src="/static/snow.js?v={{.Version}}" defer></script>
+{{- end}}
+{{- if .Addons.Clock}}
+<script src="/static/addons.js?v={{.Version}}" defer></script>
+{{- end}}
 </head>
-<body data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}">
+<body{{with .Rive}} data-rive-runtime="{{.Runtime}}" data-rive-wasm="{{.Wasm}}" data-rive-wasm-fallback="{{.WasmFallback}}"{{end}} data-signed-in="{{.SignedIn}}" data-auth-configured="{{.AuthConfigured}}" data-setup-required="{{.SetupRequired}}"{{if .Snow}} data-snow="on"{{end}}>
+{{- if .Snow}}
+{{- /* Decorative effects layer: never takes clicks. snow.js draws into it; a custom canvas (e.g. Rive) could be swapped in here. */}}
+<div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
+{{- end}}
 <header class="top">
   <div class="brand">
-    <img src="/static/icons/outpost.svg" alt="" width="32" height="32">
+  {{- /* The logo is inline SVG coloured by the main theme's CSS variables. */}}
+  {{- if and .Rive .Rive.Badge}}
+    {{- /* motion.js may draw the Rive theme's animated badge over the logo; same size either way. */}}
+    <span class="brand-mark" id="brand-mark" data-badge="{{.Rive.Badge}}" data-warning="{{if $.Warning}}true{{else}}false{{end}}">
+      <svg class="logo" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect class="logo-tile" width="32" height="32" rx="8"/><path class="logo-house" d="M16 6 6 14v12h7v-7h6v7h7V14z"/></svg>
+    </span>
+  {{- else}}
+    <svg class="logo" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect class="logo-tile" width="32" height="32" rx="8"/><path class="logo-house" d="M16 6 6 14v12h7v-7h6v7h7V14z"/></svg>
+  {{- end}}
+    <div class="brand-text">
     <h1 id="site-title">{{.Title}}</h1>
+  {{- /* Header add-ons (Admin panel → Add-ons). Left out entirely while all are off. */}}
+  {{- if .Addons.Any}}
+    <div class="header-addons" id="header-addons">
+    {{- if .Addons.Clock}}
+      {{- /* addons.js fills this in with the viewer's local time and keeps it current. */}}
+    {{- if .Addons.Calendar}}
+      {{- /* Calendar sync: the pill opens a month calendar (addons.js asks /api/addons/calendar; the BeaconCal key never reaches the page). */}}
+      <span class="addon-calendar-anchor">
+      <button type="button" class="addon addon-clock is-interactive" id="addon-clock" data-format="{{.Addons.ClockFormat}}" data-calendar="on"
+        aria-haspopup="dialog" aria-expanded="false" aria-controls="addon-calendar"><span class="addon-clock-time"></span><span class="addon-clock-date"></span><span class="visually-hidden"> (show calendar)</span><svg class="addon-clock-caret" viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"><path d="M1 1l4 4 4-4"/></svg></button>
+      <div class="addon-calendar" id="addon-calendar" role="dialog" aria-label="Calendar" hidden></div>
+      </span>
+    {{- else}}
+      <time class="addon addon-clock" id="addon-clock" data-format="{{.Addons.ClockFormat}}"><span class="addon-clock-time"></span><span class="addon-clock-date"></span></time>
+    {{- end}}
+    {{- end}}
+    {{- /* WEATHER SLOT: filled when a WeatherProvider is configured (internal/addons). */}}
+    {{- with .Addons.Weather}}
+      <span class="addon addon-weather" data-icon="{{.Icon}}" title="{{.Condition}}"><span class="addon-weather-icon" aria-hidden="true"></span><span class="addon-weather-temp">{{printf "%.0f" .Temperature}}°{{.Unit}}</span><span class="visually-hidden"> {{.Condition}}</span></span>
+    {{- end}}
+    </div>
+  {{- end}}
+    </div>
   </div>
   <div class="tools">
     <label class="search">
-      <span class="visually-hidden">Search services</span>
-      <input id="filter" type="search" placeholder="Search…" autocomplete="off" {{if not .Total}}disabled{{end}}>
+      <span class="visually-hidden">{{if .Bookmarks}}Search services and bookmarks{{else}}Search services{{end}}</span>
+      {{- /* With Linkding search on, app.js also asks /api/search (the token never reaches the page). */}}
+      <input id="filter" type="search" placeholder="Search…" autocomplete="off"{{if and (not .Total) (not .Bookmarks)}} disabled{{end}}
+        {{- with .Bookmarks}} data-bookmarks="on" data-bookmarks-name="{{.Name}}" aria-controls="bookmark-results"{{end}}>
     </label>
     <button id="theme" class="icon-btn" type="button" title="Toggle light/dark" aria-label="Toggle light or dark theme">
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>
@@ -40,7 +91,7 @@
 
 <div id="edit-bar" class="edit-bar" hidden>
   <div class="edit-bar-inner">
-    <p class="edit-hint"><strong>Editing layout.</strong> Rename groups, move cards with the arrows, the group menu or by dragging, and hide what the family doesn’t need. Nothing changes until you save.</p>
+    <p class="edit-hint"><strong>Editing layout.</strong> Rename groups, move cards with the arrows, the group menu or by dragging, and hide what the family doesn’t need.{{if .TabsOn}} Switch tabs at the top; a card’s Tab menu moves it to another tab.{{end}} Nothing changes until you save.</p>
     <div id="edit-error" class="edit-error" role="alert" hidden></div>
   </div>
 </div>
@@ -98,10 +149,20 @@
   </form>
 </dialog>
 
-<dialog id="admin-dialog" class="modal modal-wide" aria-labelledby="admin-title">
-  <h2 id="admin-title">Admin panel</h2>
+<dialog id="admin-dialog" class="modal modal-wide" aria-labelledby="admin-title" data-context="main">
+  <div class="admin-head">
+    <h2 id="admin-title">Admin panel</h2>
+    <span class="context-badge" data-role="context-badge">Main Dashboard</span>
+  </div>
+  <div class="admin-context" role="group" aria-label="Which settings to edit">
+    <button type="button" class="context-btn" data-context="main" aria-pressed="true">Main Dashboard</button>
+    <button type="button" class="context-btn" data-context="big" aria-pressed="false">Big Screen <span class="context-path">(/big-screen)</span></button>
+  </div>
+  <div class="admin-pane" data-context-pane="main">
   <div class="tabs" role="tablist" aria-label="Admin panel sections">
     <button type="button" class="tab" role="tab" id="admin-tab-general" aria-controls="admin-general" aria-selected="true">General</button>
+    <button type="button" class="tab" role="tab" id="admin-tab-theme" aria-controls="admin-theme" aria-selected="false" tabindex="-1">Theme</button>
+    <button type="button" class="tab" role="tab" id="admin-tab-addons" aria-controls="admin-addons" aria-selected="false" tabindex="-1">Add-ons</button>
     <button type="button" class="tab" role="tab" id="admin-tab-backup" aria-controls="admin-backup" aria-selected="false" tabindex="-1">Backup &amp; Restore</button>
   </div>
 
@@ -170,13 +231,262 @@
   </section>
   </div>
 
+  <div id="admin-theme" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-theme" hidden>
+  <form class="admin-section theme-form" data-role="theme-form" novalidate>
+    <fieldset class="theme-group" aria-describedby="theme-hint">
+      <legend><h3>Main theme</h3> <span class="tag tag-ok">No Rive needed</span></legend>
+      <p id="theme-hint" class="field-hint">Colours and styling for everyone. Plain CSS: works with animations off.
+        Picking one previews it here; <strong>Save theme</strong> makes it everyone’s.</p>
+      <div class="theme-options" data-role="theme-list" data-current="{{.Theme.Slug}}">
+        {{- /* Filled in from GET /api/themes; this is the fallback while it loads. */}}
+        <label class="theme-option">
+          <input type="radio" name="theme" value="{{.Theme.Slug}}" checked>
+          <span class="theme-name">{{.Theme.Name}}</span>
+        </label>
+      </div>
+    </fieldset>
+
+    <fieldset class="theme-group" aria-describedby="snow-hint">
+      <legend><h3>Snow</h3> <span class="tag tag-ok">No Rive needed</span></legend>
+      <label class="field">
+        <span>Falling snow</span>
+        <select name="snow_enabled" aria-describedby="snow-hint">
+          <option value="theme" {{if eq .SnowSetting "theme"}}selected{{end}}>Theme default (on for Christmas)</option>
+          <option value="on" {{if eq .SnowSetting "on"}}selected{{end}}>On</option>
+          <option value="off" {{if eq .SnowSetting "off"}}selected{{end}}>Off</option>
+        </select>
+      </label>
+      <p id="snow-hint" class="field-hint">A light snowfall drawn over the page. It never gets in the way of clicks,
+        stays still on devices set to reduce motion, and visitors can switch it off at the bottom of the page.</p>
+    </fieldset>
+
+    <fieldset class="theme-group" aria-describedby="rive-hint">
+      <legend><h3>Rive animations</h3></legend>
+      <label class="check">
+        <input type="checkbox" name="enable_rive" {{if .EnableRive}}checked{{end}} aria-describedby="rive-hint">
+        <span>Enable interactive Rive animations</span>
+      </label>
+      <p id="rive-hint" class="field-hint">The global switch for every Rive animation: the header badge and card characters.
+        While it’s off, no Rive code or <code>.riv</code> file is downloaded. Visitors can still turn animations off with the
+        switch at the bottom of the page, and they stay off on devices set to reduce motion.</p>
+      <div class="rive-dependent" data-role="rive-dependent">
+        <label class="field">
+          <span>Rive theme <span class="tag tag-rive" title="Only shows while Rive animations are enabled">Requires Rive</span></span>
+          <select name="rive_theme" aria-describedby="rive-theme-hint">
+            {{- range .RiveThemes}}
+            <option value="{{.}}" {{if eq . $.RiveTheme}}selected{{end}}>{{riveThemeLabel .}}</option>
+            {{- end}}
+          </select>
+        </label>
+        <p id="rive-theme-hint" class="field-hint">The animated header badge. Card characters are chosen per card in Edit mode (✨).</p>
+        <label class="field">
+          <span>Card animation playback <span class="tag tag-rive" title="Only applies while Rive animations are enabled">Requires Rive</span></span>
+          <select name="rive_loop" aria-describedby="rive-loop-hint">
+            <option value="" {{if eq .RiveLoop ""}}selected{{end}} data-role="rive-loop-theme">Theme default ({{riveLoopLabel .ThemeRiveLoop}})</option>
+            {{- range .RiveLoops}}
+            <option value="{{.}}" {{if eq . $.RiveLoop}}selected{{end}}>{{riveLoopLabel .}}</option>
+            {{- end}}
+          </select>
+        </label>
+        <p id="rive-loop-hint" class="field-hint">How card characters play unless a card picks its own (✨ in Edit mode).
+          <strong>While on screen</strong> loops each card only while it’s visible and pauses it when it scrolls away,
+          which keeps phones smooth and saves battery. <strong>Always</strong> keeps drawing even off screen.
+          Devices set to reduce motion never play animations.</p>
+      </div>
+    </fieldset>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save theme</button>
+    </div>
+  </form>
+
+  <form class="admin-section theme-upload" data-role="theme-upload" novalidate>
+    <h3>Add a custom theme</h3>
+    <p class="field-hint">A theme is a <code>theme.css</code> that sets the page’s CSS variables, for example
+      <code>:root { --bg: #fff; --text: #222; --accent: #b3263a; }</code>. Start from the
+      <a href="/themes/default/theme.css" target="_blank" rel="noopener">default theme’s file</a>: it lists every variable,
+      with the dark-mode blocks to copy. Upload one <code>.css</code> file, or a <code>.zip</code> of a theme folder holding
+      <code>theme.css</code>, an optional <code>theme.json</code> (name, description, <code>"snow"</code>, swatch colours) and
+      images or fonts it uses (up to <span data-role="max-size">2 MB</span>). Pages only load files from this server, so
+      themes can’t pull in outside URLs. Themes live in <code data-role="themes-folder">themes/</code> next to the database,
+      one folder per theme, and you can edit them there too.</p>
+    <div class="theme-upload-fields">
+      <label class="field">
+        <span>Theme file</span>
+        <input type="file" data-role="theme-file" accept=".css,.zip,text/css,application/zip" required>
+      </label>
+      <label class="field">
+        <span>Name <span class="field-optional">(optional)</span></span>
+        <input type="text" name="name" maxlength="60" autocomplete="off" placeholder="Taken from the file">
+      </label>
+      <label class="field">
+        <span>Folder name <span class="field-optional">(optional)</span></span>
+        <input type="text" name="slug" maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. my-theme">
+      </label>
+    </div>
+    <p class="field-hint">Folder names use lowercase letters, numbers, - and _. Uploading to an existing custom theme’s folder replaces it.</p>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn" data-role="submit">Upload theme</button>
+    </div>
+  </form>
+  </div>
+
+  <div id="admin-addons" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-addons" hidden>
+  <form class="admin-section addons-form" data-role="addons-form" novalidate>
+    <h3>Header add-ons</h3>
+    <p class="field-hint">Small extras shown next to the dashboard title, for everyone who opens the dashboard.</p>
+    <div class="addon-list">
+      <section class="addon-card" aria-labelledby="addon-clock-name">
+        <label class="check">
+          <input type="checkbox" name="clock_enabled" aria-describedby="addon-clock-hint" {{if .Addons.Clock}}checked{{end}}>
+          <span id="addon-clock-name">Time &amp; Date</span>
+        </label>
+        <p id="addon-clock-hint" class="field-hint">Display live local time and date next to the dashboard title. Each visitor sees
+          their own time zone, and it updates in the browser without asking the server.</p>
+        <label class="field addon-option" data-role="clock-options">
+          <span>Time format</span>
+          <select name="clock_format">
+            <option value="auto" {{if eq .Addons.ClockFormat "auto"}}selected{{end}}>Automatic (the visitor’s usual format)</option>
+            <option value="12h" {{if eq .Addons.ClockFormat "12h"}}selected{{end}}>12-hour (3:45 PM)</option>
+            <option value="24h" {{if eq .Addons.ClockFormat "24h"}}selected{{end}}>24-hour (15:45)</option>
+          </select>
+        </label>
+        <div class="addon-sub" data-role="calendar-section">
+          <label class="check">
+            <input type="checkbox" name="calendar_sync_enabled" aria-describedby="addon-calendar-hint">
+            <span>Calendar sync</span>
+          </label>
+          <p id="addon-calendar-hint" class="field-hint">Clicking the time opens a month calendar with dots on the days that have events, read from
+            <a href="https://github.com/Novapixel1010/BeaconCal" target="_blank" rel="noopener noreferrer">BeaconCal</a>.
+            Create a read-only API key in BeaconCal under Admin → API Keys. The key stays on this server: it’s never sent to anyone’s browser.</p>
+          <div class="addon-option" data-role="calendar-options">
+            <label class="field">
+              <span>API URL</span>
+              <input type="url" name="calendar_url" placeholder="https://cal.example.com" autocomplete="off"
+                spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300">
+            </label>
+            <label class="field">
+              <span>API Key</span>
+              <input type="password" name="calendar_api_key" autocomplete="new-password" spellcheck="false" maxlength="512"
+                aria-describedby="calendar-key-hint">
+            </label>
+            <p id="calendar-key-hint" class="field-hint">Sent to BeaconCal as <code>Authorization: Bearer …</code>.</p>
+            <button type="button" class="btn btn-small" data-role="calendar-clear" hidden>Remove saved key</button>
+          </div>
+          <p class="addon-check" data-role="calendar-check" role="status" hidden></p>
+        </div>
+      </section>
+      <section class="addon-card" aria-labelledby="addon-donetick-name">
+        <label class="check">
+          <input type="checkbox" name="donetick_enabled" aria-describedby="addon-donetick-hint">
+          <span id="addon-donetick-name">Donetick</span>
+        </label>
+        <p id="addon-donetick-hint" class="field-hint">Show the top 3 tasks from <a href="https://donetick.com" target="_blank" rel="noopener noreferrer">Donetick</a>
+          above the first group: prioritised tasks first, then the soonest due. Create an API token in Donetick under
+          Settings → Access tokens. The token stays on this server: it’s never sent to anyone’s browser.</p>
+        <div class="addon-option" data-role="donetick-options">
+          <label class="field">
+            <span>Donetick address</span>
+            <input type="url" name="donetick_url" placeholder="https://donetick.example.com" autocomplete="off"
+              spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300">
+          </label>
+          <label class="field">
+            <span>API token</span>
+            <input type="password" name="donetick_token" autocomplete="new-password" spellcheck="false" maxlength="512"
+              aria-describedby="donetick-token-hint">
+          </label>
+          <p id="donetick-token-hint" class="field-hint" data-role="donetick-token-hint">Sent to Donetick in the <code>secretkey</code> header.</p>
+          <button type="button" class="btn btn-small" data-role="donetick-clear" hidden>Remove saved token</button>
+        </div>
+        <p class="addon-check" data-role="donetick-check" role="status" hidden></p>
+      </section>
+      <section class="addon-card" aria-labelledby="addon-linkding-name">
+        <label class="check">
+          <input type="checkbox" name="linkding_enabled" aria-describedby="addon-linkding-hint">
+          <span id="addon-linkding-name">Linkding search</span>
+        </label>
+        <p id="addon-linkding-hint" class="field-hint">Searching the dashboard also searches your
+          <a href="https://github.com/sissbruecker/linkding" target="_blank" rel="noopener noreferrer">Linkding</a> bookmarks,
+          shown above the cards with their notes and tags. Create an API token in Linkding under Settings → Integrations.
+          The token stays on this server: it’s never sent to anyone’s browser. Everyone who can see the dashboard can search the bookmarks.</p>
+        <div class="addon-option" data-role="linkding-options">
+          <label class="field">
+            <span>Display name</span>
+            <input type="text" name="linkding_name" placeholder="Linkding" maxlength="40" autocomplete="off" aria-describedby="linkding-name-hint">
+          </label>
+          <p id="linkding-name-hint" class="field-hint">Shown as a badge on the bookmark results.</p>
+          <label class="field">
+            <span>Linkding URL</span>
+            <input type="url" name="linkding_url" placeholder="https://bookmarks.example.com" autocomplete="off"
+              spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300">
+          </label>
+          <label class="field">
+            <span>API token</span>
+            <input type="password" name="linkding_token" autocomplete="new-password" spellcheck="false" maxlength="512"
+              aria-describedby="linkding-token-hint">
+          </label>
+          <p id="linkding-token-hint" class="field-hint">Sent to Linkding as <code>Authorization: Token …</code>.</p>
+          <button type="button" class="btn btn-small" data-role="linkding-clear" hidden>Remove saved token</button>
+        </div>
+        <p class="addon-check" data-role="linkding-check" role="status" hidden></p>
+      </section>
+      {{- range .AddonCatalog}}{{if not .Available}}
+      <section class="addon-card is-soon" aria-label="{{.Name}} (coming soon)">
+        <p class="addon-name">{{.Name}} <span class="tag">Coming soon</span></p>
+        <p class="field-hint">{{.Description}}</p>
+      </section>
+      {{- end}}{{end}}
+    </div>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save add-ons</button>
+    </div>
+  </form>
+  <form class="admin-section tabs-form" data-role="tabs-form" novalidate>
+    <h3>Dashboard tabs</h3>
+    <section class="addon-card" aria-labelledby="addon-tabs-name">
+      <label class="check">
+        <input type="checkbox" name="tabs_enabled" aria-describedby="addon-tabs-hint">
+        <span id="addon-tabs-name">Tabs</span>
+      </label>
+      <p id="addon-tabs-hint" class="field-hint">Split the dashboard into tabs, starting with Services and Bookmarks. Every card is on one tab:
+        move cards in Edit mode with their <strong>Tab</strong> menu. Turning tabs off shows every card on one page again, and keeps the tabs for later.</p>
+      <div class="addon-option">
+        <label class="field">
+          <span>Default tab for auto-generated (Caddy) cards</span>
+          <select name="default_tab" aria-describedby="tabs-default-hint"></select>
+        </label>
+        <p id="tabs-default-hint" class="field-hint">Sites Caddy reports from now on land here. Changing it doesn’t move cards already on a tab.</p>
+        <ul class="tabs-admin-list" data-role="tab-list" aria-label="Tabs, in order"></ul>
+        <div class="tabs-admin-add">
+          <input type="text" name="new_tab" maxlength="40" placeholder="New tab name" aria-label="New tab name" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn btn-small" data-role="tab-add">Add tab</button>
+        </div>
+      </div>
+    </section>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn btn-primary" data-role="submit">Save tabs</button>
+    </div>
+  </form>
+  </div>
+
   <div id="admin-backup" class="tab-panel" role="tabpanel" aria-labelledby="admin-tab-backup" hidden>
     <section class="admin-section" aria-labelledby="backup-heading">
       <h3 id="backup-heading">Back up</h3>
-      <p class="modal-text">Download a copy of the dashboard: its title, groups, and every card’s name,
-        position, icon and visibility. Take one before big changes.</p>
-      <p class="modal-text">Uploaded icon images and <code>config.toml</code> aren’t included; back up the
-        data folder to keep those too.</p>
+      <p class="modal-text">Download a copy of the dashboard: its title, themes and animation settings, groups,
+        and every card’s name, position, icon, animation and visibility. Take one before big changes.</p>
+      <p class="modal-text">Uploaded icon images, uploaded <code>.riv</code> animations and <code>config.toml</code>
+        aren’t included; back up the data folder to keep those too.</p>
       <button type="button" class="btn" data-role="backup">
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
         Download backup
@@ -189,7 +499,7 @@
       <h3 id="restore-heading">Restore</h3>
       <div class="callout-danger" id="restore-warning">
         <strong>Restoring replaces the current dashboard.</strong>
-        The title, groups, card names, order, icons and hidden cards all become what they were in the backup.
+        The title, themes, groups, card names, order, icons, animations and hidden cards all become what they were in the backup.
         Anything changed since that backup is lost, and unsaved edits are discarded.
       </div>
       <div class="restore-pick">
@@ -203,6 +513,301 @@
       <p class="icon-status" data-role="restore-status" role="status"></p>
       <p class="edit-error" data-role="restore-error" role="alert" hidden></p>
     </section>
+  </div>
+
+  </div>
+
+  <div class="admin-pane" data-context-pane="big" hidden>
+  <div class="tabs tabs-wrap" role="tablist" aria-label="Big Screen settings sections">
+    <button type="button" class="tab" role="tab" id="big-tab-general" aria-controls="big-general" aria-selected="true">General &amp; Roster</button>
+    <button type="button" class="tab" role="tab" id="big-tab-donetick" aria-controls="big-donetick" aria-selected="false" tabindex="-1">Donetick</button>
+    <button type="button" class="tab" role="tab" id="big-tab-voice" aria-controls="big-voice" aria-selected="false" tabindex="-1">Voice &amp; AI</button>
+    <button type="button" class="tab" role="tab" id="big-tab-soon" aria-controls="big-soon" aria-selected="false" tabindex="-1">Calendar · Immich · Map</button>
+    <button type="button" class="tab" role="tab" id="big-tab-front" aria-controls="big-front" aria-selected="false" tabindex="-1">Front Page</button>
+  </div>
+  <form class="big-form" data-role="big-form" novalidate>
+  <div id="big-general" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-general">
+    <section class="addon-card">
+      <label class="check">
+        <input type="checkbox" name="enabled" aria-describedby="big-enabled-hint">
+        <span>Turn on the wall display</span>
+      </label>
+      <p id="big-enabled-hint" class="field-hint">Opens at <a href="/big-screen" target="_blank" rel="noopener">/big-screen</a>, a full-screen family hub
+        for a 1080p touch monitor: clock, timers, everyone’s tasks and a Talk to AI button. Devices on its trusted networks (below) can see it
+        and tick off tasks; its settings and tokens stay here.</p>
+      <p class="field-hint" data-role="big-displays"></p>
+    </section>
+    <label class="field big-field">
+      <span>Title on the screen</span>
+      <input type="text" name="title" maxlength="100" placeholder="Family Hub" autocomplete="off">
+    </label>
+    <fieldset class="big-roster">
+      <legend>Family roster</legend>
+      <p class="field-hint">Each person gets a tile on the Tasks card with a progress ring (done today of what’s due today) and their Donetick points;
+        tapping it shows their list, and tasks ticked off there are credited to them.
+        Pick each person’s <b>Donetick account</b> (loaded from your circle and matched by name where it can be; check the highlighted ones):
+        a chore assigned to that account goes on their list and only they can tick it off, a chore assigned to no one can be ticked off by anyone,
+        and their points and today’s jobs come from it. <i>No Donetick account</i> means they only get unassigned tasks.
+        Without Donetick Plus the list can’t load, so type the user id instead (Donetick’s Settings → Circle shows each member).</p>
+      <p class="field-hint">Give each person <b>their own Donetick API token</b> (made in Donetick while signed in as them): their list is read and their chores ticked off with it, never with someone else’s. Their <b>4-digit PIN</b> is asked
+        for on the wall before a chore is ticked off or an event added; after 3 wrong PINs the pad rests for 10 seconds. Tokens and PINs are never shown
+        again once saved (PINs are kept only as a bcrypt hash) and never reach the wall display.</p>
+      <div class="big-dt-accounts">
+        <button type="button" class="btn btn-small" data-role="big-dt-accounts-load">Load Donetick accounts</button>
+        <span class="field-hint" data-role="big-dt-accounts-status" role="status"></span>
+      </div>
+      <ul class="big-member-list" data-role="member-list" aria-label="Family members"></ul>
+      <button type="button" class="btn btn-small" data-role="member-add">Add person</button>
+    </fieldset>
+    <fieldset class="big-widgets">
+      <legend>Cards on the screen</legend>
+      <label class="check"><input type="checkbox" name="show_calendar"> <span>Calendar</span></label>
+      <label class="check"><input type="checkbox" name="show_timers"> <span>Timers (in the header, with a Start a timer button)</span></label>
+      <label class="check"><input type="checkbox" name="show_note"> <span>The Note (a handwritten note anyone can write on)</span></label>
+      <label class="check"><input type="checkbox" name="show_photos"> <span>Photos</span></label>
+      <label class="check"><input type="checkbox" name="show_map"> <span>House map</span></label>
+      <p class="field-hint">A hidden card leaves its spot empty, so the others never move around.</p>
+    </fieldset>
+    <label class="field big-field">
+      <span>Trusted networks</span>
+      <input type="text" name="wall_nets" maxlength="1024" placeholder="private" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="big-nets-hint">
+    </label>
+    <p id="big-nets-hint" class="field-hint">Only devices on these networks can open the wall display, its live updates and task buttons, and call the voice webhook.
+      <code>private</code> means the home network (192.168.x.x, 10.x.x.x, 172.16–31.x.x, Tailscale’s 100.64.0.0/10 and this machine); add addresses or
+      ranges separated by commas, like <code>private, 203.0.113.0/24</code>, or <code>any</code> to allow everywhere. Behind a reverse proxy, the address it
+      forwards counts, and Cloudflare Tunnel visitors are always refused. Signed in as admin you can open it from anywhere.
+      <span data-role="big-nets-you"></span></p>
+    <label class="field big-field big-narrow">
+      <span>Newspaper after <span class="field-optional">(minutes untouched; 0 turns it off)</span></span>
+      <input type="number" name="newspaper_minutes" min="0" max="240" step="1" inputmode="numeric" aria-describedby="big-paper-hint">
+    </label>
+    <p id="big-paper-hint" class="field-hint">When nobody has touched the screen for this long, it turns into <i>The Daily …</i>: a broadsheet of today’s chores,
+      who finished what, the points table and running timers. A tap brings the wall back.</p>
+  </div>
+
+  <div id="big-donetick" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-donetick" hidden>
+    <p class="field-hint big-lead" data-role="big-dt-source"></p>
+    <label class="field big-field">
+      <span>Donetick address <span class="field-optional">(blank: use the dashboard’s Donetick add-on)</span></span>
+      <input type="url" name="donetick_url" placeholder="https://donetick.example.com" autocomplete="off"
+        spellcheck="false" autocapitalize="off" inputmode="url" maxlength="300">
+    </label>
+    <label class="field big-field">
+      <span>Household token <span class="field-optional">(optional; reads Everyone’s list and points)</span></span>
+      <input type="password" name="donetick_token" autocomplete="new-password" spellcheck="false" maxlength="512" aria-describedby="big-dt-token-hint">
+    </label>
+    <p id="big-dt-token-hint" class="field-hint">Sent to Donetick in the <code>secretkey</code> header, from this server only: never to the wall display.
+      It fills the Everyone view and the people board. Ticking a chore off always uses that person’s own token from the roster
+      (General &amp; Roster), so Donetick credits them; without one, their tile says so instead of borrowing someone else’s.
+      Donetick only lets API tokens tick chores off and read circle points on a <b>Plus</b> account.</p>
+    <button type="button" class="btn btn-small" data-role="big-dt-clear" hidden>Remove saved token</button>
+    <p class="addon-check" data-role="big-dt-check" role="status" hidden></p>
+    <label class="check big-dt-unassigned"><input type="checkbox" name="show_unassigned" aria-describedby="big-dt-unassigned-hint"> <span>Show unassigned tasks</span></label>
+    <p id="big-dt-unassigned-hint" class="field-hint">Chores no one is assigned to in Donetick appear in Everyone’s list and on each person’s list,
+      and anyone on the roster can tick them off. Turn this off to show only chores assigned to someone.</p>
+  </div>
+
+  <div id="big-voice" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-voice" hidden>
+    <label class="field big-field">
+      <span>Voice assistant WebSocket <span class="field-optional">(optional)</span></span>
+      <input type="url" name="voice_ws_url" placeholder="ws://127.0.0.1:6055" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300" aria-describedby="big-ws-hint">
+    </label>
+    <p id="big-ws-hint" class="field-hint">The wall display’s browser connects here (it must be reachable from the screen) for the assistant’s state:
+      <code>idle</code>, <code>listening</code>, <code>thinking</code> or <code>speaking</code>, as plain text or <code>{"state":"listening"}</code>.
+      Tapping Talk sends <code>{"type":"talk","action":"start"}</code>.</p>
+    <label class="field big-field">
+      <span>AI endpoint <span class="field-optional">(optional)</span></span>
+      <input type="url" name="ai_endpoint_url" placeholder="http://192.168.1.20:8123/api/webhook/talk" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300" aria-describedby="big-ai-hint">
+    </label>
+    <p id="big-ai-hint" class="field-hint">When there’s no WebSocket, tapping Talk makes this server POST <code>{"source":"outpost-hub","action":"talk"}</code> here.</p>
+    <section class="addon-card big-webhook">
+      <p class="addon-name">Voice webhook</p>
+      <p class="field-hint">Let the assistant (or Home Assistant) start timers, make announcements and refresh the screen:</p>
+      <pre class="big-code" data-role="big-hook-example"></pre>
+      <p class="field-hint" data-role="big-hook-state"></p>
+      <div class="big-token-reveal" data-role="big-hook-new" hidden>
+        <p class="field-hint"><strong>Copy this token now: it isn’t shown again.</strong></p>
+        <input type="text" readonly data-role="big-hook-token" aria-label="New webhook token" spellcheck="false">
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-small" data-role="big-hook-generate">Generate token</button>
+        <button type="button" class="btn btn-small" data-role="big-hook-clear" hidden>Turn off webhook</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="big-soon" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-soon" hidden>
+    <p class="field-hint big-lead">BeaconCal fills the Calendar card and Immich gives the screen its picture of the day. The house map holds its place with a <span class="tag">Coming soon</span> badge.</p>
+    <section class="addon-card">
+      <p class="addon-name">Calendar (BeaconCal)</p>
+      <p class="field-hint">BeaconCal’s events show on the Calendar card. Events added on the wall (with a PIN) go to the BeaconCal calendar you
+        choose below, and from there to your CalDAV calendar; that needs a BeaconCal API key with <b>Read &amp; Write</b> access (BeaconCal → Admin →
+        API Keys). Choose <i>Keep them in Outpost Hub</i> to store them here instead (and in Outpost Hub’s backups) with a read-only key.
+        Without BeaconCal the calendar still works with those.</p>
+      <label class="field big-field"><span>BeaconCal address</span>
+        <input type="url" name="beaconcal_url" placeholder="http://beaconcal:8081" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
+      <label class="field big-field"><span>API key</span>
+        <input type="password" name="beaconcal_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+      <label class="field big-field"><span>Calendar ids <span class="field-optional">(optional; blank shows every calendar)</span></span>
+        <input type="text" name="beaconcal_calendar_id" placeholder="3, 7" autocomplete="off" spellcheck="false" inputmode="numeric" maxlength="200"></label>
+      <button type="button" class="btn btn-small" data-role="big-clear" data-token="beaconcal_token" hidden>Remove saved key</button>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Save events added on the wall to</span>
+          <select name="beaconcal_write_calendar_id" aria-describedby="big-bcal-status"><option value="0">Keep them in Outpost Hub</option></select></label>
+        <button type="button" class="btn btn-small" data-role="big-bcal-load">Load calendars</button>
+      </div>
+      <p class="field-hint" id="big-bcal-status" data-role="big-bcal-status" role="status"></p>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Picture of the day (Immich)</p>
+      <p class="field-hint">One photo a day from the album you choose, on the Photos card and at the top of the newspaper. Only that album is used.
+        Make an API key in Immich (Account Settings → API Keys) with the <code>album.read</code> and <code>asset.view</code> permissions; it stays on this server.</p>
+      <label class="field big-field"><span>Immich address</span>
+        <input type="url" name="immich_url" placeholder="https://photos.example.com" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
+      <label class="field big-field"><span>API key</span>
+        <input type="password" name="immich_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+      <button type="button" class="btn btn-small" data-role="big-clear" data-token="immich_token" hidden>Remove saved key</button>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Album</span>
+          <select name="immich_album" aria-describedby="big-album-status"><option value="">Load the albums first</option></select></label>
+        <button type="button" class="btn btn-small" data-role="big-album-load">Load albums</button>
+      </div>
+      <p class="field-hint" id="big-album-status" data-role="big-album-status" role="status"></p>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Home Map floors</p>
+      <p class="field-hint">Upload each floor of the house as an SVG drawing (at most 2 MB). The wall’s <b>Home Map</b> inks it onto parchment.
+        Pins (candles, footprints, music) are placed on the wall itself: open the map and tap <b>Edit Pins</b> (it asks for this admin password).
+        Replacing a floor’s SVG keeps its pins. Scripts, links, images and styles are taken out of uploads.</p>
+      <ul class="map-floor-list" data-role="map-floors" aria-label="Floors"></ul>
+      <div class="map-floor-add">
+        <label class="field big-field"><span>New floor’s name</span>
+          <input type="text" data-role="map-floor-name" maxlength="40" placeholder="Ground floor" autocomplete="off"></label>
+        <label class="field big-field"><span>Floor plan (SVG)</span>
+          <input type="file" data-role="map-floor-file" accept=".svg,image/svg+xml"></label>
+        <button type="button" class="btn btn-small" data-role="map-floor-add">Add floor</button>
+      </div>
+      <p class="field-hint" data-role="map-floor-status" role="status"></p>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Home Assistant (Home Map candles)</p>
+      <p class="field-hint">A candle on the Home Map can switch a Home Assistant light: tapping it on the wall turns the light on or off, and the
+        map shows the light as it is. Make a long-lived access token on your Home Assistant profile page (Security → Long-lived access tokens);
+        it stays on this server. Then link each candle to a light in <b>Edit Pins</b> on the wall.</p>
+      <label class="field big-field"><span>Home Assistant address</span>
+        <input type="url" name="ha_url" placeholder="http://homeassistant.local:8123" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
+      <label class="field big-field"><span>Long-lived access token</span>
+        <input type="password" name="ha_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+      <button type="button" class="btn btn-small" data-role="big-clear" data-token="ha_token" hidden>Remove saved token</button>
+      <p class="field-hint" data-role="big-ha-status" role="status"></p>
+    </section>
+    <section class="addon-card is-soon">
+      <p class="addon-name">Map tiles <span class="tag">Coming soon</span></p>
+      <label class="field big-field"><span>Map type</span>
+        <select name="map_mode">
+          <option value="floorplan">Floor plan (an SVG of the house)</option>
+          <option value="tiles">Map tiles</option>
+        </select></label>
+      <label class="field big-field"><span>Map settings (JSON)</span>
+        <textarea name="map_config_json" rows="3" maxlength="16384" spellcheck="false" placeholder='{"svg": "/icons/floor.svg"}'></textarea></label>
+    </section>
+  </div>
+  <div id="big-front" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-front" hidden>
+    <p class="field-hint big-lead">The wall’s front page is laid out like a newspaper: the masthead and weather up top, a photo from this day in
+      years past, the day ahead and the chore report, then tonight’s supper, a countdown and The Note.</p>
+    <section class="addon-card">
+      <p class="addon-name">Masthead &amp; dock</p>
+      <label class="field big-field"><span>Masthead title</span>
+        <input type="text" name="masthead_title" maxlength="60" autocomplete="off" placeholder="THE DAILY DASHBOARD"></label>
+      <label class="field big-field"><span>Voice button label</span>
+        <input type="text" name="voice_button_label" maxlength="30" autocomplete="off" placeholder="Talk to AI"></label>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Weather</p>
+      <p class="field-hint">From <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (no API key). This server asks it, at most every 15 minutes.</p>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Town or city</span>
+          <input type="text" name="weather_location" maxlength="100" autocomplete="off" placeholder="Albany, New York"></label>
+        <button type="button" class="btn btn-small" data-role="big-wx-find">Look up</button>
+      </div>
+      <label class="field big-field" data-role="big-wx-pick-wrap" hidden><span>Pick the place</span>
+        <select data-role="big-wx-pick"></select></label>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Latitude</span>
+          <input type="number" name="weather_lat" min="-90" max="90" step="any" inputmode="decimal"></label>
+        <label class="field big-field"><span>Longitude</span>
+          <input type="number" name="weather_lon" min="-180" max="180" step="any" inputmode="decimal"></label>
+        <label class="field big-field"><span>Units</span>
+          <select name="weather_unit"><option value="fahrenheit">°F</option><option value="celsius">°C</option></select></label>
+      </div>
+      <p class="field-hint" data-role="big-wx-status" role="status"></p>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Tonight’s supper</p>
+      <p class="field-hint">The weekly menu shows on its day. Tonight’s special wins on its date only. The voice webhook can set it too:
+        <code>{"action":"tonight_supper","text":"Tacos"}</code>.</p>
+      <div class="big-supper-week">
+        <label class="field"><span>Sunday</span><input type="text" name="supper_sun" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Monday</span><input type="text" name="supper_mon" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Tuesday</span><input type="text" name="supper_tue" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Wednesday</span><input type="text" name="supper_wed" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Thursday</span><input type="text" name="supper_thu" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Friday</span><input type="text" name="supper_fri" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Saturday</span><input type="text" name="supper_sat" maxlength="120" autocomplete="off"></label>
+      </div>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Special</span>
+          <input type="text" name="supper_override_text" maxlength="120" autocomplete="off" placeholder="Pizza night"></label>
+        <label class="field big-field"><span>On</span>
+          <input type="date" name="supper_override_date"></label>
+        <button type="button" class="btn btn-small" data-role="big-supper-tonight">Tonight</button>
+      </div>
+    </section>
+    <section class="addon-card" aria-labelledby="big-tandoor-name">
+      <p class="addon-name" id="big-tandoor-name">Tandoor Recipes</p>
+      <p class="field-hint">Tonight’s supper from <a href="https://github.com/TandoorRecipes/recipes" target="_blank" rel="noopener noreferrer">Tandoor</a>’s
+        meal plan, pulled once a day and kept here, so the wall never waits on Tandoor. A planned recipe’s ingredients and steps open when
+        someone taps the meal on the wall. Tonight’s special above still wins; the weekly menu fills in on days Tandoor has nothing.</p>
+      <div class="big-tandoor-row">
+        <label class="field big-field"><span>Tandoor address <span class="field-optional">(optional)</span></span>
+          <input type="url" name="tandoor_url" placeholder="https://recipes.example.com" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
+        <label class="field big-field"><span>API token</span>
+          <input type="password" name="tandoor_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+        <button type="button" class="btn btn-small big-tandoor-pull" data-role="big-tandoor-pull">Force Pull</button>
+      </div>
+      <button type="button" class="btn btn-small" data-role="big-clear" data-token="tandoor_token" hidden>Remove saved token</button>
+      <label class="field big-field"><span>Meal type</span>
+        <input type="text" name="tandoor_meal_type" maxlength="40" autocomplete="off" placeholder="Dinner"></label>
+      <p class="field-hint">Make a token in Tandoor under <em>Settings → API</em> (read access is enough). The meal type picks which of the day’s meals
+        is supper (Dinner and Supper match each other); with none of that type, all of the day’s meals show. Force Pull uses the saved
+        settings, so save first.</p>
+      <p class="field-hint big-tandoor-status" data-role="big-tandoor-status" role="status" aria-live="polite"></p>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Counting down</p>
+      <label class="field big-field"><span>Countdown</span>
+        <select name="countdown_mode" aria-describedby="big-count-hint">
+          <option value="auto">Automatic: the next #countdown event</option>
+          <option value="pinned">Pinned: the event below</option>
+        </select></label>
+      <p id="big-count-hint" class="field-hint">Add <code>#countdown</code> (or <code>#milestone</code>) to an event’s title in BeaconCal or on the wall;
+        the tag isn’t shown. A pinned countdown goes back to automatic once its day has passed.</p>
+      <div class="big-album-row" data-role="big-count-pinned">
+        <label class="field big-field"><span>Event</span>
+          <input type="text" name="countdown_title" maxlength="80" autocomplete="off" placeholder="Beach week"></label>
+        <label class="field big-field"><span>Date</span>
+          <input type="date" name="countdown_date"></label>
+      </div>
+    </section>
+  </div>
+  <p class="icon-status" data-role="status" role="status"></p>
+  <p class="edit-error" data-role="error" role="alert" hidden></p>
+  <div class="dialog-actions">
+    <a class="btn btn-small" href="/big-screen" target="_blank" rel="noopener">Open /big-screen</a>
+    <span class="spacer"></span>
+    <button type="submit" class="btn btn-primary" data-role="submit">Save Big Screen</button>
+  </div>
+  </form>
   </div>
 
   <div class="dialog-actions dialog-foot">
@@ -242,6 +847,108 @@
   </form>
 </dialog>
 
+{{- /* Add card / Edit card (Edit mode). Custom link cards are saved straight away through /api/cards. */}}
+<dialog id="card-dialog" class="modal card-dialog" aria-labelledby="card-dialog-title">
+  <form data-role="form" novalidate>
+    <h2 id="card-dialog-title" data-role="title">Add card</h2>
+    <p class="modal-text">A link to anything you like, such as a favourite blog. It sits next to the services Caddy finds.</p>
+    <label class="field field-main">
+      <span>Title</span>
+      <input type="text" name="title" maxlength="100" required autocomplete="off" spellcheck="false" placeholder="My favourite blog">
+    </label>
+    <label class="field field-main">
+      <span>URL</span>
+      <input type="url" name="url" maxlength="2048" required autocomplete="off" spellcheck="false" inputmode="url" placeholder="https://example.com" aria-describedby="card-url-hint">
+    </label>
+    <p id="card-url-hint" class="field-hint">Must start with <code>http://</code> or <code>https://</code>.</p>
+    <div class="card-fields">
+      <label class="field">
+        <span>Group <span class="field-optional">(optional)</span></span>
+        <input type="text" name="group" maxlength="64" list="card-groups" autocomplete="off" spellcheck="false">
+      </label>
+      <datalist id="card-groups" data-role="groups"></datalist>
+      <div class="field card-icon-field">
+        <label for="card-icon"><span>Icon <span class="field-optional">(optional)</span></span></label>
+        <div class="card-icon-row">
+          <span class="icon" data-role="icon-preview" data-letter="?"></span>
+          <input id="card-icon" type="text" name="icon" maxlength="200" autocomplete="off" spellcheck="false" placeholder="e.g. plex" aria-describedby="card-icon-hint">
+          <label class="btn btn-small file-pick">
+            Upload…
+            <input type="file" data-role="icon-file" accept="image/png,image/webp,image/jpeg,image/gif" aria-label="Upload an icon image">
+          </label>
+        </div>
+      </div>
+    </div>
+    <p id="card-icon-hint" class="field-hint">An icon name (like <code>plex</code>), an uploaded image, or leave it empty for the first letter of the title.</p>
+    <label class="field">
+      <span>Description <span class="field-optional">(optional)</span></span>
+      <textarea name="description" rows="2" maxlength="300"></textarea>
+    </label>
+    <label class="check card-hidden-check">
+      <input type="checkbox" name="hidden">
+      Hidden (keep it, but don’t show it on the dashboard)
+    </label>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-small btn-danger" data-role="delete" hidden>Delete card</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-role="cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" data-role="submit">Add card</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="rive-dialog" class="icon-dialog rive-dialog" aria-labelledby="rive-dialog-title" data-theme-loop="{{.RiveLoopInEffect}}">
+  <form method="dialog">
+    <h2 id="rive-dialog-title">Animation for <span data-role="name"></span></h2>
+    <p class="callout-warn" data-role="off-note" hidden>Rive animations are off (Admin panel → Theme), so this
+      animation is saved but won’t play until they’re turned on.</p>
+    <label class="field">
+      <span>Animation <span class="tag tag-rive">Requires Rive</span></span>
+      <select data-role="asset"></select>
+    </label>
+    <label class="btn file-pick">
+      Upload .riv…
+      <input type="file" data-role="file" accept=".riv" aria-describedby="rive-hint">
+    </label>
+    <p id="rive-hint" class="icon-hint">A <code>.riv</code> file exported from Rive (format 7, up to 8 MB). It’s drawn 64×64 px,
+      peeking over the card’s top edge. Give it a state machine named <code>card</code> with a boolean input
+      <code>active</code> to show and hide it; otherwise its first animation plays while active.
+      Uploading a file with the same name swaps it on every card using it. Files are kept in
+      <code data-role="folder">the data folder’s rive/ folder</code>.</p>
+    <div class="rive-card-options" data-role="options">
+      <label class="check">
+        <input type="checkbox" data-role="enabled">
+        <span>Play this card’s animation</span>
+      </label>
+      <label class="field">
+        <span>Plays</span>
+        <select data-role="loop" aria-describedby="rive-loop-card-hint">
+          <option value="" data-role="theme-loop">Like the theme</option>
+          <option value="visible">While on screen</option>
+          <option value="hover">On hover or keyboard focus</option>
+          <option value="focus">On keyboard focus only</option>
+          <option value="always">Always, even off screen</option>
+        </select>
+      </label>
+      <p id="rive-loop-card-hint" class="icon-hint">“Like the theme” follows Admin panel → Theme → Card animation playback.
+        Off-screen cards pause unless set to Always.</p>
+      <label class="field">
+        <span>State machine <span class="field-optional">(optional)</span></span>
+        <input type="text" data-role="state" maxlength="64" placeholder="card" autocomplete="off" spellcheck="false">
+      </label>
+    </div>
+    <p class="icon-status" data-role="status" role="status"></p>
+    <p class="edit-error" data-role="error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" value="cancel" class="btn">Cancel</button>
+      <button type="button" class="btn btn-primary" data-role="apply">Use this animation</button>
+    </div>
+  </form>
+</dialog>
+
 <main id="dashboard">
 {{if .Warning}}
   <div class="notice" role="status">
@@ -250,12 +957,67 @@
   </div>
 {{end}}
 
+{{- if .Bookmarks}}
+  {{- /* Linkding search results; app.js fills this in while there's a search. */}}
+  <section id="bookmark-results" class="bookmarks" aria-labelledby="bookmarks-heading" hidden>
+    <div class="bookmarks-head">
+      <h2 id="bookmarks-heading">Bookmarks</h2>
+      <span class="source-badge">{{.Bookmarks.Name}}</span>
+      <span class="bookmarks-count" data-role="count"></span>
+    </div>
+    <p class="bookmarks-note" data-role="note" role="status" hidden></p>
+    <ul class="bookmark-list" data-role="list"></ul>
+  </section>
+{{- end}}
+
+{{- with .Tasks}}
+  {{- /* Donetick add-on: the top tasks, right before the first group. Never holds the API token. */}}
+  <section class="tasks" aria-labelledby="tasks-heading">
+    <div class="tasks-head">
+      <h2 id="tasks-heading">Important tasks that need to get done</h2>
+      <a class="tasks-link" href="{{.Link}}" target="_blank" rel="noopener noreferrer">Open Donetick</a>
+    </div>
+    <ol class="task-list">
+    {{- range .Items}}
+      <li class="task{{if .Overdue}} is-overdue{{end}}">
+        {{- if .Priority}}<span class="task-priority p{{.Priority}}" title="Priority {{.Priority}}">P{{.Priority}}</span>{{end}}
+        <span class="task-name">{{.Name}}</span>
+        {{- if .DueLabel}}<time class="task-due" datetime="{{.DueISO}}">{{.DueLabel}}</time>{{end}}
+      </li>
+    {{- end}}
+    </ol>
+  </section>
+{{- end}}
+
+{{- if .TabsOn}}
+  {{- /* Tabs add-on: links work without JavaScript (?tab=); app.js switches in place. */}}
+  <nav class="dash-tabs" aria-label="Dashboard tabs">
+    <div class="dash-tablist" role="tablist">
+    {{- range .Panels}}
+      <a class="dash-tab{{if .Active}} is-active{{end}}" role="tab" id="dtab-{{.ID}}" href="?tab={{.ID}}" data-tab="{{.ID}}"
+        aria-controls="dpanel-{{.ID}}" aria-selected="{{if .Active}}true{{else}}false{{end}}"{{if not .Active}} tabindex="-1"{{end}}>
+        <span class="dash-tab-name">{{.Name}}</span>
+        <span class="dash-tab-count" data-role="count" data-total="{{.Count}}">{{.Count}}</span>
+      </a>
+    {{- end}}
+    </div>
+  </nav>
+{{- end}}
+{{range $p := .Panels}}
+{{- if $.TabsOn}}
+  <section class="dash-panel" id="dpanel-{{.ID}}" role="tabpanel" aria-labelledby="dtab-{{.ID}}" data-tab-panel="{{.ID}}"{{if not .Active}} hidden{{end}}>
+  <h2 class="dash-panel-title" data-role="panel-title" hidden>{{.Name}}</h2>
+{{- end}}
 {{range .Groups}}
-  <section class="group" aria-labelledby="g-{{.Name | slug}}">
-    <h2 id="g-{{.Name | slug}}">{{.Name}}</h2>
+  <section class="group" aria-labelledby="g-{{if $.TabsOn}}{{$p.ID}}-{{end}}{{.Name | slug}}">
+    <h2 id="g-{{if $.TabsOn}}{{$p.ID}}-{{end}}{{.Name | slug}}">{{.Name}}</h2>
     <ul class="grid">
     {{range .Services}}
-      <li class="card" data-search="{{.Name}} {{.Description}} {{.Host}} {{.Group}}">
+      {{- /* RIVE CARD ANIMATION SLOT: a card with a .riv animation (set in Edit mode, ✨) gets
+           data-rive / data-rive-trigger; motion.js adds the canvas. Cards without one get nothing. */}}
+      <li class="card{{if .Custom}} is-custom{{end}}" data-search="{{.Name}} {{.Description}} {{if .Custom}}{{.Domain}} {{.URL}}{{else}}{{.Host}}{{end}} {{.Group}}"
+        {{- with index $.RiveCards .Host}} data-rive="{{.URL}}" data-rive-loop="{{.Loop}}" data-rive-state="{{.State}}"{{end}}>
+        <!-- RIVE CARD ANIMATION SLOT -->
         <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">
           <span class="icon" data-letter="{{initial .Name}}">
             {{with iconURL .Icon}}<img src="{{.}}" alt="" loading="lazy" width="40" height="40">{{end}}
@@ -263,7 +1025,7 @@
           <span class="text">
             <span class="name">{{.Name}}</span>
             {{if .Description}}<span class="desc">{{.Description}}</span>{{end}}
-            <span class="host">{{.Host}}</span>
+            <span class="host">{{if .Custom}}{{.Domain}}{{else}}{{.Host}}{{end}}</span>
           </span>
         </a>
       </li>
@@ -271,18 +1033,31 @@
     </ul>
   </section>
 {{else}}
+  {{- if $.TabsOn}}
+  <div class="empty tab-empty" data-role="tab-empty">
+    <h2>Nothing on this tab yet</h2>
+    <p>{{if $.SignedIn}}Click <strong>Edit</strong>, open this tab and use a card’s <strong>Tab</strong> menu to move cards here, or add a card while this tab is open.
+    {{- else}}Sign in with <strong>Edit</strong> to move cards to this tab or add new ones.{{end}}</p>
+  </div>
+  {{- else}}
   <div class="empty">
     <h2>No services yet</h2>
     <p>Outpost Hub lists the sites your Caddy server proxies.
     Make sure Caddy’s admin API is reachable, or add services with a
-    <code>url</code> in <code>{{.ConfigPath}}</code>.</p>
+    <code>url</code> in <code>{{$.ConfigPath}}</code>.</p>
   </div>
+  {{- end}}
+{{end}}
+{{- if $.TabsOn}}
+  </section>
+{{- end}}
 {{end}}
   <p id="no-match" class="empty" hidden>No services match your search.</p>
 </main>
 
 <footer class="foot">
   {{.Total}} service{{if ne .Total 1}}s{{end}} · Outpost Hub {{.Version}}
+  {{- if or .Rive .Snow}}<span id="motion-control" class="motion-control"> · <button id="motion-toggle" class="foot-btn" type="button">Animations: On</button></span>{{end}}
 </footer>
 </body>
 </html>

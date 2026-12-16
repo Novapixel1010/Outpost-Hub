@@ -1,0 +1,6 @@
+{
+  "name": "Default",
+  "description": "Clean blue and white, with a dark mode.",
+  "snow": false,
+  "swatch": ["#f4f6fa", "#3f6fd8", "#11151d"]
+}

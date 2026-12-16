@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -31,7 +32,23 @@ type Item struct {
 	Discovered bool `json:"discovered"`
 	// Hidden is set only in the editor view (see BuildEditor).
 	Hidden bool `json:"hidden,omitempty"`
-	order  int
+	// The card's Rive animation, the same for services and custom cards
+	// (see config.CardRive): the .riv reference, the card's own playback
+	// mode ("" follows the theme), whether it's on, and the state machine.
+	RiveAsset   string `json:"rive_asset,omitempty"`
+	RiveLoop    string `json:"rive_loop,omitempty"`
+	RiveEnabled bool   `json:"rive_enabled"`
+	RiveState   string `json:"rive_state,omitempty"`
+	// Custom marks a link card added in Edit mode; its Host is
+	// "custom/<id>" (see config.CustomCardKey) and Domain is the host
+	// name of its URL, shown on the card instead.
+	Custom bool   `json:"custom,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Domain string `json:"domain,omitempty"`
+	// Tab is the id of the tab the card is shown on, while the Tabs
+	// add-on is on (see config.Tabs.Resolve); "" otherwise.
+	Tab   string `json:"tab,omitempty"`
+	order int
 }
 
 // Group is a titled set of cards.
@@ -48,6 +65,19 @@ type Dashboard struct {
 	Built  time.Time `json:"built"`
 	// Warning describes a discovery failure; stale results may still be shown.
 	Warning string `json:"warning,omitempty"`
+	// Tabs is set while the Tabs add-on is on: every tab in order, each
+	// with the groups and cards on it. Groups still holds every card.
+	Tabs []TabView `json:"tabs,omitempty"`
+}
+
+// TabView is one tab of the dashboard and the cards on it, grouped as in
+// Dashboard.Groups.
+type TabView struct {
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	System bool    `json:"system"`
+	Count  int     `json:"count"`
+	Groups []Group `json:"groups"`
 }
 
 // Build combines discovery results with cfg.
@@ -68,6 +98,24 @@ func Build(cfg config.Config, hosts []caddy.Host, discoveryErr error) Dashboard 
 			continue
 		}
 		items[host] = apply(Item{Host: host}, ov, defaultGroup)
+	}
+	// Custom cards sit alongside; their keys can't clash with host names.
+	for id, c := range cfg.CustomCards {
+		if c.Hidden {
+			continue
+		}
+		items[config.CustomCardKey(id)] = customItem(id, c, defaultGroup)
+	}
+
+	if cfg.Tabs.Enabled {
+		for key, it := range items {
+			if it.Custom {
+				it.Tab = cfg.Tabs.Resolve(cfg.CustomCards[it.ID].Tab)
+			} else {
+				it.Tab = cfg.Tabs.Resolve(cfg.Services[key].Tab)
+			}
+			items[key] = it
+		}
 	}
 
 	byGroup := map[string][]Item{}
@@ -92,7 +140,32 @@ func Build(cfg config.Config, hosts []caddy.Host, discoveryErr error) Dashboard 
 	if discoveryErr != nil {
 		d.Warning = discoveryErr.Error()
 	}
+	if cfg.Tabs.Enabled {
+		d.Tabs = tabViews(cfg.Tabs, d.Groups)
+	}
 	return d
+}
+
+// tabViews splits groups by tab, keeping the order of groups and cards.
+func tabViews(tabs config.Tabs, groups []Group) []TabView {
+	out := make([]TabView, 0, len(tabs.List))
+	for _, t := range tabs.List {
+		v := TabView{ID: t.ID, Name: t.Name, System: t.System, Groups: []Group{}}
+		for _, g := range groups {
+			var svcs []Item
+			for _, it := range g.Services {
+				if it.Tab == t.ID {
+					svcs = append(svcs, it)
+				}
+			}
+			if len(svcs) > 0 {
+				v.Groups = append(v.Groups, Group{Name: g.Name, Services: svcs})
+				v.Count += len(svcs)
+			}
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func apply(it Item, ov config.Service, defaultGroup string) Item {
@@ -101,11 +174,41 @@ func apply(it Item, ov config.Service, defaultGroup string) Item {
 	it.Icon = ov.Icon
 	it.IconRef = ov.Icon
 	it.Description = ov.Description
+	it.setRive(ov.Rive())
 	it.order = ov.Order
 	if ov.URL != "" {
 		it.URL = ov.URL
 	}
 	return it
+}
+
+func customItem(id string, c config.CustomCard, defaultGroup string) Item {
+	it := Item{
+		Host:        config.CustomCardKey(id),
+		Name:        c.Title,
+		URL:         c.URL,
+		Group:       firstNonEmpty(strings.TrimSpace(c.Group), defaultGroup),
+		Icon:        c.Icon,
+		IconRef:     c.Icon,
+		Description: c.Description,
+		Custom:      true,
+		ID:          id,
+		order:       c.Order,
+	}
+	it.setRive(c.Rive())
+	if u, err := url.Parse(c.URL); err == nil {
+		it.Domain = u.Hostname()
+	}
+	return it
+}
+
+func (it *Item) setRive(r config.CardRive) {
+	it.RiveAsset, it.RiveLoop, it.RiveEnabled, it.RiveState = r.Asset, r.Loop, !r.Disabled, r.State
+}
+
+// CardRive returns the item's animation settings.
+func (it Item) CardRive() config.CardRive {
+	return config.CardRive{Asset: it.RiveAsset, Loop: it.RiveLoop, Disabled: !it.RiveEnabled, State: it.RiveState}
 }
 
 // orderGroups puts configured groups first in the given order, then the
@@ -168,6 +271,9 @@ type Aggregator struct {
 	Discoverer Discoverer
 	// Icons validates uploaded icon references; nil disables icon changes.
 	Icons IconChecker
+	// RiveOK reports whether a card animation reference names an existing
+	// .riv file; nil disables card animation changes.
+	RiveOK func(ref string) bool
 }
 
 // Dashboard returns the current dashboard.

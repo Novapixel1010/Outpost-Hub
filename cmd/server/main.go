@@ -147,6 +147,9 @@ func run(args []string) error {
 		}
 	})
 
+	// The Big Screen's background work (the daily Tandoor pull).
+	go srv.Run(ctx)
+
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort(opts.addr, strconv.Itoa(opts.port)),
 		Handler:           srv,
@@ -156,6 +159,8 @@ func run(args []string) error {
 		IdleTimeout:       2 * time.Minute,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
+	// Shutdown waits for open requests: end the wall displays' streams.
+	httpSrv.RegisterOnShutdown(srv.Shutdown)
 	ln, err := net.Listen("tcp", httpSrv.Addr)
 	if err != nil {
 		return err

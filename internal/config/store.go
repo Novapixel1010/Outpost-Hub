@@ -304,6 +304,15 @@ refresh_seconds = 30
 # group = "Media"
 # icon = "plex"
 # description = "Movies & TV Shows"
+# # Optional Rive card animation, usually picked in Edit mode (✨). Plays
+# # only while Rive is enabled (Admin panel → Theme). A built-in file, or
+# # "custom:<file>.riv" for one uploaded to the data folder's rive/ folder:
+# rive_asset = "movie-watcher.riv"
+# # How it plays: leave out to follow Admin panel → Theme → Card animation
+# # playback, or visible (while on screen), hover, focus or always:
+# rive_loop = "visible"
+# # rive_disabled = true   # keep the settings but don't play it
+# # rive_state = "card"    # the state machine to play
 #
 # Hide a host from the dashboard:
 # [services."caddy-internal.home.arpa"]

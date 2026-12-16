@@ -1,0 +1,429 @@
+/* The /big-screen Home Map: floor plans inked onto aged parchment.
+   The wall's own theme stays on the card and the dock button; only the
+   opened map is parchment. Choreography after the-burrow's wall map (MIT). */
+
+/* ---- On the wall ---------------------------------------------------------- */
+.bs-map-open svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.bs-map-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 1.4vw, 26px);
+  margin: 4px clamp(12px, 1.2vw, 24px) clamp(14px, 1.2vw, 24px);
+  padding: clamp(10px, 1vw, 18px);
+  border: 1px solid var(--bs-line);
+  border-radius: calc(var(--bs-radius) - 8px);
+  background: var(--bs-glass);
+  color: var(--bs-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bs-map-card:hover, .bs-map-card:focus-visible { background: var(--bs-glass-strong); }
+.bs-map-card:focus-visible { outline: 3px solid var(--bs-amber); outline-offset: 2px; }
+.bs-map-thumb {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: clamp(96px, 9vw, 180px);
+  aspect-ratio: 4 / 3;
+  border-radius: 12px;
+  color: var(--bs-faint);
+  overflow: hidden;
+}
+.bs-map-thumb.has-plan {
+  background: radial-gradient(ellipse at 50% 45%, #efdcb0, #d9bd85 80%, #c9a76c);
+  box-shadow: inset 0 0 18px rgba(90, 58, 20, 0.45);
+}
+.bs-map-thumb img { width: 92%; height: 92%; object-fit: contain; opacity: 0.85; }
+.bs-map-card-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bs-map-card-text b { font-size: clamp(18px, 1.4vw, 28px); font-weight: 600; }
+.bs-map-card-text span { color: var(--bs-muted); font-size: clamp(14px, 1vw, 20px); }
+
+/* ---- The sheet ------------------------------------------------------------- */
+.bs-hmap {
+  --hm-paper: #e9d6ac;
+  --hm-paper-2: #dcc18b;
+  --hm-paper-edge: #b48a4c;
+  --hm-ink: #3b2412;
+  --hm-ink-soft: rgba(59, 36, 18, 0.72);
+  --hm-ink-faint: rgba(59, 36, 18, 0.45);
+  --hm-wash: rgba(120, 78, 30, 0.08);
+  --hm-flame: #f2a23a;
+  --hm-flame-2: #ffe1a0;
+  --hm-red: #8b2a17;
+  --hm-hand: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --hm-ease: cubic-bezier(0.2, 0.8, 0.3, 1);
+  position: fixed;
+  inset: 0;
+  z-index: 13;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: clamp(10px, 2vw, 40px);
+  background: rgba(10, 7, 4, 0.82);
+  color: var(--hm-ink);
+  font-family: var(--hm-hand);
+  perspective: 2400px;
+}
+.bs-hmap[hidden] { display: none; }
+body.bs-hmap-open { overflow: hidden; }
+
+.bs-hmap-sheet {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  max-width: 2400px;
+  display: grid;
+  grid-template-columns: minmax(300px, 25%) minmax(0, 1fr);
+  transform-style: preserve-3d;
+}
+
+/* Parchment: two warm washes, stained edges, and a fibre noise. */
+.bs-hmap-panel,
+.bs-hmap-floor {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--hm-paper);
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .22 0 0 0 0 .08 0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E"),
+    radial-gradient(ellipse at 30% 20%, rgba(255, 246, 220, 0.55), transparent 55%),
+    radial-gradient(ellipse at 75% 85%, rgba(150, 100, 40, 0.18), transparent 60%),
+    radial-gradient(ellipse at center, var(--hm-paper) 40%, var(--hm-paper-2) 85%, var(--hm-paper-edge));
+  box-shadow: inset 0 0 60px rgba(110, 70, 25, 0.45), inset 0 0 6px rgba(80, 50, 15, 0.5), 0 30px 80px rgba(0, 0, 0, 0.55);
+  backface-visibility: hidden;
+}
+.bs-hmap-panel {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(10px, 1.2vh, 22px);
+  padding: clamp(16px, 1.6vw, 34px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  border-radius: 6px 0 0 6px;
+  transform-origin: right center;
+}
+/* A fold line between the panels. */
+.bs-hmap-panel::after {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0; right: 0;
+  width: 14px;
+  background: linear-gradient(90deg, transparent, rgba(90, 55, 20, 0.22));
+  pointer-events: none;
+}
+
+/* ---- Cartouche --------------------------------------------------------------- */
+.bs-hmap-cart {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: clamp(18px, 1.8vw, 34px) clamp(14px, 1.2vw, 26px);
+  text-align: center;
+}
+.bs-hmap-frame { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.bs-hmap-flourish { position: relative; width: min(60%, 200px); height: auto; margin: 2px 0 6px; overflow: visible; }
+.bs-hmap-flourish path { fill: none; stroke: var(--hm-ink); stroke-linecap: round; }
+.bs-hmap-frame path { fill: none; stroke: var(--hm-ink); stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.bs-hmap-cart p, .bs-hmap-cart h2 { position: relative; margin: 0; }
+.bs-hmap-l1 { font-size: clamp(12px, 0.85vw, 17px); letter-spacing: 0.32em; color: var(--hm-ink-soft); }
+.bs-hmap-l2 {
+  font-size: clamp(28px, 2.5vw, 54px);
+  font-weight: 600;
+  font-style: italic;
+  line-height: 1.05;
+}
+.bs-hmap-l3 { font-size: clamp(14px, 1vw, 20px); font-style: italic; color: var(--hm-ink-soft); }
+.bs-hmap-wd { display: inline-block; white-space: nowrap; }
+.bs-hmap-ch { display: inline-block; white-space: pre; }
+
+/* ---- Buttons in ink ----------------------------------------------------------- */
+.bs-hmap button { font-family: var(--hm-hand); color: var(--hm-ink); cursor: pointer; }
+.bs-hmap-replay, .bs-hmap-close, .bs-hmap-edit, .bs-hmap-btn, .bs-hmap-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 18px;
+  border: 1.5px solid var(--hm-ink-soft);
+  border-radius: 999px;
+  background: rgba(255, 245, 220, 0.35);
+  font-size: clamp(15px, 1vw, 20px);
+  font-style: italic;
+}
+.bs-hmap-replay { position: relative; margin-top: 14px; }
+.bs-hmap-replay svg, .bs-hmap-close svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.bs-hmap button:hover { background: rgba(255, 245, 220, 0.7); }
+.bs-hmap button:focus-visible, .bs-hmap input:focus-visible { outline: 3px solid var(--hm-red); outline-offset: 2px; }
+.bs-hmap button:disabled { opacity: 0.55; cursor: progress; }
+.bs-hmap-close { align-self: flex-start; margin-top: auto; }
+
+/* ---- The key ---------------------------------------------------------------------- */
+.bs-hmap-key h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 0 0 8px;
+  padding-bottom: 6px;
+  border-bottom: 1.5px solid var(--hm-ink-faint);
+  font-size: clamp(15px, 1.1vw, 22px);
+  letter-spacing: 0.24em;
+}
+.bs-hmap-key h3 em { font-size: 0.72em; letter-spacing: 0.02em; color: var(--hm-ink-soft); font-weight: 400; }
+.bs-hmap-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.bs-hmap-rows li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  font-size: clamp(15px, 1.05vw, 21px);
+  font-style: italic;
+}
+.bs-hmap-g { flex: none; display: grid; place-items: center; width: 38px; height: 38px; }
+.bs-hmap-g svg { width: 100%; height: 100%; }
+.bs-hmap-dogs-row .bs-hmap-edit { margin-left: auto; font-style: normal; font-weight: 600; }
+.bs-hmap-edit[aria-pressed="true"] { background: var(--hm-ink); color: var(--hm-paper); border-color: var(--hm-ink); }
+.bs-hmap-edit[aria-pressed="true"]:hover { background: #4d311b; }
+
+/* ---- Glyphs ------------------------------------------------------------------------- */
+.bs-glyph-candle .halo { fill: rgba(242, 162, 58, 0.22); }
+.bs-glyph-candle .dish { fill: none; stroke: var(--hm-ink); stroke-width: 2.6; }
+.bs-glyph-candle .stick { fill: rgba(255, 248, 230, 0.85); stroke: var(--hm-ink); stroke-width: 2.6; }
+.bs-glyph-candle .line { fill: none; stroke: var(--hm-ink); stroke-width: 2.6; stroke-linecap: round; }
+.bs-glyph-candle .rays { stroke: var(--hm-flame); }
+.bs-glyph-candle .flame { fill: var(--hm-flame); stroke: #9b4a10; stroke-width: 1.6; transform-box: fill-box; transform-origin: 50% 100%; }
+.bs-glyph-prints path, .bs-glyph-prints circle { fill: var(--hm-ink); }
+.bs-glyph-media rect, .bs-glyph-media path, .bs-glyph-media circle { fill: none; stroke: var(--hm-ink); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.bs-glyph-media .bell { fill: rgba(255, 248, 230, 0.8); }
+
+/* ---- Editing ------------------------------------------------------------------------- */
+.bs-hmap-editor { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1.5px dashed var(--hm-ink-faint); border-radius: 10px; }
+.bs-hmap-editor[hidden], .bs-hmap-form[hidden], .bs-hmap-hint[hidden] { display: none; }
+.bs-hmap-hint { margin: 0; font-style: italic; font-size: clamp(14px, 0.95vw, 19px); }
+.bs-hmap-form { display: flex; flex-direction: column; gap: 10px; }
+.bs-hmap-field { display: flex; flex-direction: column; gap: 4px; font-size: clamp(14px, 0.9vw, 18px); }
+.bs-hmap-field i { color: var(--hm-ink-soft); }
+.bs-hmap input[type="text"], .bs-hmap input[type="password"] {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1.5px solid var(--hm-ink-soft);
+  border-radius: 8px;
+  background: rgba(255, 250, 235, 0.75);
+  color: var(--hm-ink);
+  font: inherit;
+  font-size: 17px;
+}
+.bs-hmap-light[hidden] { display: none; }
+.bs-hmap select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1.5px solid var(--hm-ink-soft);
+  border-radius: 8px;
+  background: rgba(255, 250, 235, 0.75);
+  color: var(--hm-ink);
+  font: inherit;
+  font-size: 16px;
+}
+.bs-hmap select:focus-visible { outline: 3px solid var(--hm-red); outline-offset: 2px; }
+.bs-hmap-light-msg { margin: 4px 0 0; min-height: 0; font-style: italic; font-size: clamp(13px, 0.85vw, 17px); color: var(--hm-ink-soft); }
+.bs-hmap-light-msg:empty { display: none; }
+.bs-hmap-light-msg.is-bad { color: var(--hm-red); }
+.bs-hmap-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; }
+.bs-hmap-kinds legend { padding: 0 0 4px; font-size: clamp(14px, 0.9vw, 18px); }
+.bs-hmap-kinds label { position: relative; display: inline-flex; }
+.bs-hmap-kinds input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.bs-hmap-kinds span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1.5px solid var(--hm-ink-soft);
+  border-radius: 999px;
+  font-size: 16px;
+}
+.bs-hmap-kinds input:checked + span { background: var(--hm-ink); color: var(--hm-paper); }
+.bs-hmap-kinds input:focus-visible + span { outline: 3px solid var(--hm-red); outline-offset: 2px; }
+.bs-hmap-form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.bs-hmap-btn.is-primary { background: var(--hm-ink); color: var(--hm-paper); border-color: var(--hm-ink); font-style: normal; }
+.bs-hmap .bs-hmap-btn.is-primary:hover { background: #4d311b; }
+.bs-hmap-btn.is-danger { color: var(--hm-red); border-color: var(--hm-red); }
+.bs-hmap-status { margin: 0; min-height: 1.3em; font-style: italic; font-size: clamp(14px, 0.95vw, 19px); }
+.bs-hmap-status.is-bad { color: var(--hm-red); }
+
+/* ---- Floors --------------------------------------------------------------------------- */
+.bs-hmap-floors {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  transform-style: preserve-3d;
+}
+.bs-hmap-floors.is-single { display: flex; flex-direction: column; }
+.bs-hmap-floors.is-single > .bs-hmap-floor { flex: 1; }
+.bs-hmap-floors.is-single > .bs-hmap-switch { flex: none; }
+.bs-hmap-floor {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(12px, 1.4vw, 30px);
+  transform-origin: left center;
+}
+.bs-hmap-floor.is-last { border-radius: 0 6px 6px 0; transform-origin: left center; }
+.bs-hmap-floors > .bs-hmap-floor:last-child { border-radius: 0 6px 6px 0; }
+.bs-hmap-floors > .bs-hmap-floor + .bs-hmap-floor::before {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0; left: 0;
+  width: 14px;
+  background: linear-gradient(90deg, rgba(90, 55, 20, 0.22), transparent);
+  pointer-events: none;
+}
+.bs-hmap-fhead {
+  margin: 0 0 8px;
+  text-align: center;
+  font-size: clamp(16px, 1.3vw, 28px);
+  letter-spacing: 0.28em;
+  font-weight: 600;
+}
+.bs-hmap-floor-body { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; }
+.bs-hmap-plan { position: relative; touch-action: none; }
+.bs-hmap-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  color: var(--hm-ink);
+  /* Ink, whatever colours the drawing was made in. */
+  filter: sepia(0.85) saturate(1.4);
+  mix-blend-mode: multiply;
+  opacity: 0.86;
+  pointer-events: none;
+}
+.bs-hmap-floor-missing { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; font-style: italic; }
+
+.bs-hmap-switch {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px;
+  background: var(--hm-paper-2);
+  box-shadow: inset 0 0 30px rgba(110, 70, 25, 0.35);
+}
+.bs-hmap-switch-btn[aria-pressed="true"] { background: var(--hm-ink); color: var(--hm-paper); font-style: normal; }
+
+.bs-hmap-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; text-align: center; font-style: italic; padding: 40px; font-size: clamp(16px, 1.2vw, 24px); }
+.bs-hmap-empty p { margin: 0; max-width: 34em; }
+.bs-hmap-empty-title { font-size: 1.4em; font-weight: 600; }
+
+/* ---- Pins -------------------------------------------------------------------------------- */
+.bs-pin {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 64px;
+  min-height: 64px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  transform: translate(-50%, -50%);
+}
+button.bs-pin { cursor: pointer; }
+.bs-hmap .bs-pin:hover { background: rgba(255, 245, 220, 0.35); }
+.bs-pin svg { width: 46px; height: 46px; flex: none; margin-top: 9px; filter: drop-shadow(0 1px 0 rgba(255, 245, 220, 0.6)); }
+.bs-pin.is-presence svg, .bs-pin.is-media svg { width: 40px; height: 40px; margin-top: 12px; }
+.bs-pin-label {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-top: -6px;
+  max-width: 180px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: clamp(12px, 0.85vw, 17px);
+  font-style: italic;
+  color: var(--hm-ink);
+  text-shadow: 0 0 3px var(--hm-paper), 0 0 6px var(--hm-paper);
+  pointer-events: none;
+}
+.bs-pin.is-lit .flame { animation: bs-hm-flicker 2.6s ease-in-out infinite; }
+.bs-pin.is-lit .halo { animation: bs-hm-glow 3.4s ease-in-out infinite; }
+
+.bs-hmap-sheet.is-editing .bs-hmap-plan { cursor: crosshair; outline: 1.5px dashed var(--hm-ink-faint); outline-offset: 6px; }
+.bs-hmap-sheet.is-editing .bs-pin { cursor: grab; }
+.bs-hmap-sheet.is-editing .bs-pin.is-dragging { cursor: grabbing; z-index: 3; }
+.bs-pin.is-selected { z-index: 2; background: rgba(255, 245, 220, 0.55); box-shadow: 0 0 0 2px var(--hm-red); }
+
+@keyframes bs-hm-flicker {
+  0%, 100% { transform: scale(1, 1) rotate(0); }
+  25% { transform: scale(0.94, 1.06) rotate(-2deg); }
+  50% { transform: scale(1.04, 0.95) rotate(1.5deg); }
+  75% { transform: scale(0.97, 1.03) rotate(-1deg); }
+}
+@keyframes bs-hm-glow { 0%, 100% { opacity: 0.8; } 50% { opacity: 1; } }
+
+/* ---- The ink ------------------------------------------------------------------------------- */
+/* data-ink="in" plays the drawing; "rest" shows it finished; "out" wipes it. */
+.bs-hmap-sheet[data-ink="in"] .bs-hmap-panel { animation: bs-hm-unfold-l 0.8s var(--hm-ease) both; }
+.bs-hmap-sheet[data-ink="in"] .bs-hmap-floor { animation: bs-hm-settle 0.8s var(--hm-ease) both; }
+.bs-hmap-sheet[data-ink="in"] .bs-hmap-floors:not(.is-single) .bs-hmap-floor.is-last { animation-name: bs-hm-unfold-r; }
+.bs-hmap-sheet[data-ink="in"] .bs-hmap-inkd,
+.bs-hmap-sheet[data-ink="in"] .bs-ink {
+  stroke-dasharray: 1 1.02;
+  animation: bs-hm-draw var(--dur, 0.6s) ease-out var(--d, 0s) both;
+}
+/* Filled shapes take their fill after the outline. */
+.bs-hmap-sheet[data-ink="in"] .bs-hmap-art.is-inking .bs-ink { fill-opacity: 0; animation-name: bs-hm-draw, bs-hm-fill; animation-duration: var(--dur, 0.6s), 0.5s; animation-delay: var(--d, 0s), 1.95s; animation-timing-function: ease-out; animation-fill-mode: both; }
+.bs-hmap-sheet[data-ink="in"] .bs-ink-word { animation: bs-hm-fade 0.5s ease-out var(--d, 0s) both; }
+.bs-hmap-sheet[data-ink="in"] .bs-hmap-ch { animation: bs-hm-write 0.35s ease-out var(--d, 0s) both; }
+.bs-hmap-sheet[data-ink="in"] .bs-hmap-late { animation: bs-hm-fade 0.4s ease-out var(--d, 0s) both; }
+.bs-hmap-sheet[data-ink="in"] .bs-pin.is-pop { animation: bs-hm-pop 0.45s var(--hm-ease) var(--d, 0s) both; }
+
+.bs-hmap-sheet[data-ink="out"] .bs-hmap-inkd,
+.bs-hmap-sheet[data-ink="out"] .bs-hmap-art { animation: bs-hm-fade-out 0.45s ease-in both; }
+.bs-hmap-sheet[data-ink="out"] .bs-hmap-panel,
+.bs-hmap-sheet[data-ink="out"] .bs-hmap-floor { animation: bs-hm-fade-out 0.25s ease-in 0.25s both; }
+.bs-hmap-sheet[data-ink="out"] .bs-pin { animation: bs-hm-fade-out 0.3s ease-in both; }
+
+@keyframes bs-hm-unfold-l { from { transform: rotateY(96deg); opacity: 0.2; } to { transform: none; opacity: 1; } }
+@keyframes bs-hm-unfold-r { from { transform: rotateY(-96deg); opacity: 0.2; } to { transform: none; opacity: 1; } }
+@keyframes bs-hm-settle { from { transform: scale(0.94); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes bs-hm-draw { from { stroke-dashoffset: 1; opacity: 0; } 15% { opacity: 1; } to { stroke-dashoffset: 0; opacity: 1; } }
+@keyframes bs-hm-fill { from { fill-opacity: 0; } to { fill-opacity: 1; } }
+@keyframes bs-hm-write { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes bs-hm-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes bs-hm-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes bs-hm-pop { from { opacity: 0; transform: translate(-50%, -50%) scale(0.3); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+
+/* ---- Smaller screens ------------------------------------------------------------------------- */
+@media (max-width: 999px) {
+  .bs-hmap { padding: 0; overflow-y: auto; perspective: none; }
+  .bs-hmap-sheet { display: flex; flex-direction: column; flex: none; width: 100%; min-height: 100%; }
+  .bs-hmap-panel { overflow: visible; border-radius: 0; transform-origin: center top; }
+  .bs-hmap-panel::after { display: none; }
+  .bs-hmap-floors { flex: none; height: max(420px, 78vh); }
+  .bs-hmap-floor, .bs-hmap-floors > .bs-hmap-floor:last-child { border-radius: 0; }
+  .bs-hmap-close { margin-top: 0; }
+  .bs-pin { width: 52px; min-height: 52px; }
+  .bs-pin svg { width: 36px; height: 36px; margin-top: 8px; }
+  .bs-pin.is-presence svg, .bs-pin.is-media svg { width: 32px; height: 32px; margin-top: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bs-hmap *, .bs-hmap *::before, .bs-hmap *::after { animation: none !important; transition: none !important; }
+}
