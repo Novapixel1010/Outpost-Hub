@@ -187,6 +187,30 @@
   </div>
 </div>
 
+<div class="bs-sheet np-recipesheet" id="np-recipe" role="dialog" aria-modal="true" aria-labelledby="np-recipe-title" hidden>
+  <div class="bs-sheet-card">
+    <header class="bs-sheet-head np-recipe-head">
+      <div class="np-recipe-titles">
+        <p class="np-recipe-kicker">Tonight’s supper</p>
+        <h2 class="np-recipe-title" id="np-recipe-title"></h2>
+        <p class="np-recipe-meta" id="np-recipe-meta"></p>
+      </div>
+      <button type="button" class="bs-sheet-close np-recipe-close" id="np-recipe-close" aria-label="Close the recipe">✕ Close</button>
+    </header>
+    <div class="np-recipe-tabs" id="np-recipe-tabs" role="tablist" aria-label="Tonight’s recipes" hidden></div>
+    <div class="np-recipe-body" id="np-recipe-body" tabindex="-1">
+      <section class="np-recipe-part" aria-labelledby="np-recipe-ings-head">
+        <h3 class="np-recipe-sub" id="np-recipe-ings-head">Ingredients <small>tap one to tick it off</small></h3>
+        <ul class="np-recipe-ings" id="np-recipe-ings"></ul>
+      </section>
+      <section class="np-recipe-part" aria-labelledby="np-recipe-steps-head">
+        <h3 class="np-recipe-sub" id="np-recipe-steps-head">Steps</h3>
+        <ol class="np-recipe-steps" id="np-recipe-steps"></ol>
+      </section>
+    </div>
+  </div>
+</div>
+
 <div class="bs-sheet np-timersheet" id="bs-timers" role="dialog" aria-modal="true" aria-labelledby="bs-timers-title" hidden>
   <div class="bs-sheet-card">
     <header class="bs-sheet-head">

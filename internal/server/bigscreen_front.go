@@ -12,6 +12,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/bigscreen"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/store"
+	"github.com/novapixel1010/outpost-hub/internal/tandoor"
 	"github.com/novapixel1010/outpost-hub/internal/weather"
 )
 
@@ -61,19 +62,24 @@ func (c *weatherCache) get(ctx context.Context, b config.BigScreen) (weather.Now
 	return n, err
 }
 
-// frontSupper is tonight's supper as the wall gets it.
+// frontSupper is tonight's supper as the wall gets it. Recipes are
+// Tandoor's cached recipes for it (ingredients and steps), when it has
+// any; the wall opens them from the meal's name.
 type frontSupper struct {
-	Text     string `json:"text"`
-	Planned  bool   `json:"planned"`
-	Override bool   `json:"override"`
+	Text     string           `json:"text"`
+	Planned  bool             `json:"planned"`
+	Override bool             `json:"override"`
+	Source   string           `json:"source"` // override, tandoor, weekly or none
+	Recipes  []tandoor.Recipe `json:"recipes"`
 }
 
 func supperOf(b config.BigScreen, now time.Time) frontSupper {
-	meal, over := b.TonightSupper(now)
-	if meal == "" {
-		return frontSupper{Text: config.NoSupperText}
+	sup := b.TonightSupper(now)
+	rs := supperRecipes(b, sup)
+	if rs == nil {
+		rs = []tandoor.Recipe{}
 	}
-	return frontSupper{Text: meal, Planned: true, Override: over}
+	return frontSupper{Text: sup.Text, Planned: sup.Planned(), Override: sup.Source == config.SupperFromOverride, Source: sup.Source, Recipes: rs}
 }
 
 // countdownEvents lists the calendar's events from today on that carry a
@@ -240,6 +246,10 @@ func frontSettings(b config.BigScreen) map[string]any {
 		"weather_lon":            b.WeatherLon,
 		"weather_unit":           firstNonEmpty(b.WeatherUnit, config.WeatherFahrenheit),
 		"today":                  time.Now().Format(config.DateLayout),
+		"tandoor_url":            b.TandoorURL,
+		"tandoor_token_set":      b.TandoorToken != "",
+		"tandoor_meal_type":      b.TandoorMealType,
+		"default_tandoor_meal":   config.DefaultTandoorMealType,
 	}
 }
 
@@ -257,6 +267,9 @@ type frontInput struct {
 	WeatherLat         *float64           `json:"weather_lat"`
 	WeatherLon         *float64           `json:"weather_lon"`
 	WeatherUnit        *string            `json:"weather_unit"`
+	TandoorURL         *string            `json:"tandoor_url"`
+	TandoorToken       *string            `json:"tandoor_token"` // "" removes it
+	TandoorMealType    *string            `json:"tandoor_meal_type"`
 }
 
 func (in frontInput) apply(b *config.BigScreen) error {
@@ -317,6 +330,9 @@ func (in frontInput) apply(b *config.BigScreen) error {
 		}
 		b.SupperWeek = w
 	}
+	if err := in.applyTandoor(b); err != nil {
+		return err
+	}
 	if in.CountdownMode != nil {
 		switch m := strings.ToLower(strings.TrimSpace(*in.CountdownMode)); m {
 		case "", config.CountdownAuto:
@@ -346,6 +362,45 @@ func (in frontInput) apply(b *config.BigScreen) error {
 	if b.WeatherLocation == "" && in.WeatherLocation != nil {
 		// Clearing the place clears the spot.
 		b.WeatherLat, b.WeatherLon = 0, 0
+	}
+	return nil
+}
+
+// applyTandoor saves Tandoor's address, token and meal type. A change to
+// any of them empties the cache, so the next pull starts afresh.
+func (in frontInput) applyTandoor(b *config.BigScreen) error {
+	before := [3]string{b.TandoorURL, b.TandoorToken, b.TandoorMealType}
+	if in.TandoorURL != nil {
+		v := strings.TrimSpace(*in.TandoorURL)
+		if v != "" {
+			base, err := tandoor.NormalizeURL(v)
+			if err != nil {
+				return err
+			}
+			if v, err = config.CleanServiceURL("the Tandoor address", base); err != nil {
+				return err
+			}
+			b.TandoorURL = v
+		} else {
+			b.TandoorURL = ""
+		}
+	}
+	if in.TandoorToken != nil {
+		v, err := config.CleanBigScreenSecret("the Tandoor token", *in.TandoorToken)
+		if err != nil {
+			return err
+		}
+		b.TandoorToken = v
+	}
+	if in.TandoorMealType != nil {
+		v, err := config.CleanLine("the Tandoor meal type", *in.TandoorMealType, config.MaxTandoorMealTypeLen)
+		if err != nil {
+			return err
+		}
+		b.TandoorMealType = v
+	}
+	if before != [3]string{b.TandoorURL, b.TandoorToken, b.TandoorMealType} {
+		b.TandoorCachedDate, b.TandoorCachedSupper, b.TandoorCachedRecipes = "", "", ""
 	}
 	return nil
 }

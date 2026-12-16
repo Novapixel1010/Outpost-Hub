@@ -2248,7 +2248,7 @@
         .finally(function () { bcalLoad.disabled = false; });
     }
     bcalLoad.addEventListener("click", loadBcalCals);
-    var tokens = { donetick_token: "Donetick API token", beaconcal_token: "BeaconCal API key", immich_token: "Immich API key", ha_token: "Home Assistant token" };
+    var tokens = { donetick_token: "Donetick API token", beaconcal_token: "BeaconCal API key", immich_token: "Immich API key", ha_token: "Home Assistant token", tandoor_token: "Tandoor API token" };
 
     function say(msg) { status.textContent = msg; if (msg) reveal(status); }
     function fail(msg) { error.textContent = msg; error.hidden = !msg; if (msg) reveal(error); }
@@ -2427,6 +2427,52 @@
       f.supper_override_date.value = today || (d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"));
       f.supper_override_text.focus();
     });
+    // Tandoor: the cache's state, and Force Pull.
+    var tdPull = form.querySelector('[data-role="big-tandoor-pull"]');
+    var tdStatus = form.querySelector('[data-role="big-tandoor-status"]');
+    function tdSay(msg, bad) {
+      tdStatus.textContent = msg || "";
+      tdStatus.classList.toggle("is-bad", !!bad);
+    }
+    function showTandoor(d) {
+      var st = d.tandoor || {};
+      if (!d.tandoor_url || !d.tandoor_token_set) { tdSay(""); return; }
+      if (st.error) { tdSay("Last pull failed: " + st.error, true); return; }
+      if (!st.date) { tdSay("Not pulled yet: it pulls within a few minutes, or tap Force Pull."); return; }
+      var when = st.today ? "today" : st.date;
+      if (!st.supper) { tdSay("Pulled " + when + ": no meal planned in Tandoor."); return; }
+      var rs = st.recipes || [];
+      tdSay("Pulled " + when + ": " + st.supper + (rs.length ? " (" + rs.length + (rs.length === 1 ? " recipe" : " recipes") + " with ingredients and steps)" : " (no recipe linked)") + ".");
+    }
+    tdPull.addEventListener("click", function () {
+      var dirty = saved && (f.tandoor_url.value.trim() !== (saved.tandoor_url || "") || f.tandoor_token.value.trim() !== "" ||
+        f.tandoor_meal_type.value.trim() !== (saved.tandoor_meal_type || ""));
+      if (dirty) { tdSay("Save the Tandoor settings first, then Force Pull.", true); return; }
+      if (!saved || !saved.tandoor_url || !saved.tandoor_token_set) { tdSay("Enter Tandoor’s address and an API token, and save.", true); f.tandoor_url.focus(); return; }
+      tdPull.disabled = true;
+      tdSay("Pulling today’s supper from Tandoor…");
+      fetch("/api/big-screen/tandoor/pull", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: "{}"
+      })
+        .then(function (r) {
+          if (r.status === 401) { tdSay(""); reauth(); return null; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "The pull didn’t work (" + r.status + ").");
+            return d;
+          });
+        })
+        .then(function (d) {
+          if (!d) return;
+          if (saved) saved.tandoor = d.tandoor;
+          tdSay(d.message + (d.warning ? " " + d.warning : ""), !!d.warning);
+        })
+        .catch(function (err) {
+          tdSay(err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message, true);
+        })
+        .finally(function () { tdPull.disabled = false; });
+    });
     function usePlace(p) {
       f.weather_location.value = p.label;
       f.weather_lat.value = String(p.lat);
@@ -2510,6 +2556,10 @@
       f.voice_button_label.placeholder = d.default_voice_label || "Talk to AI";
       FRONT_DAYS.forEach(function (day) { f["supper_" + day].value = (d.supper_week || {})[day] || ""; });
       f.supper_override_text.value = d.supper_override_text || "";
+      f.tandoor_url.value = d.tandoor_url || "";
+      f.tandoor_meal_type.value = d.tandoor_meal_type || "";
+      f.tandoor_meal_type.placeholder = d.default_tandoor_meal || "Dinner";
+      showTandoor(d);
       f.supper_override_date.value = d.supper_override_date || "";
       today = d.today || today;
       f.countdown_mode.value = d.countdown_mode || "auto";
@@ -2681,7 +2731,9 @@
         weather_location: f.weather_location.value.trim(),
         weather_lat: parseFloat(f.weather_lat.value) || 0,
         weather_lon: parseFloat(f.weather_lon.value) || 0,
-        weather_unit: f.weather_unit.value
+        weather_unit: f.weather_unit.value,
+        tandoor_url: f.tandoor_url.value.trim(),
+        tandoor_meal_type: f.tandoor_meal_type.value.trim()
       };
       if (body.supper_override_text && !body.supper_override_date) {
         fail("Pick the day for tonight’s special (or tap Tonight).");
@@ -2691,6 +2743,11 @@
       if (body.countdown_mode === "pinned" && (!body.countdown_title || !body.countdown_date)) {
         fail("A pinned countdown needs an event name and a date.");
         (body.countdown_title ? f.countdown_date : f.countdown_title).focus();
+        return;
+      }
+      if (body.tandoor_url && !f.tandoor_token.value.trim() && !(saved && saved.tandoor_token_set)) {
+        fail("Paste a Tandoor API token too (Tandoor → Settings → API), or leave the address blank.");
+        f.tandoor_token.focus();
         return;
       }
       if (body.weather_location && !body.weather_lat && !body.weather_lon) {

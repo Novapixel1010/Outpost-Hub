@@ -80,3 +80,56 @@ func TestFrontPageSettingsRoundTripAndRestore(t *testing.T) {
 		t.Fatalf("old backup changed the front page: %+v", got)
 	}
 }
+
+func TestTandoorSettingsRoundTripAndRestore(t *testing.T) {
+	dir := t.TempDir()
+	db := openTest(t, dir, seedBase())
+	ctx := context.Background()
+	if b := db.Get().BigScreen; b.TandoorMealType != config.DefaultTandoorMealType || b.TandoorURL != "" || b.TandoorCachedRecipes != "" {
+		t.Fatalf("defaults: %+v", b)
+	}
+	recipes := `[{"recipe_id":7,"name":"Shepherd's pie","ingredients":[{"amount":"1½","unit":"kg","food":"potatoes"}],"steps":[{"text":"Bake."}]}]`
+	setFront(t, db, func(b *config.BigScreen) {
+		b.TandoorURL, b.TandoorToken, b.TandoorMealType = "https://recipes.example.com", "tda_secret_token", "Supper"
+		b.TandoorCachedDate, b.TandoorCachedSupper, b.TandoorCachedRecipes = "2026-12-16", "Shepherd's pie", recipes
+	})
+	want := db.Get().BigScreen
+	snap := backupBytes(t, db)
+
+	db.Close()
+	db = openTest(t, dir, seedBase())
+	if got := db.Get().BigScreen; !got.Equal(want) || got.TandoorCachedRecipes != recipes {
+		t.Fatalf("reopened:\n got %+v\nwant %+v", got, want)
+	}
+
+	// A backup brings the settings and the cache back.
+	setFront(t, db, func(b *config.BigScreen) { b.TandoorURL, b.TandoorCachedSupper, b.TandoorCachedRecipes = "", "", "" })
+	if err := db.Restore(ctx, bytes.NewReader(snap)); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Get().BigScreen; got.TandoorURL != "https://recipes.example.com" || got.TandoorToken != "tda_secret_token" ||
+		got.TandoorCachedSupper != "Shepherd's pie" || got.TandoorCachedRecipes != recipes {
+		t.Fatalf("restored: %+v", got)
+	}
+
+	// A backup from before Tandoor keeps the current settings.
+	old := filepath.Join(t.TempDir(), "old.db")
+	writeFile(t, old, snap)
+	raw, err := sql.Open("sqlite", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"tandoor_url", "tandoor_token", "tandoor_meal_type", "tandoor_cached_date", "tandoor_cached_supper", "tandoor_cached_recipes_json"} {
+		if _, err := raw.Exec(`ALTER TABLE big_screen_settings DROP COLUMN ` + c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
+	setFront(t, db, func(b *config.BigScreen) { b.TandoorURL, b.TandoorMealType = "https://kept.example.com", "Tea" })
+	if err := db.Restore(ctx, bytes.NewReader(readFile(t, old))); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.Get().BigScreen; got.TandoorURL != "https://kept.example.com" || got.TandoorMealType != "Tea" || got.TandoorToken != "tda_secret_token" {
+		t.Fatalf("old backup changed Tandoor: %+v", got)
+	}
+}

@@ -1334,14 +1334,14 @@
   });
 
   function overlaysClosed() {
-    return [pinModal, calView, addEl, taskSheet, timersCard, $("bs-housemap")].every(function (o) { return !o || o.hidden; });
+    return [pinModal, calView, addEl, taskSheet, timersCard, recipeSheet, $("bs-housemap")].every(function (o) { return !o || o.hidden; });
   }
 
   function idleCheck() {
     var idle = Date.now() - lastTouch;
     if (member !== "all" && idle > PERSON_IDLE) choose("all");
     if (idle > PERSON_IDLE && !live) {
-      closeNote(); closeSheet(); closePinModal(); closeAdd(); closeCal(); closeTaskSheet(); closeTimersCard();
+      closeNote(); closeSheet(); closePinModal(); closeAdd(); closeCal(); closeTaskSheet(); closeTimersCard(); closeRecipe();
       // The Home Map (big-screen-map.js) closes itself on this.
       document.dispatchEvent(new CustomEvent("bs:idle"));
     }
@@ -1674,10 +1674,25 @@
     var sup = f.supper || {};
     var supEl = $("np-supper");
     if (supEl) {
-      supEl.textContent = sup.text || "No supper planned yet";
+      var recipes = (sup.recipes || []).filter(function (r) { return r && ((r.ingredients || []).length || (r.steps || []).length); });
+      supEl.textContent = "";
       supEl.classList.toggle("is-empty", !sup.planned);
+      supEl.classList.toggle("has-recipe", recipes.length > 0);
+      if (recipes.length) {
+        // The meal's name opens its recipe.
+        var link = el("button", "np-supper-link");
+        link.type = "button";
+        link.setAttribute("aria-haspopup", "dialog");
+        link.setAttribute("aria-label", (sup.text || "Tonight’s supper") + ": open the recipe");
+        link.append(el("span", "np-supper-name", sup.text || ""), el("span", "np-supper-cue", recipes.length > 1 ? recipes.length + " recipes ›" : "Recipe ›"));
+        link.addEventListener("click", function () { openRecipe(recipes, 0, link); });
+        supEl.append(link);
+      } else {
+        supEl.textContent = sup.text || "No supper planned yet";
+      }
+      if (recipeSheet && !recipeSheet.hidden && !recipes.length) closeRecipe();
     }
-    setText("np-supper-note", sup.override ? "Tonight’s special" : sup.planned ? "From the week’s menu" : "");
+    setText("np-supper-note", { override: "Tonight’s special", tandoor: "From Tandoor’s meal plan", weekly: "From the week’s menu" }[sup.source || (sup.override ? "override" : sup.planned ? "weekly" : "")] || "");
 
     var c = f.countdown;
     var bigEl = $("np-count-days");
@@ -1696,6 +1711,109 @@
         setText("np-count-what", c.title);
       }
     }
+  }
+
+  // ---- Tonight's recipe (from Tandoor): name, ingredients on top, then steps ---------
+  var recipeSheet = $("np-recipe");
+  var recipeOpener = null;
+  var recipeList = [];
+  function minutes(n) {
+    if (!n) return "";
+    var h = Math.floor(n / 60), m = n % 60;
+    return h ? h + " h" + (m ? " " + m + " min" : "") : m + " min";
+  }
+  function showRecipe(i) {
+    var r = recipeList[i];
+    if (!r) return;
+    $("np-recipe-title").textContent = r.name || "Tonight’s recipe";
+    var meta = [];
+    if (r.servings_text || r.servings) meta.push("Serves " + (r.servings ? String(r.servings) : "") + (r.servings_text ? (r.servings ? " " : "") + r.servings_text : ""));
+    if (r.working_time) meta.push("Prep " + minutes(r.working_time));
+    if (r.waiting_time) meta.push("Cook & wait " + minutes(r.waiting_time));
+    $("np-recipe-meta").textContent = meta.join(" · ");
+    $("np-recipe-tabs").querySelectorAll("[role=tab]").forEach(function (t, j) {
+      t.setAttribute("aria-selected", j === i ? "true" : "false");
+      t.tabIndex = j === i ? 0 : -1;
+    });
+
+    var ings = $("np-recipe-ings");
+    ings.textContent = "";
+    (r.ingredients || []).forEach(function (it) {
+      var li = el("li", it.header ? "np-ing-head" : "np-ing");
+      if (it.header) {
+        li.textContent = it.food || "";
+      } else {
+        var btn = el("button", "np-ing-btn");
+        btn.type = "button";
+        btn.setAttribute("aria-pressed", "false");
+        btn.append(el("span", "np-ing-box"));
+        var qty = [it.amount, it.unit].filter(Boolean).join(" ");
+        if (qty) btn.append(el("b", "np-ing-qty", qty));
+        btn.append(el("span", "np-ing-food", it.food || ""));
+        if (it.note) btn.append(el("span", "np-ing-note", it.note));
+        btn.addEventListener("click", function () {
+          var on = btn.getAttribute("aria-pressed") !== "true";
+          btn.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        li.append(btn);
+      }
+      ings.append(li);
+    });
+    if (!ings.children.length) ings.append(el("li", "np-recipe-none", "No ingredients listed in Tandoor."));
+
+    var steps = $("np-recipe-steps");
+    steps.textContent = "";
+    (r.steps || []).forEach(function (st) {
+      var li = el("li", "np-step");
+      if (st.name || st.minutes) {
+        var head = el("p", "np-step-head");
+        if (st.name) head.append(el("b", null, st.name));
+        if (st.minutes) head.append(el("span", "np-step-time", minutes(st.minutes)));
+        li.append(head);
+      }
+      if (st.text) li.append(el("p", "np-step-text", st.text));
+      steps.append(li);
+    });
+    if (!steps.children.length) steps.append(el("li", "np-recipe-none", "No steps written in Tandoor."));
+    $("np-recipe-body").scrollTop = 0;
+  }
+  function openRecipe(list, i, from) {
+    if (!recipeSheet || !list.length) return;
+    recipeList = list;
+    recipeOpener = from || null;
+    var tabs = $("np-recipe-tabs");
+    tabs.textContent = "";
+    tabs.hidden = list.length < 2;
+    if (list.length > 1) {
+      list.forEach(function (r, j) {
+        var t = el("button", "np-recipe-tab", r.name || "Recipe " + (j + 1));
+        t.type = "button";
+        t.setAttribute("role", "tab");
+        t.setAttribute("aria-controls", "np-recipe-body");
+        t.addEventListener("click", function () { showRecipe(j); });
+        t.addEventListener("keydown", function (e) {
+          if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+          var k = (j + (e.key === "ArrowRight" ? 1 : list.length - 1)) % list.length;
+          showRecipe(k);
+          tabs.children[k].focus();
+        });
+        tabs.append(t);
+      });
+    }
+    showRecipe(i || 0);
+    recipeSheet.hidden = false;
+    closePaper();
+    $("np-recipe-close").focus();
+  }
+  function closeRecipe() {
+    if (!recipeSheet || recipeSheet.hidden) return;
+    recipeSheet.hidden = true;
+    if (recipeOpener && document.contains(recipeOpener)) recipeOpener.focus();
+    recipeOpener = null;
+  }
+  if (recipeSheet) {
+    $("np-recipe-close").addEventListener("click", closeRecipe);
+    recipeSheet.addEventListener("click", function (e) { if (e.target === recipeSheet) closeRecipe(); });
   }
 
   // ---- Calendar: the full view (Today / Week / Month) ---------------------------------
@@ -2258,6 +2376,7 @@
       else if (calView && !calView.hidden) closeCal();
       else if (taskSheet && !taskSheet.hidden) closeTaskSheet();
       else if (timersCard && !timersCard.hidden) closeTimersCard();
+      else if (recipeSheet && !recipeSheet.hidden) closeRecipe();
       else { closeSheet(); closeNote(); }
     }
   });

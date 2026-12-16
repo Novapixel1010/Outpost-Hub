@@ -763,6 +763,26 @@
         <button type="button" class="btn btn-small" data-role="big-supper-tonight">Tonight</button>
       </div>
     </section>
+    <section class="addon-card" aria-labelledby="big-tandoor-name">
+      <p class="addon-name" id="big-tandoor-name">Tandoor Recipes</p>
+      <p class="field-hint">Tonight’s supper from <a href="https://github.com/TandoorRecipes/recipes" target="_blank" rel="noopener noreferrer">Tandoor</a>’s
+        meal plan, pulled once a day and kept here, so the wall never waits on Tandoor. A planned recipe’s ingredients and steps open when
+        someone taps the meal on the wall. Tonight’s special above still wins; the weekly menu fills in on days Tandoor has nothing.</p>
+      <div class="big-tandoor-row">
+        <label class="field big-field"><span>Tandoor address <span class="field-optional">(optional)</span></span>
+          <input type="url" name="tandoor_url" placeholder="https://recipes.example.com" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
+        <label class="field big-field"><span>API token</span>
+          <input type="password" name="tandoor_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
+        <button type="button" class="btn btn-small big-tandoor-pull" data-role="big-tandoor-pull">Force Pull</button>
+      </div>
+      <button type="button" class="btn btn-small" data-role="big-clear" data-token="tandoor_token" hidden>Remove saved token</button>
+      <label class="field big-field"><span>Meal type</span>
+        <input type="text" name="tandoor_meal_type" maxlength="40" autocomplete="off" placeholder="Dinner"></label>
+      <p class="field-hint">Make a token in Tandoor under <em>Settings → API</em> (read access is enough). The meal type picks which of the day’s meals
+        is supper (Dinner and Supper match each other); with none of that type, all of the day’s meals show. Force Pull uses the saved
+        settings, so save first.</p>
+      <p class="field-hint big-tandoor-status" data-role="big-tandoor-status" role="status" aria-live="polite"></p>
+    </section>
     <section class="addon-card">
       <p class="addon-name">Counting down</p>
       <label class="field big-field"><span>Countdown</span>

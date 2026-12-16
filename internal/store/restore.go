@@ -104,6 +104,13 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 		b.WeatherLocation, b.WeatherLat, b.WeatherLon, b.WeatherUnit = cur.WeatherLocation, cur.WeatherLat, cur.WeatherLon, cur.WeatherUnit
 		st.hasFront = true
 	}
+	if !st.hasTandoor {
+		// Backups from before Tandoor keep its current settings and cache.
+		cur, b := s.state.BigScreen, &st.BigScreen
+		b.TandoorURL, b.TandoorToken, b.TandoorMealType = cur.TandoorURL, cur.TandoorToken, cur.TandoorMealType
+		b.TandoorCachedDate, b.TandoorCachedSupper, b.TandoorCachedRecipes = cur.TandoorCachedDate, cur.TandoorCachedSupper, cur.TandoorCachedRecipes
+		st.hasTandoor = true
+	}
 	if !st.hasTabs {
 		// Backups from before the Tabs add-on keep the current tabs, and
 		// cards in both keep their current tab.

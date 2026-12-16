@@ -162,14 +162,22 @@ over the config file.
   it (same-origin JSON: `{"op": "stroke", "stroke": {…}}`, or `undo`,
   `clear` and `unclear` with an `id`)
 - `GET /api/big-screen/front`: the [front page](#the-front-page)'s words,
-  `{"date", "masthead", "supper": {"text", "planned", "override"},
-  "countdown": {"title", "date", "days", "source"} | null,
+  `{"date", "masthead", "supper": {"text", "planned", "override",
+  "source": "override"|"tandoor"|"weekly"|"none", "recipes": [{"name",
+  "servings", "working_time", "waiting_time", "ingredients": [{"amount",
+  "unit", "food", "note", "header"}], "steps": [{"name", "text",
+  "minutes"}]}]}, "countdown": {"title", "date", "days", "source"} | null,
   "weather": {"status": "ok"|"unconfigured"|"error", "temp", "high",
   "low", "condition", "code", "unit", "location"}}` (wall; the weather's
   `error` only for the signed-in admin)
 - `GET /api/big-screen/weather/places?q=Albany`: looks a place up with
   Open-Meteo's geocoder for the Front Page tab, `{"places": [{"label",
   "lat", "lon"}]}` (signed in only)
+- `POST /api/big-screen/tandoor/pull`: **Force Pull**: reads today's
+  supper from [Tandoor](#tandoor-recipes) now and caches it; answers
+  `{"message": "Pulled: …" | "No meal planned for today in Tandoor.",
+  "warning", "tandoor": {"date", "supper", "recipes", "today"}}`, or `502`
+  with Tandoor's error (signed in, same-origin)
 - `GET /api/big-screen/photo`: the picture of the day,
   `{"status": "ok"|"unconfigured"|"error", "url", "taken", "place",
   "years_ago"}` (`years_ago` when it was taken on this day in an earlier
@@ -313,8 +321,13 @@ Two files in the same folder (`/data` in Docker):
     (tonight's special), `countdown_mode` (`auto`, the default, or
     `pinned`), `countdown_title`, `countdown_date` (`YYYY-MM-DD`),
     `weather_location`, `weather_lat`, `weather_lon` and
-    `weather_unit` (`fahrenheit`, the default, or `celsius`). The five
-    tokens are secrets.
+    `weather_unit` (`fahrenheit`, the default, or `celsius`);
+    [Tandoor](#tandoor-recipes)'s `tandoor_url`, `tandoor_token`,
+    `tandoor_meal_type` (default `Dinner`) and its daily cache:
+    `tandoor_cached_date` (`YYYY-MM-DD`), `tandoor_cached_supper` (the
+    meal's title, `''` when nothing was planned) and
+    `tandoor_cached_recipes_json` (the planned recipes' names, servings,
+    times, ingredients and steps). The six tokens are secrets.
   - `big_screen_members`: the roster, one row per person: `id`, `name`,
     `avatar_color`, `donetick_user_id`, `donetick_token` (their own
     Donetick API token, a secret), `pin_hash` (a bcrypt hash of their
@@ -954,8 +967,10 @@ Big Screen tabs are:
 - **Front Page**: the masthead title and the voice button's label; the
   weather place (**Look up** finds it with Open-Meteo, and a picker
   chooses between towns with the same name) and °F or °C; the week's
-  suppers and tonight's special (**Tonight** fills in today's date); the
-  and the countdown (automatic or pinned).
+  suppers and tonight's special (**Tonight** fills in today's date);
+  [Tandoor Recipes](#tandoor-recipes) (its address and API token with
+  **Force Pull** beside them, and the meal type); and the countdown
+  (automatic or pinned).
 
 Saved tokens and PINs are never sent back to the browser: the fields say
 *Saved*, leaving one blank keeps it, and **Remove** deletes it. The wall
@@ -1126,9 +1141,12 @@ The wall is set like a newspaper's front page, in the wall's own colours:
 - **Stop Press**: running timers, only while there are some.
 - **One Year Ago Today**: see above.
 - **The Day Ahead** and **The Chore Report**: see above.
-- **Tonight's Supper**: tonight's special when one is set for today (in
-  the Front Page tab, or by the voice webhook's `tonight_supper`), else
-  the weekly menu's meal for today, else *No supper planned yet*.
+- **Tonight's Supper**, first match wins: tonight's special when one is
+  set for today (in the Front Page tab, or by the voice webhook's
+  `tonight_supper`); else [Tandoor](#tandoor-recipes)'s supper pulled for
+  today; else the weekly menu's meal for today; else *No supper planned
+  yet*. With a Tandoor recipe, the meal's name is a link (*Recipe ›*)
+  that opens it.
 - **Counting Down**: *14 days until Beach week*, or **Today!** on the day.
   *Automatic* counts down to the nearest event from today on whose title
   has `#countdown` or `#milestone` in it (in BeaconCal or added on the
@@ -1139,6 +1157,48 @@ The wall is set like a newspaper's front page, in the wall's own colours:
 
 Changes from Admin or the webhook show on every open display at once.
 Everything on the page is set as text, never as HTML.
+
+### Tandoor Recipes
+
+[Tandoor Recipes](https://github.com/TandoorRecipes/recipes) can fill in
+**Tonight's Supper** from its meal plan. In Admin → Big Screen → Front
+Page, enter Tandoor's address and an API token (make one in Tandoor under
+*Settings → API*), and save. **Force Pull**, beside them, pulls today's
+supper straight away and says what came back: *Pulled: Shepherd's Pie*,
+*No meal planned for today in Tandoor*, or Tandoor's error (*401
+Unauthorized* for a bad token, or *Couldn't reach Tandoor*).
+
+- **Once a day.** Outpost Hub pulls on its own when Tandoor is set up
+  and the cache isn't today's: at startup, after a save, and every ten
+  minutes it checks. After a failure it waits 30 minutes, logs a warning,
+  and the wall carries on with the weekly menu. Force Pull always asks.
+- **What it reads.** `GET <address>/api/meal-plan/` (paged or a plain
+  list) with `Authorization: Bearer <token>`. Tandoor filters both dates
+  against an entry's *end*, so it asks for a week ahead and keeps the
+  entries that cover today. The **meal type** (default *Dinner*; *Dinner*
+  and *Supper* match each other) picks supper; with no entry of that
+  type, all of the day's entries are used rather than none. Several
+  entries make one title (*Shepherd's Pie & Green Salad*).
+- **Recipes.** For an entry with a recipe, `GET <address>/api/recipe/<id>/`
+  gives its name, servings, prep and waiting time, every step's
+  ingredients (amount, unit, food, note; in order, exact repeats dropped;
+  ingredient headers kept as groups) and its steps in order (Markdown
+  turned into plain text; `{{ ingredients[0] }}` filled in). If a recipe
+  doesn't load, its title still shows and Force Pull says so.
+- **Cached in SQLite.** The day, the title and the recipes are kept in
+  `big_screen_settings`, so the wall reads them at once, even after a
+  restart, and never waits on Tandoor. Changing the address, token or
+  meal type empties the cache. Backups carry the settings and the cache.
+- **On the wall.** A supper with a recipe shows its name as a link with
+  *Recipe ›* (or *2 recipes ›*). Tapping it opens the recipe: its name,
+  servings and times, then **Ingredients** (tap one to tick it off), then
+  numbered **Steps**, with a tab per recipe when there are several. ✕
+  Close, Escape or a tap outside closes it. A meal without a recipe (a
+  Tandoor note, a title only, the weekly menu, or tonight's special that
+  doesn't name a Tandoor recipe) shows as plain text.
+- **Secrets.** The token stays on the server: Admin shows only
+  *Saved — leave blank to keep it*, and nothing the wall loads carries it.
+  Saving the settings and Force Pull need the admin session.
 
 ### Home Map
 
@@ -1376,6 +1436,7 @@ internal/bigscreen/ the Big Screen's live state: timers, announcements, voice st
 internal/calendar/  the Big Screen calendar: the Provider interface, BeaconCal (read, and write with a write key), the wall's own events and the two combined
 internal/immich/   Immich API client: albums, an album's photos, the picture of the day, this day in years past
 internal/weather/  Open-Meteo client: the current weather, today's high and low, place lookup
+internal/tandoor/  Tandoor Recipes client: the day's meal plan, a recipe's ingredients and steps
 internal/beaconcal/ BeaconCal API client: fetch, events by local date, cache, event writes
 internal/linkding/ Linkding API client: bookmark search, cache
 internal/caddy/    admin API client, cached host discovery

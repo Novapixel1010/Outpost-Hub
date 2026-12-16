@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -19,26 +20,48 @@ func TestTonightSupper(t *testing.T) {
 	b.SupperWeek[time.Wednesday] = "Tacos"
 	wed := day("2026-12-16") // a Wednesday
 
-	if meal, over := b.TonightSupper(wed); meal != "Tacos" || over {
-		t.Fatalf("weekly: %q %v", meal, over)
+	check := func(name string, got Supper, text, source string, recipes ...int) {
+		t.Helper()
+		if got.Text != text || got.Source != source || fmt.Sprint(got.Recipes) != fmt.Sprint(recipes) {
+			t.Fatalf("%s: %+v, want %q from %s with %v", name, got, text, source, recipes)
+		}
 	}
+	check("weekly", b.TonightSupper(wed), "Tacos", SupperFromWeekly)
 	b.SupperOverrideDate, b.SupperOverrideText = "2026-12-16", "Pizza night"
-	if meal, over := b.TonightSupper(wed); meal != "Pizza night" || !over {
-		t.Fatalf("override: %q %v", meal, over)
-	}
+	check("override", b.TonightSupper(wed), "Pizza night", SupperFromOverride)
 	// An override for another day falls back to the weekly plan.
-	if meal, over := b.TonightSupper(day("2026-12-23")); meal != "Tacos" || over {
-		t.Fatalf("stale override: %q %v", meal, over)
-	}
+	check("stale override", b.TonightSupper(day("2026-12-23")), "Tacos", SupperFromWeekly)
 	// An empty override text doesn't hide the plan.
 	b.SupperOverrideText = ""
-	if meal, _ := b.TonightSupper(wed); meal != "Tacos" {
-		t.Fatalf("blank override: %q", meal)
-	}
+	check("blank override", b.TonightSupper(wed), "Tacos", SupperFromWeekly)
 	// Nothing planned.
-	if meal, _ := b.TonightSupper(day("2026-12-17")); meal != "" {
-		t.Fatalf("thursday: %q", meal)
+	if s := b.TonightSupper(day("2026-12-17")); s.Text != NoSupperText || s.Planned() {
+		t.Fatalf("thursday: %+v", s)
 	}
+
+	// Tandoor's supper for today comes before the weekly menu...
+	b.TandoorURL, b.TandoorCachedDate, b.TandoorCachedSupper = "https://recipes.example", "2026-12-16", "Shepherd's pie & Salad"
+	b.TandoorCachedRecipes = `[{"recipe_id":7,"name":"Shepherd's pie"},{"recipe_id":8,"name":"Salad"}]`
+	check("tandoor", b.TonightSupper(wed), "Shepherd's pie & Salad", SupperFromTandoor, 0, 1)
+	// ...but not on another day, or without the address.
+	check("tandoor, stale", b.TonightSupper(day("2026-12-23")), "Tacos", SupperFromWeekly)
+	nb := b
+	nb.TandoorURL = ""
+	check("tandoor, off", nb.TonightSupper(wed), "Tacos", SupperFromWeekly)
+	// A day Tandoor had nothing for: the weekly menu.
+	nb = b
+	nb.TandoorCachedSupper, nb.TandoorCachedRecipes = "", "[]"
+	check("tandoor, empty", nb.TonightSupper(wed), "Tacos", SupperFromWeekly)
+	// The override wins; its recipes only when it names Tandoor's.
+	b.SupperOverrideText = "Takeaway"
+	check("override over tandoor", b.TonightSupper(wed), "Takeaway", SupperFromOverride)
+	b.SupperOverrideText = "salad"
+	check("override naming a recipe", b.TonightSupper(wed), "salad", SupperFromOverride, 1)
+	b.SupperOverrideText = "shepherd's pie & salad"
+	check("override naming the supper", b.TonightSupper(wed), "shepherd's pie & salad", SupperFromOverride, 0, 1)
+	// A freeform Tandoor supper (no recipes).
+	b.SupperOverrideText, b.TandoorCachedSupper, b.TandoorCachedRecipes = "", "Leftovers", "[]"
+	check("tandoor note", b.TonightSupper(wed), "Leftovers", SupperFromTandoor)
 }
 
 func TestSupperWeekJSON(t *testing.T) {
@@ -138,6 +161,36 @@ func TestValidateFront(t *testing.T) {
 		b := DefaultBigScreen()
 		f(&b)
 		if err := b.validateFront(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestValidateTandoor(t *testing.T) {
+	ok := DefaultBigScreen()
+	if ok.TandoorMealType != DefaultTandoorMealType {
+		t.Fatalf("default meal type %q", ok.TandoorMealType)
+	}
+	ok.TandoorURL, ok.TandoorToken, ok.TandoorCachedDate, ok.TandoorCachedSupper = "https://recipes.example.com", "tda_abc", "2026-12-16", "Pie"
+	ok.TandoorCachedRecipes = `[{"name":"Pie"}]`
+	if err := ok.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if s := ok.String(); strings.Contains(s, "tda_abc") || !strings.Contains(s, "tandoor_token:set") {
+		t.Errorf("String: %s", s)
+	}
+	for name, f := range map[string]func(*BigScreen){
+		"url":     func(b *BigScreen) { b.TandoorURL = "ftp://x" },
+		"token":   func(b *BigScreen) { b.TandoorToken = " padded " },
+		"type":    func(b *BigScreen) { b.TandoorMealType = strings.Repeat("x", MaxTandoorMealTypeLen+1) },
+		"date":    func(b *BigScreen) { b.TandoorCachedDate = "16/12" },
+		"supper":  func(b *BigScreen) { b.TandoorCachedSupper = "a\nb" },
+		"recipes": func(b *BigScreen) { b.TandoorCachedRecipes = `{"name":"Pie"}` },
+		"big":     func(b *BigScreen) { b.TandoorCachedRecipes = `["` + strings.Repeat("x", MaxTandoorRecipesLen) + `"]` },
+	} {
+		b := ok
+		f(&b)
+		if err := b.validate(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}

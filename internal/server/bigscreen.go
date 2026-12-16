@@ -66,6 +66,7 @@ type bigScreen struct {
 	cal      *calendarCache
 	ha       *haCache
 	weather  *weatherCache
+	tandoor  *tandoorPuller
 	// done is closed when the server shuts down, ending event streams.
 	done     chan struct{}
 	doneOnce sync.Once
@@ -82,6 +83,7 @@ func newBigScreen(onError func(base string, err error)) *bigScreen {
 		cal:     newCalendarCache(),
 		ha:      newHACache(),
 		weather: newWeatherCache(),
+		tandoor: newTandoorPuller(),
 		talk:    &http.Client{Timeout: talkTimeout},
 		done:    make(chan struct{}),
 	}
@@ -558,6 +560,7 @@ func (s *Server) bigScreenSettings(r *http.Request, cfg config.Config) map[strin
 	for k, v := range frontSettings(b) {
 		res[k] = v
 	}
+	res["tandoor"] = tandoorStatus(b, s.big.tandoor)
 	return res
 }
 
@@ -877,6 +880,7 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 	}
 	s.big.photo.forget()
 	s.big.cal.forget()
+	s.big.tandoor.nudge() // a new Tandoor address or token pulls soon
 	// Check Donetick now, so the Admin panel can say whether it works.
 	s.big.forgetTasks()
 	if base, _, _ := bigScreenDonetick(cfg); cfg.BigScreen.Enabled && base != "" {

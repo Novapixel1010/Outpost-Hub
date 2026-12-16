@@ -17,6 +17,17 @@ const (
 	DefaultMastheadTitle    = "THE DAILY DASHBOARD"
 	DefaultVoiceButtonLabel = "Talk to AI"
 	NoSupperText            = "No supper planned yet"
+	DefaultTandoorMealType  = "Dinner"
+
+	// Where tonight's supper came from.
+	SupperFromOverride = "override"
+	SupperFromTandoor  = "tandoor"
+	SupperFromWeekly   = "weekly"
+	SupperFromNone     = "none"
+
+	MaxTandoorMealTypeLen = 40
+	MaxTandoorSupperLen   = 300
+	MaxTandoorRecipesLen  = 512 << 10
 
 	CountdownAuto   = "auto"
 	CountdownPinned = "pinned"
@@ -137,14 +148,72 @@ func (b BigScreen) VoiceLabel() string {
 	return b.VoiceButtonLabel
 }
 
-// TonightSupper is tonight's meal: the override when it's for today,
-// else the weekly plan's meal for today's weekday, else "". override
-// reports which one it was.
-func (b BigScreen) TonightSupper(today time.Time) (meal string, override bool) {
-	if b.SupperOverrideText != "" && b.SupperOverrideDate == today.Format(DateLayout) {
-		return b.SupperOverrideText, true
+// Supper is tonight's supper and where it came from.
+type Supper struct {
+	Text   string // NoSupperText when nothing is planned
+	Source string // SupperFromOverride, SupperFromTandoor, SupperFromWeekly or SupperFromNone
+	// Recipes lists which of Tandoor's cached recipes go with it (indexes
+	// into TandoorCachedRecipes); none for a meal without a recipe.
+	Recipes []int
+}
+
+// Planned reports whether a supper is planned.
+func (s Supper) Planned() bool { return s.Source != SupperFromNone }
+
+// TandoorSet reports whether Tandoor is set up.
+func (b BigScreen) TandoorSet() bool { return b.TandoorURL != "" && b.TandoorToken != "" }
+
+// TandoorToday reports whether Tandoor's cache is today's and names a
+// supper.
+func (b BigScreen) TandoorToday(today time.Time) bool {
+	return b.TandoorURL != "" && b.TandoorCachedDate == today.Format(DateLayout) && b.TandoorCachedSupper != ""
+}
+
+// TonightSupper resolves tonight's supper, first match wins:
+//  1. tonight's override (its date is today), with Tandoor's recipes
+//     only when it names Tandoor's supper or one of its recipes;
+//  2. Tandoor's supper pulled for today, with its recipes;
+//  3. the weekly menu's meal for today's weekday;
+//  4. NoSupperText.
+func (b BigScreen) TonightSupper(today time.Time) Supper {
+	var names []string // the cached recipes' names
+	if b.TandoorToday(today) && b.TandoorCachedRecipes != "" {
+		var rs []struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal([]byte(b.TandoorCachedRecipes), &rs) == nil {
+			for _, r := range rs {
+				names = append(names, r.Name)
+			}
+		}
 	}
-	return b.SupperWeek[today.Weekday()], false
+	all := func() []int {
+		var out []int
+		for i := range names {
+			out = append(out, i)
+		}
+		return out
+	}
+	if b.SupperOverrideText != "" && b.SupperOverrideDate == today.Format(DateLayout) {
+		s := Supper{Text: b.SupperOverrideText, Source: SupperFromOverride}
+		if strings.EqualFold(b.SupperOverrideText, b.TandoorCachedSupper) && b.TandoorToday(today) {
+			s.Recipes = all()
+		} else {
+			for i, n := range names {
+				if strings.EqualFold(strings.TrimSpace(n), b.SupperOverrideText) {
+					s.Recipes = append(s.Recipes, i)
+				}
+			}
+		}
+		return s
+	}
+	if b.TandoorToday(today) {
+		return Supper{Text: b.TandoorCachedSupper, Source: SupperFromTandoor, Recipes: all()}
+	}
+	if m := b.SupperWeek[today.Weekday()]; m != "" {
+		return Supper{Text: m, Source: SupperFromWeekly}
+	}
+	return Supper{Text: NoSupperText, Source: SupperFromNone}
 }
 
 // DaysUntil counts whole calendar days from today to date (YYYY-MM-DD),
@@ -267,6 +336,25 @@ func (b BigScreen) validateFront() error {
 	}
 	if b.WeatherUnit != "" && b.WeatherUnit != WeatherFahrenheit && b.WeatherUnit != WeatherCelsius {
 		return fmt.Errorf("the weather unit must be %q or %q", WeatherFahrenheit, WeatherCelsius)
+	}
+	if c, err := CleanLine("the Tandoor meal type", b.TandoorMealType, MaxTandoorMealTypeLen); err != nil {
+		return err
+	} else if c != b.TandoorMealType {
+		return errors.New("the Tandoor meal type isn't in its clean form")
+	}
+	if c, err := CleanDate("the Tandoor pull date", b.TandoorCachedDate); err != nil {
+		return err
+	} else if c != b.TandoorCachedDate {
+		return errors.New("the Tandoor pull date has spaces around it")
+	}
+	if utf8.RuneCountInString(b.TandoorCachedSupper) > MaxTandoorSupperLen || strings.ContainsFunc(b.TandoorCachedSupper, unicode.IsControl) {
+		return errors.New("Tandoor's cached supper is too long or has control characters")
+	}
+	if r := b.TandoorCachedRecipes; r != "" {
+		var list []json.RawMessage
+		if len(r) > MaxTandoorRecipesLen || json.Unmarshal([]byte(r), &list) != nil {
+			return errors.New("Tandoor's cached recipes aren't a JSON list (or are too big)")
+		}
 	}
 	if math.IsNaN(b.WeatherLat) || b.WeatherLat < -90 || b.WeatherLat > 90 {
 		return errors.New("the weather latitude must be between -90 and 90")

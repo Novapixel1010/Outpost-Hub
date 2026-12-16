@@ -96,6 +96,18 @@ type BigScreen struct {
 	WeatherLat         float64
 	WeatherLon         float64
 	WeatherUnit        string // "fahrenheit" or "celsius"
+
+	// Tandoor Recipes: tonight's supper from its meal plan, pulled once a
+	// day (see tandoorpull.go in internal/server). TandoorToken is a
+	// secret. The cache holds the day it was pulled for, the supper's
+	// title ("" when nothing was planned) and the planned recipes as JSON
+	// (tandoor.Recipe).
+	TandoorURL           string
+	TandoorToken         string
+	TandoorMealType      string // "Dinner" by default; "" takes the day's meals
+	TandoorCachedDate    string // YYYY-MM-DD
+	TandoorCachedSupper  string
+	TandoorCachedRecipes string // JSON array
 }
 
 // Member is one person on the Big Screen's family roster.
@@ -143,7 +155,7 @@ func DefaultBigScreen() BigScreen {
 	return BigScreen{ShowCalendar: true, ShowPhotos: true, ShowMap: true, ShowTimers: true, ShowNote: true, ShowUnassigned: true,
 		WallNets: DefaultWallNets, NewspaperMinutes: DefaultNewspaperMinutes,
 		MastheadTitle: DefaultMastheadTitle, VoiceButtonLabel: DefaultVoiceButtonLabel,
-		CountdownMode: CountdownAuto, WeatherUnit: WeatherFahrenheit}
+		CountdownMode: CountdownAuto, WeatherUnit: WeatherFahrenheit, TandoorMealType: DefaultTandoorMealType}
 }
 
 // Clone returns a copy that shares nothing with b.
@@ -177,9 +189,9 @@ func (b BigScreen) String() string {
 			pins++
 		}
 	}
-	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d member_tokens:%d member_pins:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s beaconcal_calendar:%q beaconcal_write:%d immich:%q immich_token:%s album:%q ha:%q ha_token:%s map:%q nets:%q newspaper:%d unassigned:%v}",
+	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d member_tokens:%d member_pins:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s beaconcal_calendar:%q beaconcal_write:%d immich:%q immich_token:%s album:%q ha:%q ha_token:%s tandoor:%q tandoor_token:%s map:%q nets:%q newspaper:%d unassigned:%v}",
 		b.Enabled, b.Title, b.DonetickURL, set(b.DonetickToken), len(b.Members), tokens, pins, b.VoiceWSURL, set(b.VoiceWebhookToken),
-		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.BeaconCalCalendarID, b.BeaconCalWriteCalendarID, b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.HAURL, set(b.HAToken), b.MapMode,
+		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.BeaconCalCalendarID, b.BeaconCalWriteCalendarID, b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.HAURL, set(b.HAToken), b.TandoorURL, set(b.TandoorToken), b.MapMode,
 		b.WallNets, b.NewspaperMinutes, b.ShowUnassigned)
 }
 
@@ -315,6 +327,7 @@ func (b BigScreen) validate() error {
 		{"the BeaconCal address", b.BeaconCalURL},
 		{"the Immich address", b.ImmichURL},
 		{"the Home Assistant address", b.HAURL},
+		{"the Tandoor address", b.TandoorURL},
 	} {
 		if _, err := CleanServiceURL(u.what, u.v); err != nil {
 			return err
@@ -329,6 +342,7 @@ func (b BigScreen) validate() error {
 		{"the BeaconCal token", b.BeaconCalToken},
 		{"the Immich token", b.ImmichToken},
 		{"the Home Assistant token", b.HAToken},
+		{"the Tandoor token", b.TandoorToken},
 	} {
 		if c, err := CleanBigScreenSecret(s.what, s.v); err != nil {
 			return err

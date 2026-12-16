@@ -14,7 +14,8 @@ calendar sync, Linkding bookmark search, Tabs). It also has a `/big-screen`
 family wall display laid out as a newspaper front page: weather, a
 masthead and clock, an Immich photo from this day in years past, the day
 ahead (BeaconCal plus events added on the wall), a chore report from
-Donetick, tonight's supper, a countdown and the handwritten note, plus
+Donetick, tonight's supper (with Tandoor Recipes' meal plan and recipe
+pop-up), a countdown and the handwritten note, plus
 timers (a Timers card when two or more run), the Home Map, an idle
 newspaper, and a voice assistant.
 
@@ -83,6 +84,7 @@ internal/server/          HTTP handlers; routes are in server.go New()
   bigscreen_ha.go         Home Assistant lights list, candle toggle, live sync
   bigscreen_front.go      front page: /front (supper, countdown, weather),
                           Open-Meteo cache, place lookup, webhook supper
+  bigscreen_tandoor.go    Tandoor: daily pull (Server.Run), Force Pull, cache
   wallnets.go             trusted-network fence for the wall
 internal/service/         Caddy discovery -> cards, layout, tabs
 internal/caddy/           Caddy Admin API client
@@ -92,6 +94,7 @@ internal/calendar/        calendar providers: BeaconCal, Local (wall), Combined
 internal/immich/          Immich client (albums, picture of the day)
 internal/homeassistant/   Home Assistant client (light.* states, turn_on/off)
 internal/weather/         Open-Meteo client (current weather, high/low, geocoding)
+internal/tandoor/         Tandoor Recipes client (meal plan, recipe ingredients/steps)
 internal/floorplan/       floor SVG sanitizer (allowlist of shapes and text)
 internal/linkding/        Linkding search client
 internal/bigscreen/       Big Screen SSE hub (timers, announcements) and note ops
@@ -193,6 +196,28 @@ docker/                   Dockerfile and compose.yaml
   self-hosted one (or a fake in E2E tests).
 - The voice webhook's `tonight_supper` writes the setting through
   `db.Update` and broadcast `refresh` → `front`.
+- Supper order (`BigScreen.TonightSupper`): tonight's override, then
+  Tandoor's cache for today, then the weekly menu, then "No supper
+  planned yet". `Supper.Recipes` indexes the cached recipes that go with
+  it (an override only gets the ones it names).
+
+## Tandoor facts (checked against Tandoor's `serializer.py` and `api.py`)
+
+- `GET /api/meal-plan/?from_date=&to_date=` with `Authorization: Bearer
+  <token>`; the answer is a page (`{"results": [...]}`) or a plain array.
+  Both query dates filter on the entry's **end** (`to_date__date`), so we
+  ask a week ahead and keep entries whose `from_date`..`to_date` covers
+  today. Dates may be `YYYY-MM-DD` or date-times.
+- Entries have `title`, `note`, `recipe` (`{id, name}` or null),
+  `meal_type` (`{name}`) and the older `meal_type_name`.
+- `GET /api/recipe/<id>/`: `servings`, `working_time`, `waiting_time`,
+  `steps[]` (`name`, `instruction` in Markdown, `time`, `order`,
+  `ingredients[]` with `food`, `unit`, `amount` (a Decimal: number or
+  string), `note`, `is_header`, `no_amount`, `original_text`).
+- The daily pull runs in `Server.Run` (started by `main`, not by tests).
+  The cache lives in `big_screen_settings` and is written through
+  `db.Update`; a pull checks the address, token and meal type haven't
+  changed meanwhile. Tests call `s.dailyTandoorPull` directly.
 
 ## Home Assistant facts
 

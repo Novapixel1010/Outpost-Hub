@@ -147,6 +147,9 @@ func run(args []string) error {
 		}
 	})
 
+	// The Big Screen's background work (the daily Tandoor pull).
+	go srv.Run(ctx)
+
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort(opts.addr, strconv.Itoa(opts.port)),
 		Handler:           srv,
