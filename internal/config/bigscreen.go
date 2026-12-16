@@ -45,11 +45,14 @@ type BigScreen struct {
 	VoiceWebhookToken string
 	AIEndpointURL     string
 
-	// BeaconCal: the Calendar card's events (read only). BeaconCalCalendarID
-	// is "" for every calendar the key can read, or ids like "3" or "3,7".
-	BeaconCalURL        string
-	BeaconCalToken      string
-	BeaconCalCalendarID string
+	// BeaconCal: the Calendar card's events. BeaconCalCalendarID is "" for
+	// every calendar the key can read, or ids like "3" or "3,7".
+	// BeaconCalWriteCalendarID is the calendar events added on the wall go
+	// to (the key needs write access); 0 keeps them in Outpost Hub.
+	BeaconCalURL             string
+	BeaconCalToken           string
+	BeaconCalCalendarID      string
+	BeaconCalWriteCalendarID int64
 	// Immich (the picture of the day) and the house map (coming soon).
 	ImmichURL   string
 	ImmichToken string
@@ -149,9 +152,9 @@ func (b BigScreen) String() string {
 			pins++
 		}
 	}
-	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d member_tokens:%d member_pins:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s beaconcal_calendar:%q immich:%q immich_token:%s album:%q map:%q nets:%q newspaper:%d}",
+	return fmt.Sprintf("{enabled:%v title:%q donetick:%q token:%s members:%d member_tokens:%d member_pins:%d voice_ws:%q webhook_token:%s ai:%q beaconcal:%q beaconcal_token:%s beaconcal_calendar:%q beaconcal_write:%d immich:%q immich_token:%s album:%q map:%q nets:%q newspaper:%d}",
 		b.Enabled, b.Title, b.DonetickURL, set(b.DonetickToken), len(b.Members), tokens, pins, b.VoiceWSURL, set(b.VoiceWebhookToken),
-		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.BeaconCalCalendarID, b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.MapMode,
+		b.AIEndpointURL, b.BeaconCalURL, set(b.BeaconCalToken), b.BeaconCalCalendarID, b.BeaconCalWriteCalendarID, b.ImmichURL, set(b.ImmichToken), b.ImmichAlbum, b.MapMode,
 		b.WallNets, b.NewspaperMinutes)
 }
 
@@ -313,6 +316,9 @@ func (b BigScreen) validate() error {
 		return err
 	} else if c != b.BeaconCalCalendarID {
 		return fmt.Errorf("the BeaconCal calendar %q isn't in its clean form", b.BeaconCalCalendarID)
+	}
+	if b.BeaconCalWriteCalendarID < 0 {
+		return errors.New("the BeaconCal calendar for new events must be a positive id, or 0 for none")
 	}
 	if b.MapMode != "" && b.MapMode != MapModeFloorplan && b.MapMode != MapModeTiles {
 		return fmt.Errorf("the map mode must be %q or %q", MapModeFloorplan, MapModeTiles)

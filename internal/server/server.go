@@ -176,6 +176,7 @@ func New(dash Dashboarder, db *store.DB, cfg *config.Store, iconStore *icons.Sto
 	s.mux.HandleFunc("GET /api/big-screen/photo", s.handleBigScreenPhoto)
 	s.mux.HandleFunc("GET /api/big-screen/photo/image", s.handleBigScreenPhotoImage)
 	s.mux.Handle("POST /api/big-screen/immich/albums", protected(s.handleImmichAlbums))
+	s.mux.Handle("POST /api/big-screen/beaconcal/calendars", protected(s.handleBeaconCalCalendars))
 	s.mux.HandleFunc("GET /api/addons/calendar", s.handleCalendar)
 	s.mux.HandleFunc("GET /api/search", s.handleSearch)
 	s.mux.HandleFunc("GET "+themesPath+"{slug}/{file}", s.handleThemeFile)

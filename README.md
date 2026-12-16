@@ -144,9 +144,12 @@ over the config file.
   card is off
 - `POST /api/big-screen/calendar/events`: `{"member_id", "pin", "title",
   "who": [ids], "date": "YYYY-MM-DD", "all_day", "start": "HH:MM",
-  "minutes"}` adds an event (PIN-checked, `201 {"event", "undo_seconds"}`);
-  `POST /api/big-screen/calendar/events/<id>/undo` takes it back from the
-  same display within 90 seconds (`410` after)
+  "minutes"}` adds an event (PIN-checked, `201 {"event", "undo_seconds",
+  "saved_to": "beaconcal"|"wall"}`; `502` with the reason when BeaconCal
+  can't save it, `400` with BeaconCal's message for an event it turns
+  down); `POST /api/big-screen/calendar/events/<id>/undo` takes it back
+  from the same display within 90 seconds (`410` after), deleting it from
+  BeaconCal too
 - `GET /api/big-screen/events`: the wall display's Server-Sent Events
   (timers, announcements, refreshes, voice state, note changes)
 - `POST /api/big-screen/timers`: starts a timer from the wall
@@ -163,6 +166,10 @@ over the config file.
 - `POST /api/big-screen/immich/albums`: lists Immich's albums for the
   Admin panel's picker (signed in only; uses the typed address and key, or
   the saved ones)
+- `POST /api/big-screen/beaconcal/calendars`: lists the calendars
+  BeaconCal's key was granted, and its `access` (`write`, `read` or
+  `unsupported`), for the Admin panel's picker (signed in only; typed or
+  saved address and key; checking access writes nothing)
 - `POST /api/big-screen/voice/webhook`: actions from a voice assistant,
   with `Authorization: Bearer <webhook token>`; `POST
   /api/big-screen/voice/talk`: the Talk button's fallback (same-origin)
@@ -245,7 +252,9 @@ Two files in the same folder (`/data` in Docker):
     `[{"id", "name", "donetick_user_id", "color"}]`),
     `voice_ws_url`, `voice_webhook_token`, `ai_endpoint_url`,
     `beaconcal_url`, `beaconcal_token`, `beaconcal_calendar_id` (`3,7`;
-    blank for every calendar), `immich_url`, `immich_token`,
+    blank for every calendar), `beaconcal_write_calendar_id` (the
+    BeaconCal calendar events added on the wall go to; `0`, the default,
+    keeps them in Outpost Hub), `immich_url`, `immich_token`,
     `immich_album` (the chosen album's id), `map_mode` (`floorplan` or
     `tiles`), `map_config_json`, `show_calendar`, `show_photos`,
     `show_map`, `show_timers`, `show_note` (each default `1`), `wall_nets`
@@ -866,8 +875,9 @@ Big Screen tabs are:
   person's token and says what each can see.
 - **Voice & AI**: the voice assistant's WebSocket, the AI endpoint, and
   the webhook token (generated here, shown once).
-- **Calendar · Immich · Map**: BeaconCal's address, API key and
-  (optionally) which calendar ids to show; Immich's address and API key
+- **Calendar · Immich · Map**: BeaconCal's address, API key,
+  (optionally) which calendar ids to show, and where events added on the
+  wall go (**Load calendars** fills the list); Immich's address and API key
   and the album the picture of the day comes from (**Load albums** fills
   the list); and the house map's settings, still marked *Coming soon*.
 
@@ -932,12 +942,26 @@ as you go and **Back**, **Cancel** and **Save**:
    PM (or **All day**), and how long: 30 minutes to 3 hours.
 
 **Added** then offers **Home**, **Undo** (for a minute) and **Add
-another** (keeps who you are, so no second PIN). BeaconCal is read-only
-(it never writes to your CalDAV server), so events added on the wall are
-kept in Outpost Hub's `dashboard.db` (and its backups) and shown next to
-BeaconCal's; they don't appear in your CalDAV calendar. The calendar sits behind a
-Go `calendar.Provider` interface (`ListEvents`, `CreateEvent`, `DeleteEvent`),
-so a writable backend can replace that later. Without BeaconCal the card
+another** (keeps who you are, so no second PIN).
+
+**Where new events go.** With a BeaconCal API key that has **Read &
+Write** access (BeaconCal → Admin → API Keys; needs a BeaconCal with API
+writes), pick a calendar under **Save events added on the wall to** and
+the wall's events go to BeaconCal, which writes them to your CalDAV
+server, so they show up in everyone's calendar apps. Who it's for and who
+added it travel in the event's description (*For: Ada, Bo* / *Added on
+the Outpost Hub wall by Bo*), which is also how the wall gets their badges
+back. **Undo** deletes it from BeaconCal again. If BeaconCal can't save it
+(down, the key turned read-only, a date outside BeaconCal's sync window)
+the wall says why and nothing is kept elsewhere. Saving the setting checks
+the key can write and was granted that calendar, without writing anything.
+
+With **Keep them in Outpost Hub** (the default, and the only choice with a
+read-only key), events added on the wall are kept in Outpost Hub's
+`dashboard.db` (and its backups) and shown next to BeaconCal's; they don't
+reach your CalDAV calendar. Events kept here before you chose a calendar
+stay here. The calendar sits behind a Go `calendar.Provider` interface
+(`ListEvents`, `CreateEvent`, `DeleteEvent`). Without BeaconCal the card
 still works with the wall's own events; if BeaconCal is down it says so
 and still shows them.
 
@@ -1161,9 +1185,9 @@ internal/store/    SQLite dashboard database: schema, import, backup, restore
 internal/addons/   header add-ons: the list, and the weather provider interface
 internal/donetick/ Donetick API client: fetch, top-3 order, complete, cache
 internal/bigscreen/ the Big Screen's live state: timers, announcements, voice state, event subscribers, The Note's edits
-internal/calendar/  the Big Screen calendar: the Provider interface, BeaconCal (read only), the wall's own events and the two combined
+internal/calendar/  the Big Screen calendar: the Provider interface, BeaconCal (read, and write with a write key), the wall's own events and the two combined
 internal/immich/   Immich API client: albums, an album's photos, the picture of the day
-internal/beaconcal/ BeaconCal API client: fetch, events by local date, cache
+internal/beaconcal/ BeaconCal API client: fetch, events by local date, cache, event writes
 internal/linkding/ Linkding API client: bookmark search, cache
 internal/caddy/    admin API client, cached host discovery
 internal/service/  merges discovered hosts with overrides, groups and sorts
