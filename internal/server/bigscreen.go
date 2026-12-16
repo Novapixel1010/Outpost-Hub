@@ -593,8 +593,13 @@ func membersFrom(in []memberInput, saved []config.Member) ([]config.Member, erro
 		old[m.ID] = m
 	}
 	out := make([]config.Member, 0, len(in))
+	account := map[int64]string{} // Donetick user id -> who has it
 	for _, mi := range in {
 		m := config.Member{ID: mi.ID, Name: mi.Name, DonetickUserID: mi.DonetickUserID, Color: mi.Color}
+		if who, ok := account[mi.DonetickUserID]; ok && mi.DonetickUserID > 0 {
+			return nil, fmt.Errorf("%s and %s have the same Donetick account; each person needs their own", who, strings.TrimSpace(mi.Name))
+		}
+		account[mi.DonetickUserID] = strings.TrimSpace(mi.Name)
 		if prev, ok := old[mi.ID]; ok && mi.ID != "" {
 			m.DonetickToken, m.PinHash = prev.DonetickToken, prev.PinHash
 		}

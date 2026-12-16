@@ -544,3 +544,77 @@ func (s *Server) findChore(ctx context.Context, cfg config.Config, base string, 
 	}
 	return donetick.Task{}, false
 }
+
+// handleDonetickMembers lists the Donetick circle's members for the roster's
+// account picker (signed-in admin only): {"donetick_url", "donetick_token"}
+// as typed in the Admin panel, either blank for the saved ones. Only ids and
+// names come back; no token does.
+func (s *Server) handleDonetickMembers(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		URL   string `json:"donetick_url"`
+		Token string `json:"donetick_token"`
+	}
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "expected application/json")
+		return
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	cfg := s.db.Get()
+	savedBase, savedToken, _ := bigScreenDonetick(cfg)
+	raw := strings.TrimSpace(in.URL)
+	if raw == "" {
+		raw = savedBase
+	}
+	if raw == "" {
+		writeError(w, http.StatusBadRequest, "Set the Donetick address first (Donetick tab).")
+		return
+	}
+	base, err := donetick.NormalizeURL(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Donetick address: "+err.Error())
+		return
+	}
+	// Any token reads the circle: the typed one, the household one, or
+	// the first person's own.
+	token := strings.TrimSpace(in.Token)
+	if token == "" {
+		token = savedToken
+	}
+	for _, m := range cfg.BigScreen.Members {
+		if token != "" {
+			break
+		}
+		token = m.DonetickToken
+	}
+	if token == "" {
+		writeError(w, http.StatusBadRequest, "Add a Donetick token first (the household token, or someone's own), then load the accounts.")
+		return
+	}
+	list, err := donetick.Members(r.Context(), s.big.tasks.Client, base, token)
+	if err != nil {
+		msg := capitalize(err.Error()) + "."
+		if errors.Is(err, donetick.ErrUnauthorized) {
+			msg = "Donetick wouldn't list the circle's members for that token. Listing them needs a Donetick Plus account; without one, type each person's user id instead."
+		}
+		writeError(w, http.StatusBadGateway, msg)
+		return
+	}
+	type account struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	out := make([]account, 0, len(list))
+	for _, m := range list {
+		out = append(out, account{ID: m.ID, Name: m.Name})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": out})
+}
