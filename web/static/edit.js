@@ -2124,8 +2124,67 @@
     var hookGenerate = form.querySelector('[data-role="big-hook-generate"]');
     var hookClear = form.querySelector('[data-role="big-hook-clear"]');
     var clears = Array.prototype.slice.call(form.querySelectorAll('[data-role="big-clear"]'));
+    var albumLoad = form.querySelector('[data-role="big-album-load"]');
+    var albumStatus = form.querySelector('[data-role="big-album-status"]');
+    var albums = null; // the album list from Immich, once loaded
     var saved = null;
     var maxMembers = 12;
+
+    // The album picker: only the chosen album's photos reach the wall.
+    function setAlbums(list, chosen) {
+      var sel = f.immich_album;
+      sel.textContent = "";
+      var none = document.createElement("option");
+      none.value = "";
+      none.textContent = list ? "Choose an album" : "Load the albums first";
+      sel.append(none);
+      var found = false;
+      (list || []).forEach(function (a) {
+        var o = document.createElement("option");
+        o.value = a.id;
+        o.textContent = a.name + " (" + a.photos + (a.photos === 1 ? " item)" : " items)");
+        if (a.id === chosen) found = true;
+        sel.append(o);
+      });
+      if (chosen && !found) {
+        var keep = document.createElement("option");
+        keep.value = chosen;
+        keep.textContent = list ? "Saved album (not found in Immich)" : "Saved album";
+        sel.append(keep);
+      }
+      sel.value = chosen || "";
+    }
+
+    function loadAlbums(quiet) {
+      var url = f.immich_url.value.trim();
+      var token = f.immich_token.value.trim();
+      if (!url) { if (!quiet) albumStatus.textContent = "Type the Immich address first."; return; }
+      if (!token && !(saved && saved.immich_token_set)) { if (!quiet) albumStatus.textContent = "Paste an Immich API key first."; return; }
+      var chosen = f.immich_album.value;
+      albumStatus.textContent = "Loading albums…";
+      albumLoad.disabled = true;
+      fetch("/api/big-screen/immich/albums", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ immich_url: url, immich_token: token })
+      })
+        .then(function (r) {
+          if (r.status === 401) { reauth(); return; }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "Couldn’t load the albums (" + r.status + ").");
+            albums = d.albums || [];
+            setAlbums(albums, chosen);
+            albumStatus.textContent = albums.length
+              ? "Found " + albums.length + (albums.length === 1 ? " album." : " albums.") + " Pick one, then save."
+              : "Immich has no albums yet. Make one and add the photos you want on the wall.";
+          });
+        })
+        .catch(function (err) {
+          albumStatus.textContent = err instanceof TypeError ? "Couldn’t reach Outpost Hub." : err.message;
+        })
+        .finally(function () { albumLoad.disabled = false; });
+    }
+    albumLoad.addEventListener("click", function () { loadAlbums(false); });
     var tokens = { donetick_token: "Donetick API token", beaconcal_token: "BeaconCal API key", immich_token: "Immich API key" };
 
     function say(msg) { status.textContent = msg; if (msg) reveal(status); }
@@ -2179,7 +2238,7 @@
       f.enabled.checked = !!d.enabled;
       f.title.value = d.title || "";
       f.title.placeholder = d.default_title || "Family Hub";
-      ["show_calendar", "show_timers", "show_photos", "show_map"].forEach(function (k) { f[k].checked = !!d[k]; });
+      ["show_calendar", "show_timers", "show_note", "show_photos", "show_map"].forEach(function (k) { f[k].checked = !!d[k]; });
       memberList.textContent = "";
       (d.members || []).forEach(function (m) { memberList.append(memberRow(m)); });
       syncAdd();
@@ -2188,7 +2247,8 @@
       f.ai_endpoint_url.value = d.ai_endpoint_url || "";
       f.beaconcal_url.value = d.beaconcal_url || "";
       f.immich_url.value = d.immich_url || "";
-      f.immich_album.value = d.immich_album || "";
+      setAlbums(albums, d.immich_album || "");
+      albumStatus.textContent = "";
       f.map_mode.value = d.map_mode || "floorplan";
       f.map_config_json.value = d.map_config_json || "";
       f.wall_nets.value = d.wall_nets || "";
@@ -2300,6 +2360,7 @@
         members: ms,
         show_calendar: f.show_calendar.checked,
         show_timers: f.show_timers.checked,
+        show_note: f.show_note.checked,
         show_photos: f.show_photos.checked,
         show_map: f.show_map.checked,
         donetick_url: f.donetick_url.value.trim(),
@@ -2307,7 +2368,7 @@
         ai_endpoint_url: f.ai_endpoint_url.value.trim(),
         beaconcal_url: f.beaconcal_url.value.trim(),
         immich_url: f.immich_url.value.trim(),
-        immich_album: f.immich_album.value.trim(),
+        immich_album: f.immich_album.value,
         map_mode: f.map_mode.value,
         map_config_json: f.map_config_json.value.trim(),
         wall_nets: f.wall_nets.value.trim(),
@@ -2341,7 +2402,11 @@
           .then(function (r) {
             if (r.status === 401) { reauth(); return; }
             if (!r.ok) throw new Error("Couldn’t load the Big Screen settings (" + r.status + ").");
-            return r.json().then(function (d) { saved = d; reset(); });
+            return r.json().then(function (d) {
+              saved = d;
+              reset();
+              if (d.immich_url && d.immich_token_set && !albums) loadAlbums(true);
+            });
           })
           .catch(function (err) {
             fail(err instanceof TypeError ? "Couldn’t reach Outpost Hub to load the Big Screen settings." : err.message);

@@ -75,6 +75,8 @@ type Event struct {
 	Seconds int     `json:"seconds,omitempty"`
 	Target  string  `json:"target,omitempty"`
 	State   string  `json:"state,omitempty"`
+	// Rev is The Note's new revision, with Type "note".
+	Rev int64 `json:"rev,omitempty"`
 }
 
 // ErrInvalid wraps problems with an Action.
@@ -255,6 +257,14 @@ func (h *Hub) timersLocked(now time.Time) []Timer {
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+// NoteChanged tells every display The Note is now at revision rev, so
+// they read it again.
+func (h *Hub) NoteChanged(rev int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(encode(Event{Type: "note", Now: h.now().UnixMilli(), Rev: rev}))
 }
 
 // broadcastLocked sends msg to every display; one that isn't keeping up

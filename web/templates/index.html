@@ -551,7 +551,8 @@
     <fieldset class="big-widgets">
       <legend>Cards on the screen</legend>
       <label class="check"><input type="checkbox" name="show_calendar"> <span>Calendar</span></label>
-      <label class="check"><input type="checkbox" name="show_timers"> <span>Timers</span></label>
+      <label class="check"><input type="checkbox" name="show_timers"> <span>Timers (in the header, with a Start a timer button)</span></label>
+      <label class="check"><input type="checkbox" name="show_note"> <span>The Note (a handwritten note anyone can write on)</span></label>
       <label class="check"><input type="checkbox" name="show_photos"> <span>Photos</span></label>
       <label class="check"><input type="checkbox" name="show_map"> <span>House map</span></label>
       <p class="field-hint">A hidden card leaves its spot empty, so the others never move around.</p>
@@ -621,7 +622,7 @@
   </div>
 
   <div id="big-soon" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-soon" hidden>
-    <p class="field-hint big-lead">These cards hold their place on the screen with a <span class="tag">Coming soon</span> badge. Settings saved here are kept for when they’re wired up.</p>
+    <p class="field-hint big-lead">Immich gives the screen its picture of the day. The calendar and house map hold their place with a <span class="tag">Coming soon</span> badge; their settings are kept for when they’re wired up.</p>
     <section class="addon-card is-soon">
       <p class="addon-name">Calendar (BeaconCal) <span class="tag">Coming soon</span></p>
       <label class="field big-field"><span>BeaconCal address</span>
@@ -630,15 +631,21 @@
         <input type="password" name="beaconcal_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
       <button type="button" class="btn btn-small" data-role="big-clear" data-token="beaconcal_token" hidden>Remove saved key</button>
     </section>
-    <section class="addon-card is-soon">
-      <p class="addon-name">Photos (Immich) <span class="tag">Coming soon</span></p>
+    <section class="addon-card">
+      <p class="addon-name">Picture of the day (Immich)</p>
+      <p class="field-hint">One photo a day from the album you choose, on the Photos card and at the top of the newspaper. Only that album is used.
+        Make an API key in Immich (Account Settings → API Keys) with the <code>album.read</code> and <code>asset.view</code> permissions; it stays on this server.</p>
       <label class="field big-field"><span>Immich address</span>
         <input type="url" name="immich_url" placeholder="https://photos.example.com" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300"></label>
       <label class="field big-field"><span>API key</span>
         <input type="password" name="immich_token" autocomplete="new-password" spellcheck="false" maxlength="512"></label>
       <button type="button" class="btn btn-small" data-role="big-clear" data-token="immich_token" hidden>Remove saved key</button>
-      <label class="field big-field"><span>Album</span>
-        <input type="text" name="immich_album" maxlength="100" placeholder="Family favourites" autocomplete="off"></label>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Album</span>
+          <select name="immich_album" aria-describedby="big-album-status"><option value="">Load the albums first</option></select></label>
+        <button type="button" class="btn btn-small" data-role="big-album-load">Load albums</button>
+      </div>
+      <p class="field-hint" id="big-album-status" data-role="big-album-status" role="status"></p>
     </section>
     <section class="addon-card is-soon">
       <p class="addon-name">House map <span class="tag">Coming soon</span></p>

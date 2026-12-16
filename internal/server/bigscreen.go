@@ -24,6 +24,7 @@ import (
 	"github.com/novapixel1010/outpost-hub/internal/bigscreen"
 	"github.com/novapixel1010/outpost-hub/internal/config"
 	"github.com/novapixel1010/outpost-hub/internal/donetick"
+	"github.com/novapixel1010/outpost-hub/internal/immich"
 	"github.com/novapixel1010/outpost-hub/internal/store"
 )
 
@@ -56,6 +57,7 @@ type bigScreen struct {
 	hub   *bigscreen.Hub
 	tasks *donetick.Cache
 	board *donetick.BoardCache
+	photo *photoOfDay
 	talk  *http.Client
 	limit limiter
 	// done is closed when the server shuts down, ending event streams.
@@ -70,6 +72,7 @@ func newBigScreen(onError func(base string, err error)) *bigScreen {
 		hub:   bigscreen.NewHub(),
 		tasks: c,
 		board: donetick.NewBoardCache(c.Client),
+		photo: newPhotoOfDay(),
 		talk:  &http.Client{Timeout: talkTimeout},
 		done:  make(chan struct{}),
 	}
@@ -136,6 +139,9 @@ type bigScreenPage struct {
 	ShowCalendar, ShowPhotos, ShowMap, ShowTimers bool
 	// Newspaper is the idle minutes before the newspaper shows (0: never).
 	Newspaper int
+	// ShowNote shows The Note; Photo is whether an Immich album is chosen
+	// (the picture of the day).
+	ShowNote, Photo bool
 }
 
 // wsHost is what a WebSocket host may look like in the page's CSP.
@@ -171,6 +177,8 @@ func (s *Server) handleBigScreen(w http.ResponseWriter, r *http.Request) {
 		page.Members = b.Members
 		page.Talk = b.AIEndpointURL != ""
 		page.Newspaper = b.NewspaperMinutes
+		page.ShowNote = b.ShowNote
+		_, page.Photo = s.big.photo.immichClient(b)
 		page.Tasks = base != "" && token != ""
 		page.ShowCalendar, page.ShowPhotos, page.ShowMap, page.ShowTimers = b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers
 		if ws = wsOrigin(b.VoiceWSURL); ws != "" {
@@ -671,6 +679,7 @@ func (s *Server) bigScreenSettings(r *http.Request, cfg config.Config) map[strin
 		"show_photos":              b.ShowPhotos,
 		"show_map":                 b.ShowMap,
 		"show_timers":              b.ShowTimers,
+		"show_note":                b.ShowNote,
 		"wall_nets":                b.WallNets,
 		"newspaper_minutes":        b.NewspaperMinutes,
 		"your_address_trusted":     wallClientTrusted(r, bigScreenNets(b)),
@@ -706,6 +715,7 @@ type bigScreenInput struct {
 	ShowPhotos           *bool            `json:"show_photos"`
 	ShowMap              *bool            `json:"show_map"`
 	ShowTimers           *bool            `json:"show_timers"`
+	ShowNote             *bool            `json:"show_note"`
 	WallNets             *string          `json:"wall_nets"`
 	NewspaperMinutes     *int             `json:"newspaper_minutes"`
 }
@@ -762,7 +772,13 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 		setURL(&b.AIEndpointURL, in.AIEndpointURL, service("the AI endpoint")),
 		setURL(&b.BeaconCalURL, in.BeaconCalURL, service("the BeaconCal address")),
 		setSecret(&b.BeaconCalToken, in.BeaconCalToken, "the BeaconCal token"),
-		setURL(&b.ImmichURL, in.ImmichURL, service("the Immich address")),
+		setURL(&b.ImmichURL, in.ImmichURL, func(s string) (string, error) {
+			u, err := service("the Immich address")(s)
+			if err != nil || u == "" {
+				return u, err
+			}
+			return immich.NormalizeURL(u) // "…/api/" is a common paste
+		}),
 		setSecret(&b.ImmichToken, in.ImmichToken, "the Immich token"),
 	} {
 		if f != nil {
@@ -817,7 +833,7 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 	for _, f := range []struct {
 		dst *bool
 		src *bool
-	}{{&b.ShowCalendar, in.ShowCalendar}, {&b.ShowPhotos, in.ShowPhotos}, {&b.ShowMap, in.ShowMap}, {&b.ShowTimers, in.ShowTimers}} {
+	}{{&b.ShowCalendar, in.ShowCalendar}, {&b.ShowPhotos, in.ShowPhotos}, {&b.ShowMap, in.ShowMap}, {&b.ShowTimers, in.ShowTimers}, {&b.ShowNote, in.ShowNote}} {
 		if f.src != nil {
 			*f.dst = *f.src
 		}
@@ -895,6 +911,7 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 	if newToken != "" {
 		res["new_webhook_token"] = newToken // shown once, in the Admin panel
 	}
+	s.big.photo.forget()
 	// Check Donetick now, so the Admin panel can say whether it works.
 	s.big.tasks.Forget()
 	if base, token, _ := bigScreenDonetick(cfg); cfg.BigScreen.Enabled && base != "" && token != "" {

@@ -127,7 +127,21 @@ over the config file.
   done (same-origin JSON, optional body `{"member": "<id>"}` to credit
   that person, a task on the list, one per second per client)
 - `GET /api/big-screen/events`: the wall display's Server-Sent Events
-  (timers, announcements, refreshes, voice state)
+  (timers, announcements, refreshes, voice state, note changes)
+- `POST /api/big-screen/timers`: starts a timer from the wall
+  (`{"seconds", "label"}`, same-origin JSON); `POST
+  /api/big-screen/timers/<id>/cancel` cancels one
+- `GET /api/big-screen/note`: [The Note](#big-screen)'s strokes,
+  `{"strokes", "rev", "updated_at"}`; `POST /api/big-screen/note` changes
+  it (same-origin JSON: `{"op": "stroke", "stroke": {…}}`, or `undo`,
+  `clear` and `unclear` with an `id`)
+- `GET /api/big-screen/photo`: the picture of the day,
+  `{"status": "ok"|"unconfigured"|"error", "url", "taken", "place"}`;
+  `GET /api/big-screen/photo/image?day=YYYY-MM-DD` serves the image
+  itself (fetched from Immich by the server)
+- `POST /api/big-screen/immich/albums`: lists Immich's albums for the
+  Admin panel's picker (signed in only; uses the typed address and key, or
+  the saved ones)
 - `POST /api/big-screen/voice/webhook`: actions from a voice assistant,
   with `Authorization: Bearer <webhook token>`; `POST
   /api/big-screen/voice/talk`: the Talk button's fallback (same-origin)
@@ -209,10 +223,16 @@ Two files in the same folder (`/data` in Docker):
     (the roster: `[{"id", "name", "donetick_user_id", "color"}]`),
     `voice_ws_url`, `voice_webhook_token`, `ai_endpoint_url`,
     `beaconcal_url`, `beaconcal_token`, `immich_url`, `immich_token`,
-    `immich_album`, `map_mode` (`floorplan` or `tiles`), `map_config_json`,
-    `show_calendar`, `show_photos`, `show_map`, `show_timers` (default
-    `1`), `wall_nets` (default `private`) and `newspaper_minutes` (default
-    `10`; `0` turns the newspaper off). The four tokens are secrets.
+    `immich_album` (the chosen album's id), `map_mode` (`floorplan` or
+    `tiles`), `map_config_json`, `show_calendar`, `show_photos`,
+    `show_map`, `show_timers`, `show_note` (each default `1`), `wall_nets`
+    (default `private`) and `newspaper_minutes` (default `10`; `0` turns
+    the newspaper off). The four tokens are secrets.
+  - `big_screen_note`: one row for The Note: `strokes_json` (the lines,
+    `[{"id", "p": [[x, y], …], "c", "w"}]` with points from 0 to 1000
+    across and down the sheet), `cleared_json` (what the last **Clear**
+    removed, so it can be brought back for a minute), `rev` and
+    `updated_at`. Restoring a backup keeps the current note.
 
   Older databases get the new columns and tables, with their defaults, at
   startup (schema version 9; a card that already had an animation keeps
@@ -793,7 +813,8 @@ changes.
 
 `/big-screen` is a family wall display for a 1920×1080 touch monitor (it
 also works on a tablet or phone): a warm, dark glass layout with the date,
-a large clock and running timers along the top, a fixed grid of cards, and
+a large clock and running timers along the top, a fixed grid of cards
+(Tasks, Calendar, The Note, the picture of the day and the house map), and
 a dock with a big **Talk to AI** button and a small link back to the
 dashboard. It has its own settings, separate from the dashboard's.
 
@@ -811,9 +832,10 @@ Big Screen tabs are:
   parts of the people board it can fill.
 - **Voice & AI**: the voice assistant's WebSocket, the AI endpoint, and
   the webhook token (generated here, shown once).
-- **Calendar · Immich · Map**: settings for the cards marked *Coming soon*
-  (BeaconCal, an Immich album, a floor plan or map tiles), kept for when
-  they're wired up.
+- **Calendar · Immich · Map**: Immich's address and API key and the album
+  the picture of the day comes from (**Load albums** fills the list), plus
+  the settings for the cards still marked *Coming soon* (BeaconCal, a
+  floor plan or map tiles), kept for when they're wired up.
 
 Saved tokens are never sent back to the browser: the fields say *Saved*,
 leaving one blank keeps it, and **Remove** deletes it. The wall display
@@ -841,11 +863,38 @@ why on the screen and in the Admin panel's check. Without Donetick the card
 explains how to connect it; if Donetick doesn't answer, it says so and
 tries again.
 
+**Timers.** Running timers sit in the header as chips with a ring that
+empties as they count down (two at a time, then *+2 more*, which shows the
+rest). The stopwatch **+** next to them opens **Start a timer**: pick a
+name if you like (Dinner, Bath, Homework, Piano, Reading, Bedtime,
+Laundry, Tidy up, Teeth, Dogs), then tap a length (1 minute to 2 hours)
+and it starts; or type the minutes on the keypad and tap **Start**. Tap a
+chip once and it asks *Cancel?*; tap again to cancel it. A finished timer
+chimes and fills the screen with a **Stop** button. Timers started on the
+wall, by the webhook or by the voice assistant all show up on every
+display.
+
+**The Note.** A sheet of lined paper pinned to the wall that anyone can
+write on with a finger. Tap it to open the full board: five inks (black,
+blue, red, green, gold), an eraser, three widths, **Undo**, and **Clear**,
+which offers **Bring it back** for 30 seconds. Every line is saved in
+`dashboard.db` as it's drawn and appears on every open display; the card
+shows a small copy of the whole note. The note holds up to 400 lines.
+
+**The picture of the day.** With Immich set up and an album chosen, the
+Photos card shows one photo from that album each day (the same one on
+every display, changing at midnight), with when and where it was taken.
+Only the chosen album is read, and videos are skipped. Make the API key in
+Immich under Account Settings → API Keys with the `album.read` and
+`asset.view` permissions. The server fetches the photo; the wall never
+sees Immich's address or key.
+
 **The newspaper.** After the screen has been left alone for the set number
 of minutes (10 by default), it turns into a broadsheet named after the
 display (*The Burrow* becomes *The Daily Burrow*): the date and edition, a
-headline from today's progress (*2 done, 3 to go*, who leads the house,
-what's overdue), then three columns: still to do by person, done today by
+lead story (the picture of the day when there is one, otherwise a headline
+from today's progress such as *2 done, 3 to go*), a line on who leads the
+house and what's overdue, then three columns: still to do by person, done today by
 person, the points table, running timers and the last announcement. It
 moves a few pixels every minute against burn-in. A tap anywhere brings the
 wall back (without pressing what's underneath); a timer, an announcement or
@@ -879,8 +928,8 @@ or Home Assistant:
   `wake_word_detected`/`listening`, `thinking`, `tts_speaking` and
   `idle`/`tts_finished`; `stt_text` and `tts_text` show what was said and
   the answer in a card above the dock; `timer_ticking`, `timer_updated`
-  and `timer_ringing` put the assistant's own timers in the header and the
-  Timers card, counted down on the page, and a ringing one fills the
+  and `timer_ringing` put the assistant's own timers in the header,
+  counted down on the page, and a ringing one fills the
   screen with a **Stop** button. Tapping Talk sends
   `{"command":"start_listening"}`, or `{"command":"cancel_run"}` while it's
   busy; Stop sends `{"command":"stop_timer_ringing"}`. Talking to the
@@ -903,7 +952,7 @@ curl -X POST http://outpost.lan:8080/api/big-screen/voice/webhook \
 
 | Action | Fields | Effect |
 |---|---|---|
-| `start_timer` | `seconds` (1–86400), `label` | Adds a countdown to the header and the Timers card; when done it chimes and fills the screen with a **Stop** button. At most 10 run at once. |
+| `start_timer` | `seconds` (1–86400), `label` | Adds a countdown to the header; when done it chimes and fills the screen with a **Stop** button. At most 10 run at once. |
 | `cancel_timer` | `id` or `label`; neither cancels all | Removes timers. |
 | `announce` | `text` (up to 280 characters), `seconds` (default 12, up to 300) | Shows the text full screen; a tap dismisses it. |
 | `refresh` | `target`: `tasks` (default) or `page` | Reloads the task list, or the whole page. |
@@ -1033,7 +1082,8 @@ internal/config/   TOML schema, thread-safe store, default file, atomic writes
 internal/store/    SQLite dashboard database: schema, import, backup, restore
 internal/addons/   header add-ons: the list, and the weather provider interface
 internal/donetick/ Donetick API client: fetch, top-3 order, complete, cache
-internal/bigscreen/ the Big Screen's live state: timers, announcements, voice state, event subscribers
+internal/bigscreen/ the Big Screen's live state: timers, announcements, voice state, event subscribers, The Note's edits
+internal/immich/   Immich API client: albums, an album's photos, the picture of the day
 internal/beaconcal/ BeaconCal API client: fetch, events by local date, cache
 internal/linkding/ Linkding API client: bookmark search, cache
 internal/caddy/    admin API client, cached host discovery

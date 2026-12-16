@@ -54,6 +54,8 @@ type BigScreen struct {
 
 	// Which widget cards are shown (they all are by default).
 	ShowCalendar, ShowPhotos, ShowMap, ShowTimers bool
+	// ShowNote shows The Note, the family's handwritten note board.
+	ShowNote bool
 
 	// WallNets lists the networks the wall display answers (see
 	// ParseWallNets): "private" (the default), "any", or addresses and
@@ -97,7 +99,7 @@ const (
 // DefaultBigScreen is a new dashboard's Big Screen: off, every widget card
 // shown.
 func DefaultBigScreen() BigScreen {
-	return BigScreen{ShowCalendar: true, ShowPhotos: true, ShowMap: true, ShowTimers: true,
+	return BigScreen{ShowCalendar: true, ShowPhotos: true, ShowMap: true, ShowTimers: true, ShowNote: true,
 		WallNets: DefaultWallNets, NewspaperMinutes: DefaultNewspaperMinutes}
 }
 

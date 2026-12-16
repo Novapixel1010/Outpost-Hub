@@ -958,3 +958,5 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
   .big-member .btn { grid-column: 1 / -1; justify-self: start; }
 }
 .big-form .big-narrow input { max-width: 160px; }
+.big-album-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.big-album-row .big-field { flex: 1; min-width: 220px; margin: 0; }

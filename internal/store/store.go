@@ -156,7 +156,18 @@ var schema = []string{
 		show_map              INTEGER NOT NULL DEFAULT 1,
 		show_timers           INTEGER NOT NULL DEFAULT 1,
 		wall_nets             TEXT    NOT NULL DEFAULT 'private',
-		newspaper_minutes     INTEGER NOT NULL DEFAULT 10
+		newspaper_minutes     INTEGER NOT NULL DEFAULT 10,
+		show_note             INTEGER NOT NULL DEFAULT 1
+	) STRICT`,
+	// The Note: the family's handwritten note on the wall display, one row.
+	// It's content written on the wall rather than a setting, so a restore
+	// keeps the current note (see Restore).
+	`CREATE TABLE IF NOT EXISTS big_screen_note (
+		id           INTEGER PRIMARY KEY CHECK (id = 1),
+		strokes_json TEXT    NOT NULL DEFAULT '[]',
+		cleared_json TEXT    NOT NULL DEFAULT '',
+		rev          INTEGER NOT NULL DEFAULT 0,
+		updated_at   TEXT    NOT NULL DEFAULT ''
 	) STRICT`,
 	adminSchema,
 }
@@ -434,6 +445,7 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 		{"custom_cards", "tab_id", "TEXT NOT NULL DEFAULT ''"},                      // version 12
 		{"big_screen_settings", "wall_nets", "TEXT NOT NULL DEFAULT 'private'"},     // version 13
 		{"big_screen_settings", "newspaper_minutes", "INTEGER NOT NULL DEFAULT 10"}, // version 13
+		{"big_screen_settings", "show_note", "INTEGER NOT NULL DEFAULT 1"},          // version 13
 	} {
 		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
@@ -729,6 +741,15 @@ func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool,
 	if hasNets {
 		extra = `wall_nets, newspaper_minutes`
 	}
+	hasNote, err := hasColumn(ctx, q, "big_screen_settings", "show_note")
+	if err != nil {
+		return b, false, err
+	}
+	if hasNote {
+		extra += `, show_note`
+	} else {
+		extra += `, 1`
+	}
 	var members string
 	err = q.QueryRowContext(ctx, `SELECT big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
 			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
@@ -738,7 +759,7 @@ func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool,
 		&b.Enabled, &b.Title, &b.DonetickURL, &b.DonetickToken, &members,
 		&b.VoiceWSURL, &b.VoiceWebhookToken, &b.AIEndpointURL, &b.BeaconCalURL, &b.BeaconCalToken,
 		&b.ImmichURL, &b.ImmichToken, &b.ImmichAlbum, &b.MapMode, &b.MapConfigJSON,
-		&b.ShowCalendar, &b.ShowPhotos, &b.ShowMap, &b.ShowTimers, &b.WallNets, &b.NewspaperMinutes)
+		&b.ShowCalendar, &b.ShowPhotos, &b.ShowMap, &b.ShowTimers, &b.WallNets, &b.NewspaperMinutes, &b.ShowNote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return config.DefaultBigScreen(), true, nil
 	}
@@ -768,8 +789,8 @@ func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
 		INSERT INTO big_screen_settings (id, big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
 			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
 			immich_url, immich_token, immich_album, map_mode, map_config_json,
-			show_calendar, show_photos, show_map, show_timers, wall_nets, newspaper_minutes)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			show_calendar, show_photos, show_map, show_timers, wall_nets, newspaper_minutes, show_note)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			big_screen_enabled = excluded.big_screen_enabled, title = excluded.title,
 			donetick_url = excluded.donetick_url, donetick_token = excluded.donetick_token,
@@ -781,11 +802,11 @@ func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
 			map_mode = excluded.map_mode, map_config_json = excluded.map_config_json,
 			show_calendar = excluded.show_calendar, show_photos = excluded.show_photos,
 			show_map = excluded.show_map, show_timers = excluded.show_timers,
-			wall_nets = excluded.wall_nets, newspaper_minutes = excluded.newspaper_minutes`,
+			wall_nets = excluded.wall_nets, newspaper_minutes = excluded.newspaper_minutes, show_note = excluded.show_note`,
 		b.Enabled, b.Title, b.DonetickURL, b.DonetickToken, string(membersJSON),
 		b.VoiceWSURL, b.VoiceWebhookToken, b.AIEndpointURL, b.BeaconCalURL, b.BeaconCalToken,
 		b.ImmichURL, b.ImmichToken, b.ImmichAlbum, b.MapMode, b.MapConfigJSON,
-		b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers, b.WallNets, b.NewspaperMinutes,
+		b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers, b.WallNets, b.NewspaperMinutes, b.ShowNote,
 	); err != nil {
 		return fmt.Errorf("save big screen settings: %w", err)
 	}
