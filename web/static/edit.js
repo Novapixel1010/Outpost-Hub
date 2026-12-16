@@ -2202,20 +2202,43 @@
       var uid = el("input", { type: "number", min: "0", step: "1", inputmode: "numeric", "aria-label": "Donetick user id", title: "Donetick user id", value: String(m.donetick_user_id || 0) });
       var color = el("input", { type: "color", "aria-label": "Colour", title: "Colour", value: m.color || "#f0a43a" });
       var remove = el("button", { type: "button", class: "btn btn-small" }, "Remove");
-      name.dataset.k = "name"; uid.dataset.k = "uid"; color.dataset.k = "color";
+      var token = el("input", { type: "password", maxlength: "512", autocomplete: "new-password", spellcheck: "false", "aria-label": "Donetick token for " + (m.name || "this person"),
+        placeholder: m.donetick_token_set ? "Token saved — blank keeps it" : "Their Donetick token" });
+      var pin = el("input", { type: "password", maxlength: "4", inputmode: "numeric", pattern: "[0-9]{4}", autocomplete: "new-password", "aria-label": "4-digit PIN for " + (m.name || "this person"),
+        placeholder: m.pin_set ? "PIN saved" : "4-digit PIN" });
+      name.dataset.k = "name"; uid.dataset.k = "uid"; color.dataset.k = "color"; token.dataset.k = "token"; pin.dataset.k = "pin";
+      pin.addEventListener("input", function () { pin.value = pin.value.replace(/[^0-9]/g, "").slice(0, 4); });
       remove.addEventListener("click", function () {
         li.remove();
         syncAdd();
         addMember.focus();
       });
-      li.append(name, uid, color, remove);
+      var secrets = el("div", { class: "big-member-secrets" });
+      secrets.append(token, pin);
+      [["donetick_token", m.donetick_token_set, "Remove token"], ["pin", m.pin_set, "Remove PIN"]].forEach(function (x) {
+        if (!x[1]) return;
+        var b = el("button", { type: "button", class: "btn btn-small" }, x[2]);
+        b.addEventListener("click", function () {
+          li.dataset["drop_" + x[0]] = "1";
+          b.textContent = "Removed on save";
+          b.disabled = true;
+          (x[0] === "pin" ? pin : token).placeholder = "Not set";
+        });
+        secrets.append(b);
+      });
+      li.append(name, uid, color, remove, secrets);
       return li;
     }
     function syncAdd() { addMember.disabled = memberList.children.length >= maxMembers; }
     function members() {
       return Array.prototype.map.call(memberList.children, function (li) {
         var q = function (k) { return li.querySelector('[data-k="' + k + '"]'); };
-        return { id: li.dataset.id, name: q("name").value.trim(), donetick_user_id: parseInt(q("uid").value, 10) || 0, color: q("color").value };
+        var m = { id: li.dataset.id, name: q("name").value.trim(), donetick_user_id: parseInt(q("uid").value, 10) || 0, color: q("color").value };
+        // Secrets go only when typed ("" removes one); otherwise the saved one stays.
+        var tok = q("token").value.trim(), pin = q("pin").value;
+        if (tok) m.donetick_token = tok; else if (li.dataset.drop_donetick_token) m.donetick_token = "";
+        if (pin) m.pin = pin; else if (li.dataset.drop_pin) m.pin = "";
+        return m;
       });
     }
 
@@ -2225,7 +2248,7 @@
         "  -H 'Authorization: Bearer " + (set ? "<your token>" : "<generate a token first>") + "' \\\n" +
         "  -H 'Content-Type: application/json' \\\n" +
         "  -d '{\"action\":\"start_timer\",\"seconds\":300,\"label\":\"Pasta\"}'\n\n" +
-        "Actions: start_timer, cancel_timer, announce (text, seconds), refresh (target: tasks|page), voice_state (state)";
+        "Actions: start_timer, cancel_timer, announce (text, seconds), refresh (target: tasks|calendar|page), voice_state (state)";
       hookState.textContent = set ? "A webhook token is saved. Generating a new one replaces it." : "No token yet, so the webhook is off.";
       hookGenerate.textContent = set ? "Generate a new token" : "Generate token";
       hookClear.hidden = !set;
@@ -2246,6 +2269,7 @@
       f.voice_ws_url.value = d.voice_ws_url || "";
       f.ai_endpoint_url.value = d.ai_endpoint_url || "";
       f.beaconcal_url.value = d.beaconcal_url || "";
+      f.beaconcal_calendar_id.value = d.beaconcal_calendar_id || "";
       f.immich_url.value = d.immich_url || "";
       setAlbums(albums, d.immich_album || "");
       albumStatus.textContent = "";
@@ -2300,6 +2324,12 @@
             showCheck(msg, missing.length > 0);
           }
           else showCheck("Donetick: " + c.error, true);
+          (d.member_checks || []).forEach(function (mc) {
+            var line = mc.ok ? mc.name + "’s token works: " + mc.tasks + " open task" + (mc.tasks === 1 ? "" : "s") + "." : mc.name + "’s token: " + mc.error;
+            dtCheck.textContent = (dtCheck.hidden ? "" : dtCheck.textContent + " ") + line;
+            dtCheck.hidden = false;
+            if (!mc.ok) dtCheck.classList.add("is-bad");
+          });
           if (d.new_webhook_token) {
             hookToken.value = d.new_webhook_token;
             hookNew.hidden = false;
@@ -2353,6 +2383,11 @@
           memberList.children[i].querySelector("input").focus();
           return;
         }
+        if (ms[i].pin && !/^[0-9]{4}$/.test(ms[i].pin)) {
+          fail(ms[i].name + "’s PIN needs to be exactly 4 digits.");
+          memberList.children[i].querySelector('[data-k="pin"]').focus();
+          return;
+        }
       }
       var body = {
         enabled: f.enabled.checked,
@@ -2367,6 +2402,7 @@
         voice_ws_url: f.voice_ws_url.value.trim(),
         ai_endpoint_url: f.ai_endpoint_url.value.trim(),
         beaconcal_url: f.beaconcal_url.value.trim(),
+        beaconcal_calendar_id: f.beaconcal_calendar_id.value.trim(),
         immich_url: f.immich_url.value.trim(),
         immich_album: f.immich_album.value,
         map_mode: f.map_mode.value,

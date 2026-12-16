@@ -960,3 +960,5 @@ body.editing .top { box-shadow: inset 0 -2px 0 var(--accent); }
 .big-form .big-narrow input { max-width: 160px; }
 .big-album-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
 .big-album-row .big-field { flex: 1; min-width: 220px; margin: 0; }
+.big-member-secrets { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 6px; align-items: center; padding-bottom: 6px; border-bottom: 1px dashed var(--border); }
+.big-member-secrets .btn { justify-self: start; }

@@ -119,13 +119,34 @@ over the config file.
   settings (admin session; tokens only as `*_token_set`, see
   [Big Screen](#big-screen))
 - `GET /api/big-screen/tasks?member=<id>|all`: Donetick tasks for the wall
-  display, `{"status": "ok"|"unconfigured"|"loading"|"error", "member",
-  "total", "tasks": [{"id", "name", "due", "due_label", "overdue",
-  "priority", "who", "who_color"}], "people": [{"id", "name", "color",
-  "open", "due_today", "done_today", "done_names", "points"}],
-  "done_today"}`; `POST /api/big-screen/tasks/<id>/complete` marks one
-  done (same-origin JSON, optional body `{"member": "<id>"}` to credit
-  that person, a task on the list, one per second per client)
+  display, `{"status": "ok"|"unconfigured"|"no_token"|"loading"|"error",
+  "member", "message", "total", "tasks": [{"id", "name", "due",
+  "due_label", "overdue", "priority", "who", "who_id", "who_color",
+  "members"}], "people": [{"id", "name", "color", "open", "due_today",
+  "done_today", "done_names", "points"}], "done_today"}`. A person's list
+  is read with their own Donetick token only (`no_token` with a setup
+  `message` when they have none); `all` is the union of every token's
+  list. `members` says who can tick a task off. No token is ever in the
+  answer
+- `POST /api/big-screen/tasks/complete`: `{"member_id", "chore_id",
+  "pin"}` (same-origin JSON body; never the query string) ticks a chore
+  off in Donetick with that person's token, credited to them, after the
+  server checks their PIN. `403 {"code": "wrong_pin", "attempts_left"}`,
+  `429 {"code": "locked", "retry_in"}` after 3 wrong PINs (10 seconds),
+  `409 {"code": "no_pin"|"no_token"}`, `404` for a chore not on their list
+- `POST /api/big-screen/pin`: `{"member_id", "pin"}` checks a PIN (the
+  first step of Add Event), with the same lockout and answers
+- `GET /api/big-screen/calendar?start=YYYY-MM-DD&end=YYYY-MM-DD`: events
+  for the wall (default today and the next 8 days, at most 62), BeaconCal's
+  and the wall's own, `{"status": "ok"|"unconfigured"|"error", "events":
+  [{"id", "title", "start", "end", "all_day", "start_date", "end_date",
+  "who", "added_by", "source", "read_only"}]}`; `404` while the Calendar
+  card is off
+- `POST /api/big-screen/calendar/events`: `{"member_id", "pin", "title",
+  "who": [ids], "date": "YYYY-MM-DD", "all_day", "start": "HH:MM",
+  "minutes"}` adds an event (PIN-checked, `201 {"event", "undo_seconds"}`);
+  `POST /api/big-screen/calendar/events/<id>/undo` takes it back from the
+  same display within 90 seconds (`410` after)
 - `GET /api/big-screen/events`: the wall display's Server-Sent Events
   (timers, announcements, refreshes, voice state, note changes)
 - `POST /api/big-screen/timers`: starts a timer from the wall
@@ -219,15 +240,26 @@ Two files in the same folder (`/data` in Docker):
     startup when missing and can't be removed).
   - `big_screen_settings`: one row (schema version 13) for the
     [Big Screen](#big-screen): `big_screen_enabled` (default `0`),
-    `title`, `donetick_url`, `donetick_token`, `donetick_members_json`
-    (the roster: `[{"id", "name", "donetick_user_id", "color"}]`),
+    `title`, `donetick_url`, `donetick_token` (the optional household
+    token), `donetick_members_json` (the roster without secrets:
+    `[{"id", "name", "donetick_user_id", "color"}]`),
     `voice_ws_url`, `voice_webhook_token`, `ai_endpoint_url`,
-    `beaconcal_url`, `beaconcal_token`, `immich_url`, `immich_token`,
+    `beaconcal_url`, `beaconcal_token`, `beaconcal_calendar_id` (`3,7`;
+    blank for every calendar), `immich_url`, `immich_token`,
     `immich_album` (the chosen album's id), `map_mode` (`floorplan` or
     `tiles`), `map_config_json`, `show_calendar`, `show_photos`,
     `show_map`, `show_timers`, `show_note` (each default `1`), `wall_nets`
     (default `private`) and `newspaper_minutes` (default `10`; `0` turns
     the newspaper off). The four tokens are secrets.
+  - `big_screen_members`: the roster, one row per person: `id`, `name`,
+    `avatar_color`, `donetick_user_id`, `donetick_token` (their own
+    Donetick API token, a secret), `pin_hash` (a bcrypt hash of their
+    4-digit PIN; the PIN itself is never stored) and `sort_order`.
+  - `big_screen_events`: events added on the wall: `id` (`wall-…`),
+    `title`, `start_at`, `end_at` (RFC 3339 UTC), `all_day`, `start_date`,
+    `end_date` (all-day events, end exclusive), `who_json` (roster ids),
+    `added_by` and `created_at`. Restoring a backup keeps the current
+    events, like the note.
   - `big_screen_note`: one row for The Note: `strokes_json` (the lines,
     `[{"id", "p": [[x, y], …], "c", "w"}]` with points from 0 to 1000
     across and down the sheet), `cleared_json` (what the last **Clear**
@@ -824,22 +856,25 @@ edit: **Main Dashboard** (General, Theme, Add-ons, Backup & Restore) or
 Big Screen tabs are:
 
 - **General & Roster**: turn the display on, its title, the family roster
-  (a name, the person's Donetick user id and a colour; up to 12 people),
+  (a name, the person's Donetick user id, a colour, their own Donetick API
+  token and a 4-digit PIN; up to 12 people),
   which cards to show (a hidden card leaves its place empty), the trusted
   networks, and how many idle minutes before the newspaper.
-- **Donetick**: the address and API token. Leave both blank to use the
-  dashboard's Donetick add-on. Saving checks the token and says which
-  parts of the people board it can fill.
+- **Donetick**: the address and an optional household token (it fills
+  *Everyone* and the people board). Leave both blank to use the
+  dashboard's Donetick add-on. Saving checks the household token and each
+  person's token and says what each can see.
 - **Voice & AI**: the voice assistant's WebSocket, the AI endpoint, and
   the webhook token (generated here, shown once).
-- **Calendar · Immich · Map**: Immich's address and API key and the album
-  the picture of the day comes from (**Load albums** fills the list), plus
-  the settings for the cards still marked *Coming soon* (BeaconCal, a
-  floor plan or map tiles), kept for when they're wired up.
+- **Calendar · Immich · Map**: BeaconCal's address, API key and
+  (optionally) which calendar ids to show; Immich's address and API key
+  and the album the picture of the day comes from (**Load albums** fills
+  the list); and the house map's settings, still marked *Coming soon*.
 
-Saved tokens are never sent back to the browser: the fields say *Saved*,
-leaving one blank keeps it, and **Remove** deletes it. The wall display
-never sees a token or Donetick's address.
+Saved tokens and PINs are never sent back to the browser: the fields say
+*Saved*, leaving one blank keeps it, and **Remove** deletes it. The wall
+display never sees a token, a PIN (or its hash), or Donetick's,
+BeaconCal's or Immich's address.
 
 **Tasks and the people board.** Donetick stays the backend; the wall is a
 view of it. The Tasks card starts with a tile per person: their initials
@@ -850,10 +885,24 @@ have to spend. Tap a tile for that person's list (the chores assigned to
 their Donetick user, plus the ones they take turns at; someone with user
 id 0 sees the chores no one is assigned); tap it again, tap **Everyone**,
 or leave the screen alone for three minutes to go back to everyone's list.
-The list is soonest due first, overdue in red. **Done** marks a chore
-complete in Donetick (the server does it with the token), credited to the
-person whose list it was ticked off (so the points go to them), or to its
-assignee from **Everyone**; every open display reloads.
+The list is soonest due first, overdue in red.
+
+**Each person's own Donetick token.** Make a Donetick API token while
+signed in as each person (`chores:read` and `chores:write`) and paste it in
+their roster row. Their list is read with their token, and their chores are
+ticked off with it, so Donetick records it as them; nobody's token is used
+for anyone else. A person without a token gets a clear *add a token in
+Admin* message on their tile instead of someone else's list. The household
+token, if you set one, fills **Everyone** and the people board; without it
+**Everyone** is everyone's own lists put together.
+
+**PINs.** **Done** asks who did it (the people who have that chore,
+preselected when it's obvious) and their 4-digit PIN on a big keypad with
+four dots, **Clear** and **Back**. The server checks the PIN (a bcrypt
+hash; PINs go in the JSON body, never a URL) before it calls Donetick.
+After 3 wrong PINs that person's pad rests for 10 seconds, with a live
+*Try again in 10s* countdown; even the right PIN waits it out. Every open
+display reloads after a chore is ticked off.
 
 The board needs more of the token than the plain list does. In Donetick
 give it the `chores:read` scope (the list and today's history), `circle:read`
@@ -862,6 +911,35 @@ the board still works and leaves that part out; the signed-in admin sees
 why on the screen and in the Admin panel's check. Without Donetick the card
 explains how to connect it; if Donetick doesn't answer, it says so and
 tries again.
+
+**Calendar.** The Calendar card lists today and the coming week, day by
+day: the time, the title and a coloured badge for each person it's for (a
+house badge when it's for the whole family). BeaconCal events that name a
+person (*Ada dentist*) get their badge. Tap **Calendar ›** or the list for
+the full view: **Home**, **Add event**, **‹ ›** to page, and **Today**,
+**Week** and **Month** (six weeks, a few events per day and *+N more*;
+tap a day to see it all).
+
+**Add event** takes four touch steps, with the event filling in at the top
+as you go and **Back**, **Cancel** and **Save**:
+
+1. **Who**: tap your name and type your PIN (same pad and lockout as
+   above).
+2. **What**: type the title on the on-screen keyboard, and tap who it's
+   for (no one means the whole family).
+3. **Day**: tap a day tile (four weeks at a time, up to a year ahead).
+4. **Time**: tap the hour on the clock face, then :00/:15/:30/:45, AM or
+   PM (or **All day**), and how long: 30 minutes to 3 hours.
+
+**Added** then offers **Home**, **Undo** (for a minute) and **Add
+another** (keeps who you are, so no second PIN). BeaconCal is read-only
+(it never writes to your CalDAV server), so events added on the wall are
+kept in Outpost Hub's `dashboard.db` (and its backups) and shown next to
+BeaconCal's; they don't appear in your CalDAV calendar. The calendar sits behind a
+Go `calendar.Provider` interface (`ListEvents`, `CreateEvent`, `DeleteEvent`),
+so a writable backend can replace that later. Without BeaconCal the card
+still works with the wall's own events; if BeaconCal is down it says so
+and still shows them.
 
 **Timers.** Running timers sit in the header as chips with a ring that
 empties as they count down (two at a time, then *+2 more*, which shows the
@@ -955,7 +1033,7 @@ curl -X POST http://outpost.lan:8080/api/big-screen/voice/webhook \
 | `start_timer` | `seconds` (1–86400), `label` | Adds a countdown to the header; when done it chimes and fills the screen with a **Stop** button. At most 10 run at once. |
 | `cancel_timer` | `id` or `label`; neither cancels all | Removes timers. |
 | `announce` | `text` (up to 280 characters), `seconds` (default 12, up to 300) | Shows the text full screen; a tap dismisses it. |
-| `refresh` | `target`: `tasks` (default) or `page` | Reloads the task list, or the whole page. |
+| `refresh` | `target`: `tasks` (default), `calendar` or `page` | Reloads the task list, the calendar, or the whole page. |
 | `voice_state` | `state`: `idle`, `listening`, `thinking`, `speaking` | Shows the assistant's state on the Talk button. |
 
 The answer is `{"ok": true, "event": {…}, "displays": <open displays>}`.
@@ -1083,6 +1161,7 @@ internal/store/    SQLite dashboard database: schema, import, backup, restore
 internal/addons/   header add-ons: the list, and the weather provider interface
 internal/donetick/ Donetick API client: fetch, top-3 order, complete, cache
 internal/bigscreen/ the Big Screen's live state: timers, announcements, voice state, event subscribers, The Note's edits
+internal/calendar/  the Big Screen calendar: the Provider interface, BeaconCal (read only), the wall's own events and the two combined
 internal/immich/   Immich API client: albums, an album's photos, the picture of the day
 internal/beaconcal/ BeaconCal API client: fetch, events by local date, cache
 internal/linkding/ Linkding API client: bookmark search, cache
