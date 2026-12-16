@@ -276,8 +276,8 @@ type bigScreenTask struct {
 	Who      string `json:"who,omitempty"`
 	WhoID    string `json:"who_id,omitempty"`
 	WhoColor string `json:"who_color,omitempty"`
-	// Members are the roster ids whose own token sees it: who can tick it
-	// off (with their PIN).
+	// Members are the roster ids who can tick it off (with their PIN): the
+	// people it's assigned to in Donetick, or everyone when no one is.
 	Members []string `json:"members"`
 }
 
@@ -321,7 +321,6 @@ func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
 
 	// Everyone's chores: the union of what each token sees.
 	byID := map[int64]donetick.Task{}
-	seenBy := map[int64][]string{}
 	var errs []string
 	good, waiting := 0, 0
 	var own *taskList
@@ -344,9 +343,8 @@ func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		good++
 		for _, t := range l.tasks {
-			byID[t.ID] = t
-			if l.member != "" {
-				seenBy[t.ID] = append(seenBy[t.ID], l.member)
+			if b.ShowUnassigned || !unassigned(t) {
+				byID[t.ID] = t
 			}
 		}
 	}
@@ -385,10 +383,10 @@ func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
 	if admin {
 		var notes []string
 		if board.MembersErr != nil {
-			notes = append(notes, "points: "+board.MembersErr.Error()+" (the token needs circle:read)")
+			notes = append(notes, "points: "+board.MembersErr.Error()+" (Donetick needs a Plus account for this)")
 		}
 		if board.DoneErr != nil {
-			notes = append(notes, "done today: "+board.DoneErr.Error()+" (the token needs chores:read)")
+			notes = append(notes, "done today: "+board.DoneErr.Error())
 		}
 		if len(notes) > 0 {
 			res["board_error"] = strings.Join(notes, "; ")
@@ -415,7 +413,7 @@ func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		picked = nil
 		for _, t := range own.tasks {
-			if taskFor(t, member.DonetickUserID) {
+			if onListOf(t, member.DonetickUserID, b.ShowUnassigned) {
 				picked = append(picked, t)
 			}
 		}
@@ -443,10 +441,7 @@ func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]bigScreenTask, 0, len(picked))
 	for _, t := range picked {
-		it := bigScreenTask{ID: t.ID, Name: t.Name, Priority: t.Priority, Members: seenBy[t.ID]}
-		if it.Members == nil {
-			it.Members = []string{}
-		}
+		it := bigScreenTask{ID: t.ID, Name: t.Name, Priority: t.Priority, Members: whoCan(t, b.Members)}
 		if !t.Due.IsZero() {
 			due := t.Due.In(now.Location())
 			it.Due, it.Overdue, it.DueLabel = due.Format(time.RFC3339), due.Before(now), dueLabel(due, now)
@@ -462,8 +457,9 @@ func (s *Server) handleBigScreenTasks(w http.ResponseWriter, r *http.Request) {
 
 // handleBigScreenComplete ticks a chore off from the wall:
 // {"member_id", "chore_id", "pin"}. The PIN is checked first (three wrong
-// ones rest the pad), then the chore must be on that person's own list,
-// and Donetick is told with that person's token.
+// ones rest the pad), then the chore must be assigned to that person in
+// Donetick (or to no one), and Donetick is told with that person's token,
+// so it credits them.
 func (s *Server) handleBigScreenComplete(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Member string `json:"member_id"`
@@ -493,21 +489,27 @@ func (s *Server) handleBigScreenComplete(w http.ResponseWriter, r *http.Request)
 	if m, ok = s.verifyPIN(w, cfg.BigScreen, in.Member, in.PIN); !ok {
 		return
 	}
-	tasks, _, listed := s.big.cacheFor(base, m.DonetickToken).Top(r.Context(), base, m.DonetickToken, bigScreenTaskWait)
-	found := false
-	for _, t := range tasks {
-		found = found || t.ID == in.Chore
+	chore, found := s.findChore(r.Context(), cfg, base, m, in.Chore)
+	if !found {
+		writeError(w, http.StatusNotFound, "That task isn't on Donetick's list any more.")
+		return
 	}
-	if !listed || !found {
-		writeError(w, http.StatusNotFound, "That task isn't on "+m.Name+"'s Donetick list any more.")
+	if !mayComplete(chore, m) {
+		writeError(w, http.StatusForbidden, "That task is assigned to someone else in Donetick.")
 		return
 	}
 	if !s.big.limit.allow("complete "+auth.ClientKey(r), completeGap) {
 		writeError(w, http.StatusTooManyRequests, "One moment…")
 		return
 	}
-	if err := donetick.Complete(r.Context(), s.big.tasks.Client, base, m.DonetickToken, in.Chore, m.DonetickUserID); err != nil {
+	// No completedBy: the token's own account is the one credited.
+	if err := donetick.Complete(r.Context(), s.big.tasks.Client, base, m.DonetickToken, in.Chore, 0); err != nil {
 		s.log.Warn("big screen: couldn't complete a task", "url", base, "task", in.Chore, "member", m.ID, "err", err)
+		var refused *donetick.RefusedError
+		if errors.As(err, &refused) {
+			writeError(w, http.StatusConflict, refused.Friendly(m.Name))
+			return
+		}
 		msg := "Donetick didn't take that. Try again in a moment."
 		if s.auth.Authenticated(r) {
 			msg += " (" + err.Error() + ")"
@@ -520,4 +522,25 @@ func (s *Server) handleBigScreenComplete(w http.ResponseWriter, r *http.Request)
 	// Other displays reload their list too.
 	_, _ = s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "tasks"})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": in.Chore, "member": m.ID})
+}
+
+// findChore looks the chore up in m's own list first, then in what the
+// other tokens see.
+func (s *Server) findChore(ctx context.Context, cfg config.Config, base string, m config.Member, id int64) (donetick.Task, bool) {
+	if tasks, _, ok := s.big.cacheFor(base, m.DonetickToken).Top(ctx, base, m.DonetickToken, bigScreenTaskWait); ok {
+		for _, t := range tasks {
+			if t.ID == id {
+				return t, true
+			}
+		}
+	}
+	_, household, _ := bigScreenDonetick(cfg)
+	for _, l := range s.familyTasks(ctx, base, household, cfg.BigScreen.Members) {
+		for _, t := range l.tasks {
+			if t.ID == id {
+				return t, true
+			}
+		}
+	}
+	return donetick.Task{}, false
 }

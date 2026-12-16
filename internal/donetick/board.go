@@ -17,8 +17,8 @@ import (
 // The Big Screen's people board needs two more things from Donetick than
 // the task list: who is in the circle (with their points), and which
 // chores were done today and by whom. Both use the same secretkey header.
-// The token needs the circle:read and chores:read scopes for these, and a
-// chores write scope to tick tasks off.
+// Donetick serves the circle's members (and completing chores) to API
+// tokens on Plus accounts only.
 const (
 	// MembersPath lists the circle's members.
 	MembersPath = "/eapi/v1/circle/members"
