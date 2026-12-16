@@ -163,7 +163,20 @@ var schema = []string{
 		beaconcal_write_calendar_id INTEGER NOT NULL DEFAULT 0,
 		show_unassigned       INTEGER NOT NULL DEFAULT 1,
 		ha_url                TEXT    NOT NULL DEFAULT '',
-		ha_token              TEXT    NOT NULL DEFAULT ''
+		ha_token              TEXT    NOT NULL DEFAULT '',
+		masthead_title        TEXT    NOT NULL DEFAULT 'THE DAILY DASHBOARD',
+		voice_button_label    TEXT    NOT NULL DEFAULT 'Talk to AI',
+		supper_weekly_json    TEXT    NOT NULL DEFAULT '',
+		supper_override_date  TEXT    NOT NULL DEFAULT '',
+		supper_override_text  TEXT    NOT NULL DEFAULT '',
+		countdown_mode        TEXT    NOT NULL DEFAULT 'auto',
+		countdown_title       TEXT    NOT NULL DEFAULT '',
+		countdown_date        TEXT    NOT NULL DEFAULT '',
+		notice_text           TEXT    NOT NULL DEFAULT '',
+		weather_location      TEXT    NOT NULL DEFAULT '',
+		weather_lat           REAL    NOT NULL DEFAULT 0,
+		weather_lon           REAL    NOT NULL DEFAULT 0,
+		weather_unit          TEXT    NOT NULL DEFAULT 'fahrenheit'
 	) STRICT`,
 	// The wall display's family roster, one row per person, in order. The
 	// Donetick token is a secret like the others; pin_hash is a bcrypt
@@ -263,7 +276,7 @@ type State struct {
 	// hasRive, hasTheme, hasCardRive, hasSnow and hasAddons are false for
 	// state read from a database made before those columns existed (an
 	// old backup).
-	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding, hasTabs, hasBigScreen, hasHA bool
+	hasRive, hasTheme, hasCardRive, hasSnow, hasAddons, hasDonetick, hasCustomCards, hasRiveLoop, hasCalendar, hasLinkding, hasTabs, hasBigScreen, hasHA, hasFront bool
 }
 
 func stateOf(c config.Config) State {
@@ -297,6 +310,7 @@ func stateOf(c config.Config) State {
 		hasTabs:          true,
 		hasBigScreen:     true,
 		hasHA:            true,
+		hasFront:         true,
 	}
 }
 
@@ -471,46 +485,59 @@ func initSchema(ctx context.Context, db *sql.DB, seed State) error {
 	// Older databases lack columns added since. Names and definitions are
 	// constants.
 	for _, col := range []struct{ table, name, def string }{
-		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},                          // version 2
-		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"},                     // version 2
-		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},                            // version 3
-		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},                        // version 4
-		{"settings", "theme", "TEXT NOT NULL DEFAULT 'default'"},                             // version 5
-		{"settings", "snow_enabled", "INTEGER"},                                              // version 5
-		{"settings", "addon_clock_enabled", "INTEGER NOT NULL DEFAULT 0"},                    // version 6
-		{"settings", "addon_clock_format", "TEXT NOT NULL DEFAULT 'auto'"},                   // version 6
-		{"settings", "addon_donetick_enabled", "INTEGER NOT NULL DEFAULT 0"},                 // version 7
-		{"settings", "addon_donetick_url", "TEXT NOT NULL DEFAULT ''"},                       // version 7
-		{"settings", "addon_donetick_token", "TEXT NOT NULL DEFAULT ''"},                     // version 7
-		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                               // version 4
-		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},                        // version 4
-		{"settings", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                                // version 9
-		{"services", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                                // version 9
-		{"services", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},                           // version 9
-		{"services", "rive_state", "TEXT NOT NULL DEFAULT ''"},                               // version 9
-		{"custom_cards", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                           // version 9
-		{"custom_cards", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                            // version 9
-		{"custom_cards", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},                       // version 9
-		{"custom_cards", "rive_state", "TEXT NOT NULL DEFAULT ''"},                           // version 9
-		{"settings", "addon_calendar_sync_enabled", "INTEGER NOT NULL DEFAULT 0"},            // version 10
-		{"settings", "addon_calendar_url", "TEXT NOT NULL DEFAULT ''"},                       // version 10
-		{"settings", "addon_calendar_api_key", "TEXT NOT NULL DEFAULT ''"},                   // version 10
-		{"settings", "linkding_enabled", "INTEGER NOT NULL DEFAULT 0"},                       // version 11
-		{"settings", "linkding_url", "TEXT NOT NULL DEFAULT ''"},                             // version 11
-		{"settings", "linkding_token", "TEXT NOT NULL DEFAULT ''"},                           // version 11
-		{"settings", "linkding_name", "TEXT NOT NULL DEFAULT 'Linkding'"},                    // version 11
-		{"settings", "tabs_enabled", "INTEGER NOT NULL DEFAULT 0"},                           // version 12
-		{"settings", "default_caddy_tab", "TEXT NOT NULL DEFAULT 'services'"},                // version 12
-		{"services", "tab_id", "TEXT NOT NULL DEFAULT ''"},                                   // version 12
-		{"custom_cards", "tab_id", "TEXT NOT NULL DEFAULT ''"},                               // version 12
-		{"big_screen_settings", "wall_nets", "TEXT NOT NULL DEFAULT 'private'"},              // version 13
-		{"big_screen_settings", "newspaper_minutes", "INTEGER NOT NULL DEFAULT 10"},          // version 13
-		{"big_screen_settings", "show_note", "INTEGER NOT NULL DEFAULT 1"},                   // version 13
-		{"big_screen_settings", "beaconcal_calendar_id", "TEXT NOT NULL DEFAULT ''"},         // version 13
-		{"big_screen_settings", "beaconcal_write_calendar_id", "INTEGER NOT NULL DEFAULT 0"}, // version 13
-		{"big_screen_settings", "show_unassigned", "INTEGER NOT NULL DEFAULT 1"},             // version 13
-		{"big_screen_settings", "ha_url", "TEXT NOT NULL DEFAULT ''"},                        // version 14
-		{"big_screen_settings", "ha_token", "TEXT NOT NULL DEFAULT ''"},                      // version 14
+		{"settings", "caddy_admin_url", "TEXT NOT NULL DEFAULT ''"},                              // version 2
+		{"settings", "caddy_admin_url_seed", "TEXT NOT NULL DEFAULT ''"},                         // version 2
+		{"settings", "enable_rive", "INTEGER NOT NULL DEFAULT 0"},                                // version 3
+		{"settings", "rive_theme", "TEXT NOT NULL DEFAULT 'default'"},                            // version 4
+		{"settings", "theme", "TEXT NOT NULL DEFAULT 'default'"},                                 // version 5
+		{"settings", "snow_enabled", "INTEGER"},                                                  // version 5
+		{"settings", "addon_clock_enabled", "INTEGER NOT NULL DEFAULT 0"},                        // version 6
+		{"settings", "addon_clock_format", "TEXT NOT NULL DEFAULT 'auto'"},                       // version 6
+		{"settings", "addon_donetick_enabled", "INTEGER NOT NULL DEFAULT 0"},                     // version 7
+		{"settings", "addon_donetick_url", "TEXT NOT NULL DEFAULT ''"},                           // version 7
+		{"settings", "addon_donetick_token", "TEXT NOT NULL DEFAULT ''"},                         // version 7
+		{"services", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                                   // version 4
+		{"services", "rive_trigger", "TEXT NOT NULL DEFAULT 'hover'"},                            // version 4
+		{"settings", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                                    // version 9
+		{"services", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                                    // version 9
+		{"services", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},                               // version 9
+		{"services", "rive_state", "TEXT NOT NULL DEFAULT ''"},                                   // version 9
+		{"custom_cards", "rive_asset", "TEXT NOT NULL DEFAULT ''"},                               // version 9
+		{"custom_cards", "rive_loop", "TEXT NOT NULL DEFAULT ''"},                                // version 9
+		{"custom_cards", "rive_enabled", "INTEGER NOT NULL DEFAULT 1"},                           // version 9
+		{"custom_cards", "rive_state", "TEXT NOT NULL DEFAULT ''"},                               // version 9
+		{"settings", "addon_calendar_sync_enabled", "INTEGER NOT NULL DEFAULT 0"},                // version 10
+		{"settings", "addon_calendar_url", "TEXT NOT NULL DEFAULT ''"},                           // version 10
+		{"settings", "addon_calendar_api_key", "TEXT NOT NULL DEFAULT ''"},                       // version 10
+		{"settings", "linkding_enabled", "INTEGER NOT NULL DEFAULT 0"},                           // version 11
+		{"settings", "linkding_url", "TEXT NOT NULL DEFAULT ''"},                                 // version 11
+		{"settings", "linkding_token", "TEXT NOT NULL DEFAULT ''"},                               // version 11
+		{"settings", "linkding_name", "TEXT NOT NULL DEFAULT 'Linkding'"},                        // version 11
+		{"settings", "tabs_enabled", "INTEGER NOT NULL DEFAULT 0"},                               // version 12
+		{"settings", "default_caddy_tab", "TEXT NOT NULL DEFAULT 'services'"},                    // version 12
+		{"services", "tab_id", "TEXT NOT NULL DEFAULT ''"},                                       // version 12
+		{"custom_cards", "tab_id", "TEXT NOT NULL DEFAULT ''"},                                   // version 12
+		{"big_screen_settings", "wall_nets", "TEXT NOT NULL DEFAULT 'private'"},                  // version 13
+		{"big_screen_settings", "newspaper_minutes", "INTEGER NOT NULL DEFAULT 10"},              // version 13
+		{"big_screen_settings", "show_note", "INTEGER NOT NULL DEFAULT 1"},                       // version 13
+		{"big_screen_settings", "beaconcal_calendar_id", "TEXT NOT NULL DEFAULT ''"},             // version 13
+		{"big_screen_settings", "beaconcal_write_calendar_id", "INTEGER NOT NULL DEFAULT 0"},     // version 13
+		{"big_screen_settings", "show_unassigned", "INTEGER NOT NULL DEFAULT 1"},                 // version 13
+		{"big_screen_settings", "ha_url", "TEXT NOT NULL DEFAULT ''"},                            // version 14
+		{"big_screen_settings", "ha_token", "TEXT NOT NULL DEFAULT ''"},                          // version 14
+		{"big_screen_settings", "masthead_title", "TEXT NOT NULL DEFAULT 'THE DAILY DASHBOARD'"}, // version 14
+		{"big_screen_settings", "voice_button_label", "TEXT NOT NULL DEFAULT 'Talk to AI'"},      // version 14
+		{"big_screen_settings", "supper_weekly_json", "TEXT NOT NULL DEFAULT ''"},                // version 14
+		{"big_screen_settings", "supper_override_date", "TEXT NOT NULL DEFAULT ''"},              // version 14
+		{"big_screen_settings", "supper_override_text", "TEXT NOT NULL DEFAULT ''"},              // version 14
+		{"big_screen_settings", "countdown_mode", "TEXT NOT NULL DEFAULT 'auto'"},                // version 14
+		{"big_screen_settings", "countdown_title", "TEXT NOT NULL DEFAULT ''"},                   // version 14
+		{"big_screen_settings", "countdown_date", "TEXT NOT NULL DEFAULT ''"},                    // version 14
+		{"big_screen_settings", "notice_text", "TEXT NOT NULL DEFAULT ''"},                       // version 14
+		{"big_screen_settings", "weather_location", "TEXT NOT NULL DEFAULT ''"},                  // version 14
+		{"big_screen_settings", "weather_lat", "REAL NOT NULL DEFAULT 0"},                        // version 14
+		{"big_screen_settings", "weather_lon", "REAL NOT NULL DEFAULT 0"},                        // version 14
+		{"big_screen_settings", "weather_unit", "TEXT NOT NULL DEFAULT 'fahrenheit'"},            // version 14
 	} {
 		has, err := hasColumn(ctx, tx, col.table, col.name)
 		if err != nil {
@@ -741,6 +768,10 @@ func load(ctx context.Context, q querier) (State, int64, error) {
 		return State{}, 0, err
 	}
 	st.hasHA = st.hasHA && st.hasBigScreen
+	if st.hasFront, err = hasColumn(ctx, q, "big_screen_settings", "masthead_title"); err != nil {
+		return State{}, 0, err
+	}
+	st.hasFront = st.hasFront && st.hasBigScreen
 	return st, rev, nil
 }
 
@@ -855,7 +886,17 @@ func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool,
 	} else {
 		extra += `, '', ''`
 	}
-	var members string
+	hasFront, err := hasColumn(ctx, q, "big_screen_settings", "masthead_title")
+	if err != nil {
+		return b, false, err
+	}
+	if hasFront {
+		extra += `, masthead_title, voice_button_label, supper_weekly_json, supper_override_date, supper_override_text,
+			countdown_mode, countdown_title, countdown_date, notice_text, weather_location, weather_lat, weather_lon, weather_unit`
+	} else {
+		extra += `, 'THE DAILY DASHBOARD', 'Talk to AI', '', '', '', 'auto', '', '', '', '', 0, 0, 'fahrenheit'`
+	}
+	var members, week string
 	err = q.QueryRowContext(ctx, `SELECT big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
 			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
 			immich_url, immich_token, immich_album, map_mode, map_config_json,
@@ -864,12 +905,17 @@ func loadBigScreen(ctx context.Context, q querier) (b config.BigScreen, ok bool,
 		&b.Enabled, &b.Title, &b.DonetickURL, &b.DonetickToken, &members,
 		&b.VoiceWSURL, &b.VoiceWebhookToken, &b.AIEndpointURL, &b.BeaconCalURL, &b.BeaconCalToken,
 		&b.ImmichURL, &b.ImmichToken, &b.ImmichAlbum, &b.MapMode, &b.MapConfigJSON,
-		&b.ShowCalendar, &b.ShowPhotos, &b.ShowMap, &b.ShowTimers, &b.WallNets, &b.NewspaperMinutes, &b.ShowNote, &b.BeaconCalCalendarID, &b.BeaconCalWriteCalendarID, &b.ShowUnassigned, &b.HAURL, &b.HAToken)
+		&b.ShowCalendar, &b.ShowPhotos, &b.ShowMap, &b.ShowTimers, &b.WallNets, &b.NewspaperMinutes, &b.ShowNote, &b.BeaconCalCalendarID, &b.BeaconCalWriteCalendarID, &b.ShowUnassigned, &b.HAURL, &b.HAToken,
+		&b.MastheadTitle, &b.VoiceButtonLabel, &week, &b.SupperOverrideDate, &b.SupperOverrideText,
+		&b.CountdownMode, &b.CountdownTitle, &b.CountdownDate, &b.NoticeText, &b.WeatherLocation, &b.WeatherLat, &b.WeatherLon, &b.WeatherUnit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return config.DefaultBigScreen(), true, nil
 	}
 	if err != nil {
 		return b, false, fmt.Errorf("read big screen settings: %w", err)
+	}
+	if b.SupperWeek, err = config.ParseSupperWeek(week); err != nil {
+		return b, false, fmt.Errorf("big_screen_settings.supper_weekly_json: %w", err)
 	}
 	if err := json.Unmarshal([]byte(members), &b.Members); err != nil {
 		return b, false, fmt.Errorf("big_screen_settings.donetick_members_json is not a JSON list of people: %w", err)
@@ -928,8 +974,11 @@ func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
 		INSERT INTO big_screen_settings (id, big_screen_enabled, title, donetick_url, donetick_token, donetick_members_json,
 			voice_ws_url, voice_webhook_token, ai_endpoint_url, beaconcal_url, beaconcal_token,
 			immich_url, immich_token, immich_album, map_mode, map_config_json,
-			show_calendar, show_photos, show_map, show_timers, wall_nets, newspaper_minutes, show_note, beaconcal_calendar_id, beaconcal_write_calendar_id, show_unassigned, ha_url, ha_token)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			show_calendar, show_photos, show_map, show_timers, wall_nets, newspaper_minutes, show_note, beaconcal_calendar_id, beaconcal_write_calendar_id, show_unassigned, ha_url, ha_token,
+			masthead_title, voice_button_label, supper_weekly_json, supper_override_date, supper_override_text,
+			countdown_mode, countdown_title, countdown_date, notice_text, weather_location, weather_lat, weather_lon, weather_unit)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			big_screen_enabled = excluded.big_screen_enabled, title = excluded.title,
 			donetick_url = excluded.donetick_url, donetick_token = excluded.donetick_token,
@@ -945,12 +994,20 @@ func writeBigScreen(ctx context.Context, tx *sql.Tx, b config.BigScreen) error {
 			beaconcal_calendar_id = excluded.beaconcal_calendar_id,
 			beaconcal_write_calendar_id = excluded.beaconcal_write_calendar_id,
 			show_unassigned = excluded.show_unassigned,
-			ha_url = excluded.ha_url, ha_token = excluded.ha_token`,
+			ha_url = excluded.ha_url, ha_token = excluded.ha_token,
+			masthead_title = excluded.masthead_title, voice_button_label = excluded.voice_button_label,
+			supper_weekly_json = excluded.supper_weekly_json, supper_override_date = excluded.supper_override_date,
+			supper_override_text = excluded.supper_override_text, countdown_mode = excluded.countdown_mode,
+			countdown_title = excluded.countdown_title, countdown_date = excluded.countdown_date,
+			notice_text = excluded.notice_text, weather_location = excluded.weather_location,
+			weather_lat = excluded.weather_lat, weather_lon = excluded.weather_lon, weather_unit = excluded.weather_unit`,
 		b.Enabled, b.Title, b.DonetickURL, b.DonetickToken, string(membersJSON),
 		b.VoiceWSURL, b.VoiceWebhookToken, b.AIEndpointURL, b.BeaconCalURL, b.BeaconCalToken,
 		b.ImmichURL, b.ImmichToken, b.ImmichAlbum, b.MapMode, b.MapConfigJSON,
 		b.ShowCalendar, b.ShowPhotos, b.ShowMap, b.ShowTimers, b.WallNets, b.NewspaperMinutes, b.ShowNote, b.BeaconCalCalendarID, b.BeaconCalWriteCalendarID, b.ShowUnassigned,
 		b.HAURL, b.HAToken,
+		b.MastheadTitle, b.VoiceButtonLabel, config.SupperWeekJSON(b.SupperWeek), b.SupperOverrideDate, b.SupperOverrideText,
+		b.CountdownMode, b.CountdownTitle, b.CountdownDate, b.NoticeText, b.WeatherLocation, b.WeatherLat, b.WeatherLon, b.WeatherUnit,
 	); err != nil {
 		return fmt.Errorf("save big screen settings: %w", err)
 	}

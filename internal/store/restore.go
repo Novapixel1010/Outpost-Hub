@@ -95,6 +95,15 @@ func (s *DB) Restore(ctx context.Context, r io.Reader) error {
 		st.BigScreen.HAURL, st.BigScreen.HAToken = s.state.BigScreen.HAURL, s.state.BigScreen.HAToken
 		st.hasHA = true
 	}
+	if !st.hasFront {
+		// Backups from before the front page keep its current settings.
+		cur, b := s.state.BigScreen, &st.BigScreen
+		b.MastheadTitle, b.VoiceButtonLabel, b.SupperWeek = cur.MastheadTitle, cur.VoiceButtonLabel, cur.SupperWeek
+		b.SupperOverrideDate, b.SupperOverrideText = cur.SupperOverrideDate, cur.SupperOverrideText
+		b.CountdownMode, b.CountdownTitle, b.CountdownDate, b.NoticeText = cur.CountdownMode, cur.CountdownTitle, cur.CountdownDate, cur.NoticeText
+		b.WeatherLocation, b.WeatherLat, b.WeatherLon, b.WeatherUnit = cur.WeatherLocation, cur.WeatherLat, cur.WeatherLon, cur.WeatherUnit
+		st.hasFront = true
+	}
 	if !st.hasTabs {
 		// Backups from before the Tabs add-on keep the current tabs, and
 		// cards in both keep their current tab.

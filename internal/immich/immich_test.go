@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNormalizeURL(t *testing.T) {
@@ -97,5 +98,23 @@ func TestClient(t *testing.T) {
 	c.Key = "wrong"
 	if _, err := c.Albums(ctx); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("wrong key: %v", err)
+	}
+}
+
+func TestMemory(t *testing.T) {
+	d := func(s string) time.Time { t, _ := time.Parse("2006-01-02", s); return t }
+	today := d("2026-12-16")
+	photos := []Photo{
+		{ID: "a", Taken: d("2026-12-16")}, // today: not a memory
+		{ID: "b", Taken: d("2023-12-16")},
+		{ID: "c", Taken: d("2025-12-16")},
+		{ID: "d", Taken: d("2025-12-15")},
+	}
+	p, ok := Memory(photos, "alb", today)
+	if !ok || p.ID != "c" || YearsAgo(p, today) != 1 {
+		t.Fatalf("memory: %+v %v", p, ok)
+	}
+	if _, ok := Memory(photos[3:], "alb", today); ok {
+		t.Fatal("found a memory on another day")
 	}
 }

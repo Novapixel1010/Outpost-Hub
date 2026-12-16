@@ -52,6 +52,8 @@ connecting to Caddy's admin API from a container.
 | `--debug` | `OUTPOST_DEBUG` | off | Log each request |
 | | `OUTPOST_ADMIN_PASSWORD_HASH` | none | Optional bcrypt hash of the admin password, instead of creating it in the browser (see [Signing in](#signing-in)) |
 | | `OUTPOST_ADMIN_PASSWORD` | none | Optional plain admin password, used if no hash is set |
+| | `OUTPOST_OPEN_METEO_URL` | `https://api.open-meteo.com` | A self-hosted Open-Meteo for the Big Screen's weather (`/v1/forecast` is added) |
+| | `OUTPOST_OPEN_METEO_GEOCODING_URL` | `https://geocoding-api.open-meteo.com` | A self-hosted Open-Meteo geocoder for the weather place lookup (`/v1/search` is added) |
 
 Flags take precedence over environment variables, and both take precedence
 over the config file.
@@ -159,8 +161,19 @@ over the config file.
   `{"strokes", "rev", "updated_at"}`; `POST /api/big-screen/note` changes
   it (same-origin JSON: `{"op": "stroke", "stroke": {…}}`, or `undo`,
   `clear` and `unclear` with an `id`)
+- `GET /api/big-screen/front`: the [front page](#the-front-page)'s words,
+  `{"date", "masthead", "supper": {"text", "planned", "override"},
+  "countdown": {"title", "date", "days", "source"} | null, "notice",
+  "weather": {"status": "ok"|"unconfigured"|"error", "temp", "high",
+  "low", "condition", "code", "unit", "location"}}` (wall; the weather's
+  `error` only for the signed-in admin)
+- `GET /api/big-screen/weather/places?q=Albany`: looks a place up with
+  Open-Meteo's geocoder for the Front Page tab, `{"places": [{"label",
+  "lat", "lon"}]}` (signed in only)
 - `GET /api/big-screen/photo`: the picture of the day,
-  `{"status": "ok"|"unconfigured"|"error", "url", "taken", "place"}`;
+  `{"status": "ok"|"unconfigured"|"error", "url", "taken", "place",
+  "years_ago"}` (`years_ago` when it was taken on this day in an earlier
+  year);
   `GET /api/big-screen/photo/image?day=YYYY-MM-DD` serves the image
   itself (fetched from Immich by the server)
 - `POST /api/big-screen/immich/albums`: lists Immich's albums for the
@@ -200,7 +213,9 @@ over the config file.
   `media`; `x_pct` and `y_pct` run from 0 to 100 across and down the
   floor's drawing)
 - `POST /api/big-screen/voice/webhook`: actions from a voice assistant,
-  with `Authorization: Bearer <webhook token>`; `POST
+  with `Authorization: Bearer <webhook token>` (timers, announcements,
+  refreshes, the voice state, and the front page's `tonight_supper` and
+  `notice`; see [Voice](#big-screen)); `POST
   /api/big-screen/voice/talk`: the Talk button's fallback (same-origin)
 - `GET /api/themes`: lists the installed themes and the saved choice;
   `POST /api/themes`: uploads one (multipart field `file`, a `.css` or
@@ -290,7 +305,16 @@ Two files in the same folder (`/data` in Docker):
     `tiles`), `map_config_json`, `show_calendar`, `show_photos`,
     `show_map`, `show_timers`, `show_note` (each default `1`), `wall_nets`
     (default `private`) and `newspaper_minutes` (default `10`; `0` turns
-    the newspaper off). The five tokens are secrets.
+    the newspaper off). The [front page](#the-front-page) (schema version
+    14): `masthead_title` (default `THE DAILY DASHBOARD`),
+    `voice_button_label` (default `Talk to AI`), `supper_weekly_json`
+    (`{"sun": "Roast", "fri": "Pizza", …}`, days without a meal left out),
+    `supper_override_date` (`YYYY-MM-DD`) and `supper_override_text`
+    (tonight's special), `countdown_mode` (`auto`, the default, or
+    `pinned`), `countdown_title`, `countdown_date` (`YYYY-MM-DD`),
+    `notice_text`, `weather_location`, `weather_lat`, `weather_lon` and
+    `weather_unit` (`fahrenheit`, the default, or `celsius`). The five
+    tokens are secrets.
   - `big_screen_members`: the roster, one row per person: `id`, `name`,
     `avatar_color`, `donetick_user_id`, `donetick_token` (their own
     Donetick API token, a secret), `pin_hash` (a bcrypt hash of their
@@ -895,10 +919,12 @@ changes.
 ## Big Screen
 
 `/big-screen` is a family wall display for a 1920×1080 touch monitor (it
-also works on a tablet or phone): a warm, dark glass layout with the date,
-a large clock and running timers along the top, a fixed grid of cards
-(Tasks, Calendar, The Note, the picture of the day and the Home Map), and
-a dock with a big **Talk to AI** button and a small link back to the
+also works on a tablet or phone), laid out as a newspaper front page in
+warm, dark glass (see [The front page](#the-front-page)): a masthead with
+the weather and the clock, a photo from this day in years past, the day
+ahead and the chore report, tonight's supper, a countdown and a pinned
+notice, and a dock with **The Note**, the **Home Map**, a big voice button
+(**Talk to AI** unless you rename it) and a small link back to the
 dashboard. It has its own settings, separate from the dashboard's.
 
 **Admin panel.** The switch at the top of the Admin panel chooses what you
@@ -925,22 +951,28 @@ Big Screen tabs are:
   or delete each floor's SVG); and Home Assistant's address and
   long-lived access token, for the map's candles (saving checks them and
   says how many lights it found).
+- **Front Page**: the masthead title and the voice button's label; the
+  weather place (**Look up** finds it with Open-Meteo, and a picker
+  chooses between towns with the same name) and °F or °C; the week's
+  suppers and tonight's special (**Tonight** fills in today's date); the
+  countdown (automatic or pinned); and the pinned notice.
 
 Saved tokens and PINs are never sent back to the browser: the fields say
 *Saved*, leaving one blank keeps it, and **Remove** deletes it. The wall
 display never sees a token, a PIN (or its hash), or Donetick's,
 BeaconCal's or Immich's address.
 
-**Tasks and the people board.** Donetick stays the backend; the wall is a
-view of it. The Tasks card starts with a tile per person: their initials
-in their colour, a ring that fills as they finish today's chores (*2 of 3
-today* counts what they finished since midnight against what was due by
-tonight, overdue included), and a ★ badge with the Donetick points they
-have to spend. Tap a tile for that person's list (the chores assigned to
+**The Chore Report and task lists.** Donetick stays the backend; the wall
+is a view of it. The Chore Report has a tile per person: their initials
+in their colour, a ring that fills as they finish today's chores (*2 of 3*
+counts what they finished since midnight against what was due by tonight,
+overdue included), and a ★ badge with the Donetick points they have to
+spend. A person without their own Donetick token shows **—**. Tap a tile
+for that person's list in a sheet over the page (the chores assigned to
 their Donetick user, the ones they take turns at, and the chores no one is
-assigned); tap it again, tap **Everyone**,
-or leave the screen alone for three minutes to go back to everyone's list.
-The list is soonest due first, overdue in red.
+assigned), or **Everyone** for everyone's. **✕ Close**, Escape, or three
+minutes untouched closes it. The list is soonest due first, overdue in
+red.
 
 **Who can tick a chore off** follows Donetick's *assigned to*: a chore
 assigned to someone can only be ticked off by the roster person whose
@@ -985,11 +1017,13 @@ why on the screen and in the Admin panel's check. Without Donetick the card
 explains how to connect it; if Donetick doesn't answer, it says so and
 tries again.
 
-**Calendar.** The Calendar card lists today and the coming week, day by
-day: the time, the title and a coloured badge for each person it's for (a
-house badge when it's for the whole family). BeaconCal events that name a
-person (*Ada dentist*) get their badge. Tap **Calendar ›** or the list for
-the full view: **Home**, **Add event**, **‹ ›** to page, and **Today**,
+**Calendar.** **The Day Ahead** lists what's left today (up to four, under
+a headline like *Three More Things Today*): the time, the title and a
+coloured badge for each person it's for (a house badge when it's for the
+whole family). The next timed event is marked **Next** (or **Now** while
+it's on). When today is done it shows the next day with anything on.
+BeaconCal events that name a person (*Ada dentist*) get their badge. Tap
+**The Day Ahead ›** for the full view: **Home**, **Add event**, **‹ ›** to page, and **Today**,
 **Week** and **Month** (six weeks, a few events per day and *+N more*;
 tap a day to see it all).
 
@@ -1028,9 +1062,10 @@ stay here. The calendar sits behind a Go `calendar.Provider` interface
 still works with the wall's own events; if BeaconCal is down it says so
 and still shows them.
 
-**Timers.** Running timers sit in the header as chips with a ring that
-empties as they count down (two at a time, then *+2 more*, which shows the
-rest). The stopwatch **+** next to them opens **Start a timer**: pick a
+**Timers.** Running timers show in a **Stop Press** bar under the
+dateline, as chips with a ring that empties as they count down (two at a
+time, then *+2 more*, which shows the rest); the bar is gone while none
+run. The stopwatch **+** next to the clock opens **Start a timer**: pick a
 name if you like (Dinner, Bath, Homework, Piano, Reading, Bedtime,
 Laundry, Tidy up, Teeth, Dogs), then tap a length (1 minute to 2 hours)
 and it starts; or type the minutes on the keypad and tap **Start**. Tap a
@@ -1043,12 +1078,17 @@ display.
 write on with a finger. Tap it to open the full board: five inks (black,
 blue, red, green, gold), an eraser, three widths, **Undo**, and **Clear**,
 which offers **Bring it back** for 30 seconds. Every line is saved in
-`dashboard.db` as it's drawn and appears on every open display; the card
-shows a small copy of the whole note. The note holds up to 400 lines.
+`dashboard.db` as it's drawn and appears on every open display; its
+button in the dock shows a small copy of the whole note. The note holds up
+to 400 lines.
 
-**The picture of the day.** With Immich set up and an album chosen, the
-Photos card shows one photo from that album each day (the same one on
-every display, changing at midnight), with when and where it was taken.
+**One Year Ago Today.** With Immich set up and an album chosen, the front
+page's lead is a photo from that album taken on this day in an earlier
+year: the most recent such year first (*One Year Ago Today*, *Three Years
+Ago Today*), with the date, how long ago and where. When the album has
+none for today it shows the **Picture of the Day** instead: one photo a
+day (the same one on every display, changing at midnight). Without Immich
+the frame explains how to set it up.
 Only the chosen album is read, and videos are skipped. Make the API key in
 Immich under Account Settings → API Keys with the `album.read` and
 `asset.view` permissions. The server fetches the photo; the wall never
@@ -1063,8 +1103,38 @@ house and what's overdue, then three columns: still to do by person, done today 
 person, the points table, running timers and the last announcement. It
 moves a few pixels every minute against burn-in. A tap anywhere brings the
 wall back (without pressing what's underneath); a timer, an announcement or
-the voice assistant brings it back too. **Today's paper** in the dock opens
-it by hand.
+the voice assistant brings it back too.
+
+### The front page
+
+The wall is set like a newspaper's front page, in the wall's own colours:
+
+- **The masthead**: the weather on the left (the temperature, a word for
+  the sky, today's high and low, and the place), the title in the middle
+  (**THE DAILY DASHBOARD** until you change it in Admin → Big Screen →
+  Front Page, with the display's title under it), and the clock with the
+  edition on the right (*Morning* until noon, *Afternoon* until 5 PM, then
+  *Evening*). The weather comes from [Open-Meteo](https://open-meteo.com)
+  (no API key), asked by the server at most every 15 minutes; pick the
+  place with **Look up**.
+- **The dateline**: *Vol. XXVI · No. 350* (the year since 2000 and the day
+  of the year), the full date and the edition.
+- **Stop Press**: running timers, only while there are some.
+- **One Year Ago Today**: see above.
+- **The Day Ahead** and **The Chore Report**: see above.
+- **Tonight's Supper**: tonight's special when one is set for today (in
+  the Front Page tab, or by the voice webhook's `tonight_supper`), else
+  the weekly menu's meal for today, else *No supper planned yet*.
+- **Counting Down**: *14 days until Beach week*, or **Today!** on the day.
+  *Automatic* counts down to the nearest event from today on whose title
+  has `#countdown` or `#milestone` in it (in BeaconCal or added on the
+  wall; the tag isn't shown), looking about four months ahead. *Pinned*
+  counts down to the event and date set in Admin, and goes back to
+  automatic once that day has passed.
+- **Notice**: a pinned note from Admin or the voice webhook's `notice`.
+
+Changes from Admin or the webhook show on every open display at once.
+Everything on the page is set as text, never as HTML.
 
 ### Home Map
 
@@ -1169,10 +1239,13 @@ curl -X POST http://outpost.lan:8080/api/big-screen/voice/webhook \
 | `start_timer` | `seconds` (1–86400), `label` | Adds a countdown to the header; when done it chimes and fills the screen with a **Stop** button. At most 10 run at once. |
 | `cancel_timer` | `id` or `label`; neither cancels all | Removes timers. |
 | `announce` | `text` (up to 280 characters), `seconds` (default 12, up to 300) | Shows the text full screen; a tap dismisses it. |
-| `refresh` | `target`: `tasks` (default), `calendar`, `map` or `page` | Reloads the task list, the calendar, the Home Map, or the whole page. |
+| `refresh` | `target`: `tasks` (default), `calendar`, `map`, `front` or `page` | Reloads the task list, the calendar, the Home Map, the front page's words, or the whole page. |
+| `tonight_supper` (or `supper`) | `text` (up to 120 characters; `""` clears it) | Sets tonight's special for today; the weekly menu is back tomorrow. |
+| `notice` | `text` (up to 600 characters, line breaks kept; `""` clears it) | Sets the pinned notice. |
 | `voice_state` | `state`: `idle`, `listening`, `thinking`, `speaking` | Shows the assistant's state on the Talk button. |
 
-The answer is `{"ok": true, "event": {…}, "displays": <open displays>}`.
+The answer is `{"ok": true, "event": {…}, "displays": <open displays>}`
+(with `supper` or `notice` for those two).
 The webhook answers `404` while the Big Screen is off, `403` from outside
 the trusted networks or until a token is generated, `401` for a missing or wrong token and `400` for a bad
 action. Timers live in memory: a restart clears them.
@@ -1298,7 +1371,8 @@ internal/addons/   header add-ons: the list, and the weather provider interface
 internal/donetick/ Donetick API client: fetch, top-3 order, complete, cache
 internal/bigscreen/ the Big Screen's live state: timers, announcements, voice state, event subscribers, The Note's edits
 internal/calendar/  the Big Screen calendar: the Provider interface, BeaconCal (read, and write with a write key), the wall's own events and the two combined
-internal/immich/   Immich API client: albums, an album's photos, the picture of the day
+internal/immich/   Immich API client: albums, an album's photos, the picture of the day, this day in years past
+internal/weather/  Open-Meteo client: the current weather, today's high and low, place lookup
 internal/beaconcal/ BeaconCal API client: fetch, events by local date, cache, event writes
 internal/linkding/ Linkding API client: bookmark search, cache
 internal/caddy/    admin API client, cached host discovery

@@ -234,7 +234,11 @@ func (p *photoOfDay) get(ctx context.Context, c immich.Client, album string, now
 	var photo immich.Photo
 	var img immich.Image
 	if err == nil {
-		photo = immich.OfTheDay(photos, album, day)
+		// A photo from this day in an earlier year, else the day's pick.
+		var ok bool
+		if photo, ok = immich.Memory(photos, album, now); !ok {
+			photo = immich.OfTheDay(photos, album, day)
+		}
 		img, err = c.Preview(ctx, photo.ID)
 	}
 	if ctx.Err() != nil {
@@ -283,6 +287,9 @@ func (s *Server) handleBigScreenPhoto(w http.ResponseWriter, r *http.Request) {
 	}
 	if photo.Place != "" {
 		res["place"] = photo.Place
+	}
+	if n := immich.YearsAgo(photo, now); n > 0 {
+		res["years_ago"] = n
 	}
 	writeJSON(w, http.StatusOK, res)
 }

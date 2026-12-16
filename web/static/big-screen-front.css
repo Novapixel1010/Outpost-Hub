@@ -1,0 +1,386 @@
+/* The /big-screen front page: a newspaper's columns, rules and type set
+   in the wall's own dark-glass colours (the --bs-* tokens). */
+
+.np-frame {
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  gap: clamp(8px, 0.8vw, 16px);
+  --np-rule: var(--bs-line);
+  --np-rule-strong: rgba(255, 232, 200, 0.28);
+}
+/* Fixed rows, so the Stop Press bar can come and go. */
+.np-head { grid-row: 1; }
+.np-dateline { grid-row: 2; }
+.np-stop { grid-row: 3; }
+.np-cols { grid-row: 4; }
+.np-frame > .bs-dock { grid-row: 5; min-height: 84px; }
+
+/* ---- The head: weather ear | masthead | clock ear ---- */
+.np-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.3fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: clamp(12px, 1.4vw, 28px);
+}
+.np-ear {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  padding: clamp(8px, 0.8vw, 16px) clamp(12px, 1.2vw, 22px);
+  border: 1px solid var(--np-rule-strong);
+  outline: 1px solid var(--np-rule);
+  outline-offset: 3px;
+  background: var(--bs-glass);
+}
+.np-ear p { margin: 0; }
+.np-ear-kicker {
+  font-size: clamp(12px, 0.85vw, 16px);
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--bs-amber-2);
+}
+.np-wx-now { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 0.4em; }
+.np-wx-temp {
+  font-family: var(--bs-serif);
+  font-size: clamp(36px, 3.6vw, 76px);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.np-wx-cond { font-family: var(--bs-serif); font-style: italic; font-size: clamp(16px, 1.3vw, 26px); color: var(--bs-text); }
+.np-wx-range { font-size: clamp(14px, 1vw, 20px); color: var(--bs-muted); font-variant-numeric: tabular-nums; }
+.np-wx-place { font-size: clamp(12px, 0.85vw, 16px); color: var(--bs-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-wx-place:empty { display: none; }
+.np-weather:not([data-status="ok"]) .np-wx-now { display: none; }
+
+.np-clockear { align-items: flex-end; text-align: right; }
+.np-clockrow { display: flex; align-items: center; justify-content: flex-end; gap: clamp(10px, 1vw, 18px); }
+.np-clock { font-size: clamp(44px, 4.6vw, 96px); font-weight: 300; }
+.np-clockear .bs-timer-add { width: 64px; height: 64px; }
+
+.np-mast {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  text-align: center;
+}
+.np-title {
+  margin: 0;
+  max-width: 100%;
+  font-family: var(--bs-serif);
+  font-weight: 700;
+  font-size: clamp(34px, 4.6vw, 100px);
+  line-height: 0.95;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  color: var(--bs-text);
+  overflow-wrap: anywhere;
+}
+.np-motto {
+  margin: 6px 0 0;
+  font-family: var(--bs-serif);
+  font-style: italic;
+  font-size: clamp(14px, 1.05vw, 21px);
+  color: var(--bs-muted);
+}
+
+/* ---- Dateline: double rule above, a single rule below ---- */
+.np-dateline {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+  padding: 6px 2px;
+  border-top: 4px double var(--np-rule-strong);
+  border-bottom: 1px solid var(--np-rule-strong);
+  font-size: clamp(12px, 0.9vw, 18px);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--bs-muted);
+}
+.np-dateline .np-date { color: var(--bs-text); }
+.np-dateline .np-date { margin: 0; font-size: inherit; }
+
+/* ---- Stop press: running timers (only while there are some) ---- */
+.np-stop {
+  display: none;
+  align-items: center;
+  gap: 16px;
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 122, 102, 0.45);
+  background: rgba(255, 122, 102, 0.08);
+}
+.np-stop:has(.bs-chip:not([hidden])) { display: flex; }
+.np-stop-kicker {
+  flex: none;
+  font-size: clamp(13px, 0.95vw, 18px);
+  font-weight: 800;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--bs-red);
+}
+.np-stop .bs-timer-chips { justify-content: flex-start; }
+.np-stop .bs-chip-btn { min-height: 52px; }
+
+/* ---- The columns ---- */
+.np-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.3fr) minmax(0, 0.95fr);
+  min-height: 0;
+}
+.np-col {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(10px, 1vw, 20px);
+  min-width: 0;
+  min-height: 0;
+  padding: 0 clamp(12px, 1.3vw, 26px);
+}
+.np-col:first-child { padding-left: 0; }
+.np-col:last-child { padding-right: 0; }
+.np-col + .np-col { border-left: 1px solid var(--np-rule); }
+
+.np-kicker {
+  margin: 0;
+  padding-bottom: 6px;
+  border-bottom: 3px double var(--np-rule-strong);
+  font-family: var(--bs-font);
+  font-size: clamp(13px, 1vw, 20px);
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--bs-amber-2);
+}
+p.np-kicker { border-bottom: 0; padding: 0; color: var(--bs-faint); font-size: clamp(11px, 0.8vw, 15px); }
+.np-headline {
+  margin: 0;
+  font-family: var(--bs-serif);
+  font-weight: 700;
+  font-size: clamp(26px, 2.5vw, 54px);
+  line-height: 1.05;
+}
+.np-headline.is-small { font-size: clamp(20px, 1.6vw, 34px); font-weight: 600; }
+.np-byline { margin: 0; font-family: var(--bs-serif); font-style: italic; color: var(--bs-muted); font-size: clamp(14px, 1vw, 20px); }
+.np-byline:empty { display: none; }
+
+.np-story { display: flex; flex-direction: column; gap: clamp(6px, 0.6vw, 12px); min-height: 0; }
+.np-story-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; border-bottom: 3px double var(--np-rule-strong); }
+.np-story-head .np-kicker { border-bottom: 0; flex: 1; min-width: 0; }
+.np-kicker-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.np-add {
+  min-height: 48px;
+  margin-bottom: 6px;
+  padding: 0 18px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 207, 125, 0.55);
+  background: rgba(240, 164, 58, 0.12);
+  color: var(--bs-amber-2);
+  font: inherit;
+  font-size: clamp(14px, 1vw, 19px);
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+.np-add:active { transform: translateY(1px); }
+
+/* ---- Lead: the photo ---- */
+.np-lead .np-headline { margin-top: -4px; }
+.np-photo {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+}
+.np-photo-frame {
+  position: relative;
+  flex: 1;
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  padding: clamp(6px, 0.6vw, 12px);
+  border: 1px solid var(--np-rule-strong);
+  background: rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+}
+.np-photo-frame img {
+  position: absolute;
+  inset: clamp(6px, 0.6vw, 12px);
+  width: calc(100% - 2 * clamp(6px, 0.6vw, 12px));
+  height: calc(100% - 2 * clamp(6px, 0.6vw, 12px));
+  object-fit: cover;
+  filter: sepia(0.12) saturate(0.95);
+}
+.np-photo-frame img[hidden] { display: none; }
+.np-photo-note { margin: 0; color: var(--bs-muted); font-size: clamp(15px, 1.1vw, 22px); text-align: center; padding: 0 12px; }
+.np-photo-note:empty { display: none; }
+.np-photo-glyph { width: 30%; max-width: 160px; fill: none; stroke: var(--bs-faint); stroke-width: 2; stroke-linejoin: round; }
+.np-caption {
+  font-family: var(--bs-serif);
+  font-style: italic;
+  font-size: clamp(14px, 1.05vw, 21px);
+  color: var(--bs-muted);
+  line-height: 1.35;
+}
+.np-caption:empty { display: none; }
+
+/* ---- The day ahead ---- */
+.np-day { flex: 1 1 auto; }
+.np-day-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; align-content: start; min-height: 0; overflow: hidden; }
+.np-day-list .bs-ev {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(5.4em, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-left: 4px solid var(--who, var(--bs-faint));
+  border-bottom: 1px solid var(--np-rule);
+  border-radius: 0;
+  background: none;
+}
+.np-day-list .bs-ev-title { font-family: var(--bs-serif); font-weight: 500; }
+.np-day-list .bs-ev.is-next {
+  grid-template-columns: auto minmax(5.4em, auto) minmax(0, 1fr) auto;
+  padding: 12px;
+  background: color-mix(in srgb, var(--who, var(--bs-amber)) 14%, transparent);
+  border-left-color: var(--who, var(--bs-amber));
+}
+.np-day-list .bs-ev.is-next .bs-ev-title { font-weight: 700; font-size: clamp(19px, 1.45vw, 28px); }
+.np-day-list .bs-ev.is-next .bs-ev-time { color: var(--bs-text); font-weight: 700; }
+.np-next-tag {
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--bs-amber);
+  color: #2a1906;
+  font-size: clamp(11px, 0.8vw, 15px);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.np-day-list .bs-badge { font-size: clamp(12px, 0.85vw, 16px); }
+
+/* ---- The chore report ---- */
+.np-chores { flex: none; }
+.np-people {
+  grid-template-columns: repeat(auto-fit, minmax(clamp(92px, 6vw, 128px), 1fr));
+  gap: 8px;
+  padding: 4px 0 0;
+}
+.np-people .bs-person { padding: 10px 6px; border-radius: 16px; background: rgba(0, 0, 0, 0.18); }
+.np-people .bs-avatar { width: clamp(56px, 3.9vw, 80px); }
+.np-people .bs-person-count { font-size: clamp(14px, 1vw, 19px); font-variant-numeric: tabular-nums; color: var(--bs-text); font-weight: 600; }
+.np-people .bs-person[data-tasks=""] .bs-person-count { color: var(--bs-faint); font-weight: 400; }
+
+/* ---- Right column: supper, countdown, notice ---- */
+.np-right .np-story + .np-story { padding-top: clamp(8px, 0.8vw, 14px); border-top: 1px solid var(--np-rule); }
+.np-supper-text {
+  margin: 0;
+  font-family: var(--bs-serif);
+  font-size: clamp(24px, 2.2vw, 46px);
+  font-weight: 600;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+.np-supper-text.is-empty { font-weight: 400; font-style: italic; font-size: clamp(18px, 1.4vw, 28px); color: var(--bs-muted); }
+
+.np-count-big { margin: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 0.35em; }
+.np-count-big b {
+  font-family: var(--bs-serif);
+  font-size: clamp(56px, 6vw, 132px);
+  line-height: 0.9;
+  font-weight: 700;
+  color: var(--bs-amber-2);
+  font-variant-numeric: tabular-nums;
+}
+.np-count-big span { font-size: clamp(15px, 1.1vw, 22px); font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--bs-muted); }
+.np-count-what { margin: 0; font-family: var(--bs-serif); font-size: clamp(19px, 1.5vw, 30px); font-weight: 600; overflow-wrap: anywhere; }
+.np-count.is-empty .np-count-big { display: none; }
+.np-count.is-empty .np-count-what { font-weight: 400; font-style: italic; color: var(--bs-muted); font-size: clamp(16px, 1.15vw, 22px); }
+.np-count.is-today .np-count-big b { color: var(--bs-green); }
+
+.np-notice { flex: 1 1 auto; }
+.np-notice-text {
+  margin: 0;
+  padding: clamp(10px, 1vw, 18px);
+  border: 1px dashed var(--np-rule-strong);
+  background: rgba(255, 244, 228, 0.04);
+  font-family: var(--bs-serif);
+  font-size: clamp(17px, 1.3vw, 26px);
+  line-height: 1.35;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  min-height: 0;
+}
+.np-notice-text.is-empty { font-style: italic; color: var(--bs-muted); }
+
+/* ---- The Note, as a dock button with its little picture ---- */
+.bs-note-dock { gap: 12px; padding-left: 10px; }
+.bs-note-dock .bs-note-mini {
+  position: static;
+  flex: none;
+  width: 64px;
+  height: 44px;
+  border-radius: 6px;
+  background: #f7efd9;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+.bs-note-dock-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
+.bs-note-dock-text small { font-size: 0.8em; color: var(--bs-faint); }
+.bs-note-dock[data-note="written"] .bs-note-dock-text small { color: var(--bs-amber-2); }
+
+/* ---- The task sheet (a person's chores) ---- */
+.np-tasksheet .bs-sheet-card { width: min(1100px, 100%); max-height: calc(100dvh - 48px); display: flex; flex-direction: column; }
+.np-tasksheet .bs-task-list { overflow: auto; min-height: 0; padding-right: 4px; }
+.np-tasksheet .bs-tasks-for { margin: 0; font-size: clamp(24px, 2vw, 40px); letter-spacing: 0.08em; color: var(--bs-amber-2); white-space: normal; }
+.np-sheet-avatar { width: 64px; }
+
+/* ---- Smaller screens: the columns stack and the page scrolls ---- */
+@media (max-width: 1100px) {
+  .np-head { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .np-mast { grid-column: 1 / -1; grid-row: 1; }
+  .np-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); row-gap: 20px; }
+  .np-lead { grid-column: 1 / -1; padding: 0; }
+  .np-lead + .np-col { border-left: 0; padding-left: 0; }
+  .np-photo-frame { min-height: 320px; }
+}
+@media (max-width: 640px) {
+  .np-head { gap: 10px; }
+  .np-ear { padding: 8px 10px; }
+  .np-clockear .bs-timer-add { width: 52px; height: 52px; }
+  .np-clockear .bs-timer-add svg { width: 34px; height: 34px; }
+  .np-dateline { justify-content: center; text-align: center; letter-spacing: 0.1em; }
+  .np-cols { grid-template-columns: minmax(0, 1fr); }
+  .np-col { padding: 0 !important; border-left: 0 !important; }
+  .np-col + .np-col { border-top: 1px solid var(--np-rule); padding-top: 16px !important; }
+  .np-photo-frame { min-height: 240px; }
+  .np-day-list .bs-ev, .np-day-list .bs-ev.is-next { grid-template-columns: auto minmax(0, 1fr); }
+  .np-day-list .bs-ev-who { grid-column: 1 / -1; }
+  .np-tasksheet .bs-sheet-head p { display: none; }
+}
+.bs-map-open .bs-note-dock-text small:empty { display: none; }

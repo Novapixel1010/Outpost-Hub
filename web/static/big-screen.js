@@ -62,7 +62,23 @@
       clock.append(String(h).padStart(2, "0") + ":" + m);
     }
     clock.setAttribute("datetime", d.toISOString());
-    dateEl.textContent = d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+    dateEl.textContent = d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+    // The front page's dateline: Vol. (years since 2000, in Roman
+    // numerals) and No. (the day of the year), and the edition.
+    var ed = edition(h);
+    setText("np-vol", "Vol. " + roman(d.getFullYear() - 2000) + " · No. " + dayNumber(d));
+    setText("np-edition", ed + " Edition");
+    setText("np-edition-ear", ed + " Edition");
+  }
+
+  function setText(id, text) { var e = $(id); if (e && e.textContent !== text) e.textContent = text; }
+  function edition(h) { return h < 12 ? "Morning" : h < 17 ? "Afternoon" : "Evening"; }
+  function dayNumber(d) { return Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000); }
+  function roman(n) {
+    if (n < 1) return "I";
+    var out = "", v = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1], r = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"];
+    for (var i = 0; i < v.length; i++) while (n >= v[i]) { out += r[i]; n -= v[i]; }
+    return out;
   }
 
   // ---- People board and tasks ---------------------------------------------
@@ -90,17 +106,18 @@
     return s.toUpperCase();
   }
 
-  tiles.forEach(function (tile, i) {
-    var color = tile.dataset.color || (tile.dataset.member === "all" ? "#f6ead8" : PALETTE[(i - 1) % PALETTE.length]);
+  var tileN = 0;
+  tiles.forEach(function (tile) {
+    var color = tile.dataset.color || (tile.dataset.member === "all" ? "#f6ead8" : PALETTE[tileN % PALETTE.length]);
+    if (tile.dataset.member !== "all") tileN++;
     tile.style.setProperty("--who", color);
     var ini = tile.querySelector("[data-role=initials]");
     if (ini) ini.textContent = initials(tile.dataset.name);
     var fill = tile.querySelector(".bs-ring-fill");
     fill.setAttribute("stroke-dasharray", RING_C.toFixed(1));
     fill.setAttribute("stroke-dashoffset", RING_C.toFixed(1));
-    tile.addEventListener("click", function () {
-      choose(tile.dataset.member === member && member !== "all" ? "all" : tile.dataset.member);
-    });
+    // The Chore Report: a tap opens that person's list.
+    tile.addEventListener("click", function () { openTaskSheet(tile.dataset.member, tile); });
   });
 
   function tileFor(id) {
@@ -117,20 +134,58 @@
     if (!tileFor(id)) id = "all";
     member = id;
     tiles.forEach(function (t) { t.setAttribute("aria-pressed", String(t.dataset.member === id)); });
-    tasksFor.textContent = id === "all" ? "Everyone" : memberName(id) + "’s list";
+    tasksFor.textContent = id === "all" ? "Everyone’s chores" : memberName(id) + "’s chores";
     taskList.textContent = "";
     note(taskNote, "Loading tasks…");
     loadTasks();
   }
 
   function setRing(tile, done, total, open) {
-    var frac = total > 0 ? done / total : (open === 0 ? 1 : 0);
+    var count = tile.querySelector("[data-role=count]");
     var fill = tile.querySelector(".bs-ring-fill");
+    if (tile.dataset.member !== "all" && tile.dataset.tasks !== "1") {
+      // No Donetick token of their own: nothing to count.
+      fill.setAttribute("stroke-dashoffset", RING_C.toFixed(1));
+      count.textContent = "—";
+      count.setAttribute("aria-label", "no Donetick token yet");
+      return;
+    }
+    var frac = total > 0 ? done / total : (open === 0 ? 1 : 0);
     fill.setAttribute("stroke-dashoffset", (RING_C * (1 - frac)).toFixed(1));
     tile.classList.toggle("is-complete", total > 0 && done >= total);
-    var count = tile.querySelector("[data-role=count]");
-    if (total > 0) count.textContent = done >= total ? "All done today!" : done + " of " + total + " today";
-    else count.textContent = open ? "None due today" : "All clear";
+    if (total > 0) count.textContent = done + " of " + total;
+    else count.textContent = open ? "None due" : "All clear";
+    count.setAttribute("aria-label", total > 0 ? done + " of " + total + " done today" : count.textContent);
+  }
+
+  // ---- The task sheet (opened from the Chore Report) ----------------------
+  var taskSheet = $("bs-tasksheet");
+  var sheetOpener = null;
+  function openTaskSheet(id, from) {
+    if (!taskSheet) return;
+    sheetOpener = from || null;
+    var t = tileFor(id);
+    var av = $("bs-tasksheet-avatar");
+    av.style.setProperty("--who", t ? t.style.getPropertyValue("--who") : "#f6ead8");
+    $("bs-tasksheet-initials").textContent = id === "all" ? "All" : initials(t && t.dataset.name);
+    var sub = "tap Done and enter your PIN";
+    if (id !== "all" && t && t.dataset.tasks !== "1") sub = "no Donetick token yet";
+    $("bs-tasksheet-sub").textContent = sub;
+    choose(id);
+    taskSheet.hidden = false;
+    closePaper();
+    $("bs-tasksheet-close").focus();
+  }
+  function closeTaskSheet() {
+    if (!taskSheet || taskSheet.hidden) return;
+    taskSheet.hidden = true;
+    if (member !== "all") choose("all");
+    if (sheetOpener && document.contains(sheetOpener)) sheetOpener.focus();
+    sheetOpener = null;
+  }
+  if (taskSheet) {
+    $("bs-tasksheet-close").addEventListener("click", closeTaskSheet);
+    taskSheet.addEventListener("click", function (e) { if (e.target === taskSheet) closeTaskSheet(); });
   }
 
   function renderPeople(people) {
@@ -1010,10 +1065,17 @@
     var bits = [];
     if (m.taken) {
       var d = new Date(m.taken + "T12:00:00");
-      bits.push("Taken " + d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }));
+      bits.push(d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }));
     }
+    if (m.years_ago) bits.push(m.years_ago === 1 ? "a year ago" : m.years_ago + " years ago");
     if (m.place) bits.push(m.place);
     return bits.join(" · ");
+  }
+  var NUMBER_WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
+  function photoHeadline(m) {
+    if (!m || !m.years_ago) return m ? "Picture of the Day" : "One Year Ago Today";
+    var n = m.years_ago;
+    return (NUMBER_WORDS[n] || String(n)) + (n === 1 ? " Year" : " Years") + " Ago Today";
   }
 
   function loadPhoto() {
@@ -1023,11 +1085,12 @@
       .then(function (m) {
         if (!m) return;
         photoMeta = m.status === "ok" ? m : null;
+        setText("np-lead-head", photoHeadline(photoMeta));
         var img = $("bs-photo-img"), noteEl = $("bs-photo-note");
         if (!img) return;
         if (photoMeta) {
           if (img.getAttribute("src") !== m.url) img.src = m.url;
-          img.alt = "Today’s picture" + (m.place ? ", " + m.place : "");
+          img.alt = (m.years_ago ? "A picture from " + photoCaption(m) : "Today’s picture" + (m.place ? ", " + m.place : ""));
           img.hidden = false;
           $("bs-photo-cap").textContent = photoCaption(m);
           noteEl.textContent = "";
@@ -1214,7 +1277,7 @@
     clearInterval(drift);
   }
 
-  $("bs-paper-open").addEventListener("click", function (e) { e.stopPropagation(); openPaper(); });
+  if ($("bs-paper-open")) $("bs-paper-open").addEventListener("click", function (e) { e.stopPropagation(); openPaper(); });
 
   ["pointerdown", "keydown", "wheel"].forEach(function (type) {
     document.addEventListener(type, function (e) {
@@ -1228,14 +1291,14 @@
   });
 
   function overlaysClosed() {
-    return [pinModal, calView, addEl, $("bs-housemap")].every(function (o) { return !o || o.hidden; });
+    return [pinModal, calView, addEl, taskSheet, $("bs-housemap")].every(function (o) { return !o || o.hidden; });
   }
 
   function idleCheck() {
     var idle = Date.now() - lastTouch;
     if (member !== "all" && idle > PERSON_IDLE) choose("all");
     if (idle > PERSON_IDLE && !live) {
-      closeNote(); closeSheet(); closePinModal(); closeAdd(); closeCal();
+      closeNote(); closeSheet(); closePinModal(); closeAdd(); closeCal(); closeTaskSheet();
       // The Home Map (big-screen-map.js) closes itself on this.
       document.dispatchEvent(new CustomEvent("bs:idle"));
     }
@@ -1492,7 +1555,10 @@
     return li;
   }
 
-  // The card: today and the next week, a day at a time.
+  // The Day Ahead: what's left today (the next one marked), or the next
+  // day with anything on when today is done.
+  var DAY_MAX = 4;
+  function countWord(n) { return n <= 12 ? NUMBER_WORDS[n] : String(n); }
   function loadCalCard() {
     if (!calOn || !calCard) return;
     var today = midnight(new Date(now()));
@@ -1500,24 +1566,98 @@
       if (!data) return;
       calCard.textContent = "";
       var evs = data.events || [];
-      var shown = 0;
-      for (var i = 0; i < 8 && shown < 7; i++) {
-        var d = addDays(today, i);
-        var on = eventsOn(evs, d).filter(function (e) { return e.all_day || i > 0 || Date.parse(e.end) > now(); });
-        if (!on.length) continue;
-        var day = el("li", "bs-cal-day");
-        day.append(el("p", "bs-cal-dayname", dayWord(d)));
-        var list = el("ul", "bs-ev-list");
-        on.slice(0, 7 - shown).forEach(function (e) { list.append(eventRow(e, d)); shown++; });
-        day.append(list);
-        calCard.append(day);
+      var t = now();
+      var left = eventsOn(evs, today).filter(function (e) { return e.all_day || Date.parse(e.end) > t; });
+      var day = today, heading;
+      if (left.length) {
+        heading = left.length === 1 ? "One More Thing Today" : countWord(left.length) + " More Things Today";
+      } else {
+        for (var i = 1; i < 8; i++) {
+          var on = eventsOn(evs, addDays(today, i));
+          if (on.length) { day = addDays(today, i); left = on; break; }
+        }
+        heading = left.length ? "Nothing More Today · " + dayWord(day) : "A Quiet Day Ahead";
       }
+      setText("np-day-headline", heading);
+      // The next: the first timed event that hasn't ended (today), else
+      // the first of the day shown.
+      var next = null;
+      left.forEach(function (e) { if (!next && !e.all_day) next = e; });
+      if (!next) next = left[0] || null;
+      left.slice(0, DAY_MAX).forEach(function (e) {
+        var li = eventRow(e, day, "np-ev" + (e === next ? " is-next" : ""));
+        if (e === next) li.prepend(el("span", "np-next-tag", Date.parse(e.start) <= t && !e.all_day ? "Now" : "Next"));
+        calCard.append(li);
+      });
       var msg = "";
-      if (!evs.length) msg = data.status === "unconfigured" ? "Nothing yet. Add an event, or connect BeaconCal in Admin → Big Screen." : "A quiet week: nothing on the calendar.";
-      else if (!shown) msg = "Nothing more this week.";
+      if (left.length > DAY_MAX) msg = "And " + plural(left.length - DAY_MAX, "more") + " — tap The Day Ahead.";
+      if (!evs.length && data.status === "unconfigured") msg = "Nothing yet. Add an event, or connect BeaconCal in Admin → Big Screen.";
       if (data.status === "error") msg = (msg ? msg + " " : "") + "BeaconCal isn’t answering, so only events added here show." + (data.error ? " (" + data.error + ")" : "");
       note(calNote, msg, data.status === "error");
     }).catch(function () { note(calNote, "Can’t reach the dashboard. Trying again shortly.", true); });
+  }
+
+  // ---- The front page's words: weather, supper, countdown, notice -------------------
+  var loadingFront = false;
+  function loadFront() {
+    if (loadingFront) return;
+    loadingFront = true;
+    fetch("/api/big-screen/front", { cache: "no-store", headers: { Accept: "application/json" } })
+      .then(function (r) {
+        if (r.status === 404 || r.status === 403) { window.location.reload(); return null; }
+        return r.ok ? r.json() : null;
+      })
+      .then(function (f) { if (f) renderFront(f); })
+      .catch(function () { /* tried again later */ })
+      .finally(function () { loadingFront = false; });
+  }
+  function renderFront(f) {
+    setText("np-title", f.masthead || "");
+    var w = f.weather || {};
+    var wx = $("np-weather");
+    if (wx) wx.dataset.status = w.status || "unconfigured";
+    if (w.status === "ok") {
+      setText("np-wx-temp", w.temp + "°");
+      setText("np-wx-cond", w.condition || "");
+      setText("np-wx-range", "High " + w.high + "° · Low " + w.low + "°");
+    } else {
+      setText("np-wx-temp", "—");
+      setText("np-wx-cond", "");
+      setText("np-wx-range", w.status === "error" ? "The forecast isn’t answering." + (w.error ? " (" + w.error + ")" : "") :
+        body.dataset.signedIn === "1" ? "Set a place in Admin → Big Screen → Front Page." : "No forecast yet.");
+    }
+    setText("np-wx-place", w.location || "");
+
+    var sup = f.supper || {};
+    var supEl = $("np-supper");
+    if (supEl) {
+      supEl.textContent = sup.text || "No supper planned yet";
+      supEl.classList.toggle("is-empty", !sup.planned);
+    }
+    setText("np-supper-note", sup.override ? "Tonight’s special" : sup.planned ? "From the week’s menu" : "");
+
+    var c = f.countdown;
+    var bigEl = $("np-count-days");
+    if (bigEl) {
+      var box = bigEl.closest(".np-story");
+      box.classList.toggle("is-today", !!c && c.days === 0);
+      box.classList.toggle("is-empty", !c);
+      if (!c) {
+        setText("np-count-days", "—"); setText("np-count-unit", "");
+        setText("np-count-what", "Nothing to count down to yet.");
+      } else if (c.days === 0) {
+        setText("np-count-days", "Today!"); setText("np-count-unit", "");
+        setText("np-count-what", c.title);
+      } else {
+        setText("np-count-days", String(c.days)); setText("np-count-unit", c.days === 1 ? "day until" : "days until");
+        setText("np-count-what", c.title);
+      }
+    }
+    var n = $("np-notice");
+    if (n) {
+      n.textContent = f.notice || "No notices today.";
+      n.classList.toggle("is-empty", !f.notice);
+    }
   }
 
   // ---- Calendar: the full view (Today / Week / Month) ---------------------------------
@@ -2032,6 +2172,7 @@
         if (ev.target === "page") window.location.reload();
         else if (ev.target === "calendar") { loadCalCard(); if (calView && !calView.hidden) showCal(); }
         else if (ev.target === "map") document.dispatchEvent(new CustomEvent("bs:map-refresh"));
+        else if (ev.target === "front") loadFront();
         else loadTasks();
         break;
       case "voice_state":
@@ -2070,11 +2211,14 @@
   setInterval(loadPhoto, 15 * 60 * 1000);
   loadCalCard();
   setInterval(loadCalCard, 5 * 60 * 1000);
+  loadFront();
+  setInterval(loadFront, 10 * 60 * 1000);
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") {
       if (addEl && !addEl.hidden) closeAdd();
       else if (pinModal && !pinModal.hidden) closePinModal();
       else if (calView && !calView.hidden) closeCal();
+      else if (taskSheet && !taskSheet.hidden) closeTaskSheet();
       else { closeSheet(); closeNote(); }
     }
   });
@@ -2082,6 +2226,6 @@
   connectWS();
   // Coming back to a sleeping tablet: catch up straight away.
   document.addEventListener("visibilitychange", function () {
-    if (!document.hidden) { tickClock(); loadTasks(); loadNote(); loadPhoto(); loadCalCard(); }
+    if (!document.hidden) { tickClock(); loadTasks(); loadNote(); loadPhoto(); loadCalCard(); loadFront(); }
   });
 })();

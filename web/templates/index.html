@@ -523,6 +523,7 @@
     <button type="button" class="tab" role="tab" id="big-tab-donetick" aria-controls="big-donetick" aria-selected="false" tabindex="-1">Donetick</button>
     <button type="button" class="tab" role="tab" id="big-tab-voice" aria-controls="big-voice" aria-selected="false" tabindex="-1">Voice &amp; AI</button>
     <button type="button" class="tab" role="tab" id="big-tab-soon" aria-controls="big-soon" aria-selected="false" tabindex="-1">Calendar · Immich · Map</button>
+    <button type="button" class="tab" role="tab" id="big-tab-front" aria-controls="big-front" aria-selected="false" tabindex="-1">Front Page</button>
   </div>
   <form class="big-form" data-role="big-form" novalidate>
   <div id="big-general" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-general">
@@ -709,6 +710,80 @@
         </select></label>
       <label class="field big-field"><span>Map settings (JSON)</span>
         <textarea name="map_config_json" rows="3" maxlength="16384" spellcheck="false" placeholder='{"svg": "/icons/floor.svg"}'></textarea></label>
+    </section>
+  </div>
+  <div id="big-front" class="tab-panel" role="tabpanel" aria-labelledby="big-tab-front" hidden>
+    <p class="field-hint big-lead">The wall’s front page is laid out like a newspaper: the masthead and weather up top, a photo from this day in
+      years past, the day ahead and the chore report, then tonight’s supper, a countdown and a pinned notice.</p>
+    <section class="addon-card">
+      <p class="addon-name">Masthead &amp; dock</p>
+      <label class="field big-field"><span>Masthead title</span>
+        <input type="text" name="masthead_title" maxlength="60" autocomplete="off" placeholder="THE DAILY DASHBOARD"></label>
+      <label class="field big-field"><span>Voice button label</span>
+        <input type="text" name="voice_button_label" maxlength="30" autocomplete="off" placeholder="Talk to AI"></label>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Weather</p>
+      <p class="field-hint">From <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (no API key). This server asks it, at most every 15 minutes.</p>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Town or city</span>
+          <input type="text" name="weather_location" maxlength="100" autocomplete="off" placeholder="Albany, New York"></label>
+        <button type="button" class="btn btn-small" data-role="big-wx-find">Look up</button>
+      </div>
+      <label class="field big-field" data-role="big-wx-pick-wrap" hidden><span>Pick the place</span>
+        <select data-role="big-wx-pick"></select></label>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Latitude</span>
+          <input type="number" name="weather_lat" min="-90" max="90" step="any" inputmode="decimal"></label>
+        <label class="field big-field"><span>Longitude</span>
+          <input type="number" name="weather_lon" min="-180" max="180" step="any" inputmode="decimal"></label>
+        <label class="field big-field"><span>Units</span>
+          <select name="weather_unit"><option value="fahrenheit">°F</option><option value="celsius">°C</option></select></label>
+      </div>
+      <p class="field-hint" data-role="big-wx-status" role="status"></p>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Tonight’s supper</p>
+      <p class="field-hint">The weekly menu shows on its day. Tonight’s special wins on its date only. The voice webhook can set it too:
+        <code>{"action":"tonight_supper","text":"Tacos"}</code>.</p>
+      <div class="big-supper-week">
+        <label class="field"><span>Sunday</span><input type="text" name="supper_sun" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Monday</span><input type="text" name="supper_mon" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Tuesday</span><input type="text" name="supper_tue" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Wednesday</span><input type="text" name="supper_wed" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Thursday</span><input type="text" name="supper_thu" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Friday</span><input type="text" name="supper_fri" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Saturday</span><input type="text" name="supper_sat" maxlength="120" autocomplete="off"></label>
+      </div>
+      <div class="big-album-row">
+        <label class="field big-field"><span>Special</span>
+          <input type="text" name="supper_override_text" maxlength="120" autocomplete="off" placeholder="Pizza night"></label>
+        <label class="field big-field"><span>On</span>
+          <input type="date" name="supper_override_date"></label>
+        <button type="button" class="btn btn-small" data-role="big-supper-tonight">Tonight</button>
+      </div>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Counting down</p>
+      <label class="field big-field"><span>Countdown</span>
+        <select name="countdown_mode" aria-describedby="big-count-hint">
+          <option value="auto">Automatic: the next #countdown event</option>
+          <option value="pinned">Pinned: the event below</option>
+        </select></label>
+      <p id="big-count-hint" class="field-hint">Add <code>#countdown</code> (or <code>#milestone</code>) to an event’s title in BeaconCal or on the wall;
+        the tag isn’t shown. A pinned countdown goes back to automatic once its day has passed.</p>
+      <div class="big-album-row" data-role="big-count-pinned">
+        <label class="field big-field"><span>Event</span>
+          <input type="text" name="countdown_title" maxlength="80" autocomplete="off" placeholder="Beach week"></label>
+        <label class="field big-field"><span>Date</span>
+          <input type="date" name="countdown_date"></label>
+      </div>
+    </section>
+    <section class="addon-card">
+      <p class="addon-name">Notice</p>
+      <label class="field big-field"><span>Pinned notice <span class="field-optional">(optional)</span></span>
+        <textarea name="notice_text" rows="3" maxlength="600" placeholder="Bins go out Thursday night."></textarea></label>
+      <p class="field-hint">Or from the voice webhook: <code>{"action":"notice","text":"…"}</code> (an empty text clears it).</p>
     </section>
   </div>
   <p class="icon-status" data-role="status" role="status"></p>

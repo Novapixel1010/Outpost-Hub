@@ -65,6 +65,7 @@ type bigScreen struct {
 	pins     pinGuard
 	cal      *calendarCache
 	ha       *haCache
+	weather  *weatherCache
 	// done is closed when the server shuts down, ending event streams.
 	done     chan struct{}
 	doneOnce sync.Once
@@ -74,14 +75,15 @@ func newBigScreen(onError func(base string, err error)) *bigScreen {
 	c := donetick.NewCache(&http.Client{Timeout: donetick.Timeout})
 	c.Limit, c.MaxAge, c.OnError = bigScreenTaskLimit, bigScreenTaskTTL, onError
 	return &bigScreen{
-		hub:   bigscreen.NewHub(),
-		tasks: c,
-		board: donetick.NewBoardCache(c.Client),
-		photo: newPhotoOfDay(),
-		cal:   newCalendarCache(),
-		ha:    newHACache(),
-		talk:  &http.Client{Timeout: talkTimeout},
-		done:  make(chan struct{}),
+		hub:     bigscreen.NewHub(),
+		tasks:   c,
+		board:   donetick.NewBoardCache(c.Client),
+		photo:   newPhotoOfDay(),
+		cal:     newCalendarCache(),
+		ha:      newHACache(),
+		weather: newWeatherCache(),
+		talk:    &http.Client{Timeout: talkTimeout},
+		done:    make(chan struct{}),
 	}
 }
 
@@ -149,6 +151,8 @@ type bigScreenPage struct {
 	// ShowNote shows The Note; Photo is whether an Immich album is chosen
 	// (the picture of the day).
 	ShowNote, Photo bool
+	// Masthead is the front page's title; VoiceLabel the voice button's.
+	Masthead, VoiceLabel string
 }
 
 // wallMember is what the public page knows of a roster member: never
@@ -181,10 +185,12 @@ func (s *Server) handleBigScreen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := bigScreenPage{
-		Off:      !b.Enabled,
-		SignedIn: s.auth.Authenticated(r),
-		Version:  s.version,
-		Title:    firstNonEmpty(b.Title, config.DefaultBigScreenTitle),
+		Off:        !b.Enabled,
+		SignedIn:   s.auth.Authenticated(r),
+		Version:    s.version,
+		Title:      firstNonEmpty(b.Title, config.DefaultBigScreenTitle),
+		Masthead:   b.Masthead(),
+		VoiceLabel: b.VoiceLabel(),
 	}
 	ws := ""
 	if b.Enabled {
@@ -427,6 +433,15 @@ func (s *Server) handleVoiceWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
+	if res, handled, err := s.voiceFront(r.Context(), a); handled {
+		if err != nil {
+			writeError(w, http.StatusBadRequest, capitalize(err.Error())+".")
+			return
+		}
+		s.log.Info("big screen: voice webhook", "action", a.Action, "displays", s.big.hub.Subscribers())
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
 	ev, err := s.big.hub.Apply(a)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -505,7 +520,7 @@ func (s *Server) bigScreenSettings(r *http.Request, cfg config.Config) map[strin
 			"donetick_token_set": m.DonetickToken != "", "pin_set": m.HasPIN(),
 		})
 	}
-	return map[string]any{
+	res := map[string]any{
 		"enabled":                     b.Enabled,
 		"title":                       b.Title,
 		"default_title":               config.DefaultBigScreenTitle,
@@ -540,6 +555,10 @@ func (s *Server) bigScreenSettings(r *http.Request, cfg config.Config) map[strin
 		"your_address_trusted":        wallClientTrusted(r, bigScreenNets(b)),
 		"displays":                    s.big.hub.Subscribers(),
 	}
+	for k, v := range frontSettings(b) {
+		res[k] = v
+	}
+	return res
 }
 
 func (s *Server) handleGetBigScreen(w http.ResponseWriter, r *http.Request) {
@@ -578,6 +597,7 @@ type bigScreenInput struct {
 	ShowUnassigned           *bool          `json:"show_unassigned"`
 	WallNets                 *string        `json:"wall_nets"`
 	NewspaperMinutes         *int           `json:"newspaper_minutes"`
+	frontInput
 }
 
 // memberInput is one person as the Admin panel sends them. A token or PIN
@@ -782,7 +802,7 @@ func (in bigScreenInput) apply(b *config.BigScreen) error {
 			*f.dst = *f.src
 		}
 	}
-	return nil
+	return in.frontInput.apply(b)
 }
 
 // badInput marks a save's validation failure (400, not 500).
@@ -894,6 +914,9 @@ func (s *Server) handleSaveBigScreen(w http.ResponseWriter, r *http.Request) {
 	if !cfg.BigScreen.Enabled {
 		// Close open displays' streams: the page now says it's off.
 		_, _ = s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "page"})
+	} else {
+		// The front page's words may have changed.
+		_, _ = s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "front"})
 	}
 	res["previous_version"] = prev
 	res["version"] = s.db.Version()

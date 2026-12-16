@@ -80,6 +80,23 @@ type BigScreen struct {
 	// NewspaperMinutes is how long the display sits untouched before it
 	// shows the newspaper; 0 never does.
 	NewspaperMinutes int
+
+	// The front page (see frontpage.go): the masthead title, the voice
+	// button's label, tonight's supper (a weekly plan and a one-night
+	// override), the countdown, the pinned notice and the weather spot.
+	MastheadTitle      string
+	VoiceButtonLabel   string
+	SupperWeek         [7]string // Sunday first
+	SupperOverrideDate string    // YYYY-MM-DD
+	SupperOverrideText string
+	CountdownMode      string // "auto" or "pinned"
+	CountdownTitle     string
+	CountdownDate      string // YYYY-MM-DD
+	NoticeText         string
+	WeatherLocation    string
+	WeatherLat         float64
+	WeatherLon         float64
+	WeatherUnit        string // "fahrenheit" or "celsius"
 }
 
 // Member is one person on the Big Screen's family roster.
@@ -125,7 +142,9 @@ const (
 // shown.
 func DefaultBigScreen() BigScreen {
 	return BigScreen{ShowCalendar: true, ShowPhotos: true, ShowMap: true, ShowTimers: true, ShowNote: true, ShowUnassigned: true,
-		WallNets: DefaultWallNets, NewspaperMinutes: DefaultNewspaperMinutes}
+		WallNets: DefaultWallNets, NewspaperMinutes: DefaultNewspaperMinutes,
+		MastheadTitle: DefaultMastheadTitle, VoiceButtonLabel: DefaultVoiceButtonLabel,
+		CountdownMode: CountdownAuto, WeatherUnit: WeatherFahrenheit}
 }
 
 // Clone returns a copy that shares nothing with b.
@@ -345,6 +364,9 @@ func (b BigScreen) validate() error {
 	}
 	if utf8.RuneCountInString(b.ImmichAlbum) > MaxTitleLen {
 		return fmt.Errorf("the Immich album is longer than %d characters", MaxTitleLen)
+	}
+	if err := b.validateFront(); err != nil {
+		return err
 	}
 	if clean, err := CleanMembers(b.Members); err != nil {
 		return err

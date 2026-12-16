@@ -2411,13 +2411,67 @@
       });
     }
 
+    // ---- The front page ----
+    var FRONT_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+    var today = "";
+    var wxFind = form.querySelector('[data-role="big-wx-find"]');
+    var wxPick = form.querySelector('[data-role="big-wx-pick"]');
+    var wxPickWrap = form.querySelector('[data-role="big-wx-pick-wrap"]');
+    var wxStatus = form.querySelector('[data-role="big-wx-status"]');
+    var countPinned = form.querySelector('[data-role="big-count-pinned"]');
+    var wxPlaces = [];
+    function syncCountdown() { countPinned.hidden = f.countdown_mode.value !== "pinned"; }
+    f.countdown_mode.addEventListener("change", syncCountdown);
+    form.querySelector('[data-role="big-supper-tonight"]').addEventListener("click", function () {
+      var d = new Date();
+      f.supper_override_date.value = today || (d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"));
+      f.supper_override_text.focus();
+    });
+    function usePlace(p) {
+      f.weather_location.value = p.label;
+      f.weather_lat.value = String(p.lat);
+      f.weather_lon.value = String(p.lon);
+      wxStatus.textContent = "Save Big Screen to use " + p.label + ".";
+    }
+    wxFind.addEventListener("click", function () {
+      var q = f.weather_location.value.trim();
+      if (!q) { wxStatus.textContent = "Type a town or city first."; f.weather_location.focus(); return; }
+      wxStatus.textContent = "Looking it up…";
+      wxFind.disabled = true;
+      fetch("/api/big-screen/weather/places?q=" + encodeURIComponent(q), { headers: { Accept: "application/json" } })
+        .then(function (r) {
+          if (r.status === 401) { reauth(); throw new Error(""); }
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || "The lookup didn’t work (" + r.status + ").");
+            return d;
+          });
+        })
+        .then(function (d) {
+          wxPlaces = d.places || [];
+          wxPick.textContent = "";
+          if (!wxPlaces.length) { wxPickWrap.hidden = true; wxStatus.textContent = "No place found by that name."; return; }
+          wxPlaces.forEach(function (p, i) {
+            var o = document.createElement("option");
+            o.value = String(i);
+            o.textContent = p.label;
+            wxPick.append(o);
+          });
+          wxPickWrap.hidden = wxPlaces.length < 2;
+          usePlace(wxPlaces[0]);
+        })
+        .catch(function (err) { if (err.message) wxStatus.textContent = err.message; })
+        .finally(function () { wxFind.disabled = false; });
+    });
+    wxPick.addEventListener("change", function () { var p = wxPlaces[parseInt(wxPick.value, 10)]; if (p) usePlace(p); });
+
     function hookText(set) {
       var origin = window.location.origin;
       hookExample.textContent = "curl -X POST " + origin + "/api/big-screen/voice/webhook \\\n" +
         "  -H 'Authorization: Bearer " + (set ? "<your token>" : "<generate a token first>") + "' \\\n" +
         "  -H 'Content-Type: application/json' \\\n" +
         "  -d '{\"action\":\"start_timer\",\"seconds\":300,\"label\":\"Pasta\"}'\n\n" +
-        "Actions: start_timer, cancel_timer, announce (text, seconds), refresh (target: tasks|calendar|map|page), voice_state (state)";
+        "Actions: start_timer, cancel_timer, announce (text, seconds), refresh (target: tasks|calendar|map|front|page), voice_state (state),\n" +
+        "tonight_supper (text), notice (text; \"\" clears it)";
       hookState.textContent = set ? "A webhook token is saved. Generating a new one replaces it." : "No token yet, so the webhook is off.";
       hookGenerate.textContent = set ? "Generate a new token" : "Generate token";
       hookClear.hidden = !set;
@@ -2449,6 +2503,26 @@
       f.map_config_json.value = d.map_config_json || "";
       f.wall_nets.value = d.wall_nets || "";
       f.newspaper_minutes.value = String(d.newspaper_minutes == null ? 10 : d.newspaper_minutes);
+      // The front page.
+      f.masthead_title.value = d.masthead_title || "";
+      f.masthead_title.placeholder = d.default_masthead_title || "THE DAILY DASHBOARD";
+      f.voice_button_label.value = d.voice_button_label || "";
+      f.voice_button_label.placeholder = d.default_voice_label || "Talk to AI";
+      FRONT_DAYS.forEach(function (day) { f["supper_" + day].value = (d.supper_week || {})[day] || ""; });
+      f.supper_override_text.value = d.supper_override_text || "";
+      f.supper_override_date.value = d.supper_override_date || "";
+      today = d.today || today;
+      f.countdown_mode.value = d.countdown_mode || "auto";
+      f.countdown_title.value = d.countdown_title || "";
+      f.countdown_date.value = d.countdown_date || "";
+      syncCountdown();
+      f.notice_text.value = d.notice_text || "";
+      f.weather_location.value = d.weather_location || "";
+      f.weather_lat.value = d.weather_lat ? String(d.weather_lat) : "";
+      f.weather_lon.value = d.weather_lon ? String(d.weather_lon) : "";
+      f.weather_unit.value = d.weather_unit || "fahrenheit";
+      wxPickWrap.hidden = true;
+      wxStatus.textContent = "";
       netsYou.textContent = d.your_address_trusted
         ? "This device is on a trusted network."
         : "This device isn’t on a trusted network, so the wall display only opens here while you’re signed in.";
@@ -2596,8 +2670,36 @@
         map_mode: f.map_mode.value,
         map_config_json: f.map_config_json.value.trim(),
         wall_nets: f.wall_nets.value.trim(),
-        newspaper_minutes: parseInt(f.newspaper_minutes.value, 10) || 0
+        newspaper_minutes: parseInt(f.newspaper_minutes.value, 10) || 0,
+        masthead_title: f.masthead_title.value.trim(),
+        voice_button_label: f.voice_button_label.value.trim(),
+        supper_week: FRONT_DAYS.reduce(function (o, day) { o[day] = f["supper_" + day].value.trim(); return o; }, {}),
+        supper_override_text: f.supper_override_text.value.trim(),
+        supper_override_date: f.supper_override_date.value,
+        countdown_mode: f.countdown_mode.value,
+        countdown_title: f.countdown_title.value.trim(),
+        countdown_date: f.countdown_date.value,
+        notice_text: f.notice_text.value,
+        weather_location: f.weather_location.value.trim(),
+        weather_lat: parseFloat(f.weather_lat.value) || 0,
+        weather_lon: parseFloat(f.weather_lon.value) || 0,
+        weather_unit: f.weather_unit.value
       };
+      if (body.supper_override_text && !body.supper_override_date) {
+        fail("Pick the day for tonight’s special (or tap Tonight).");
+        f.supper_override_date.focus();
+        return;
+      }
+      if (body.countdown_mode === "pinned" && (!body.countdown_title || !body.countdown_date)) {
+        fail("A pinned countdown needs an event name and a date.");
+        (body.countdown_title ? f.countdown_date : f.countdown_title).focus();
+        return;
+      }
+      if (body.weather_location && !body.weather_lat && !body.weather_lon) {
+        fail("Look the weather place up (or type its latitude and longitude).");
+        f.weather_location.focus();
+        return;
+      }
       Object.keys(tokens).forEach(function (k) {
         var v = f[k].value.trim();
         if (v) body[k] = v;

@@ -49,7 +49,8 @@ type Action struct {
 	ID      string  `json:"id,omitempty"`
 	// announce: Text, shown for Seconds (DefaultAnnounce when 0).
 	Text string `json:"text,omitempty"`
-	// refresh: Target is "tasks" (default), "calendar", "map" or "page".
+	// refresh: Target is "tasks" (default), "calendar", "map", "front"
+	// (the front page's words) or "page".
 	Target string `json:"target,omitempty"`
 	// voice_state: State is one of VoiceStates.
 	State string `json:"state,omitempty"`
@@ -212,8 +213,8 @@ func (h *Hub) Apply(a Action) (Event, error) {
 		if target == "" {
 			target = "tasks"
 		}
-		if target != "tasks" && target != "page" && target != "calendar" && target != "map" {
-			return ev, invalid("refresh target must be \"tasks\", \"calendar\", \"map\" or \"page\"")
+		if target != "tasks" && target != "page" && target != "calendar" && target != "map" && target != "front" {
+			return ev, invalid("refresh target must be \"tasks\", \"calendar\", \"map\", \"front\" or \"page\"")
 		}
 		ev.Type, ev.Target = "refresh", target
 	case "voice_state", "state":
@@ -224,7 +225,7 @@ func (h *Hub) Apply(a Action) (Event, error) {
 		h.state = state
 		ev.Type, ev.State = "voice_state", state
 	default:
-		return ev, invalid("unknown action %q (use start_timer, cancel_timer, announce, refresh or voice_state)", a.Action)
+		return ev, invalid("unknown action %q (use start_timer, cancel_timer, announce, refresh, voice_state, tonight_supper or notice)", a.Action)
 	}
 	h.broadcastLocked(encode(ev))
 	return ev, nil

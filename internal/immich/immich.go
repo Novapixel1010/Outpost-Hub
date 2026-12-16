@@ -255,6 +255,40 @@ func OfTheDay(photos []Photo, album, day string) Photo {
 	return photos[h.Sum64()%uint64(len(photos))]
 }
 
+// YearsAgo is how many years ago p was taken on today's date (month and
+// day), or 0 when it wasn't taken on this day in an earlier year.
+func YearsAgo(p Photo, today time.Time) int {
+	if p.Taken.IsZero() || p.Taken.Month() != today.Month() || p.Taken.Day() != today.Day() {
+		return 0
+	}
+	if n := today.Year() - p.Taken.Year(); n > 0 {
+		return n
+	}
+	return 0
+}
+
+// Memory picks a photo taken on this day in an earlier year, the most
+// recent year first (several from that year: one per day, like
+// OfTheDay). ok is false when the album has none.
+func Memory(photos []Photo, album string, today time.Time) (Photo, bool) {
+	best := 0
+	var pick []Photo
+	for _, p := range photos {
+		n := YearsAgo(p, today)
+		switch {
+		case n == 0:
+		case best == 0 || n < best:
+			best, pick = n, []Photo{p}
+		case n == best:
+			pick = append(pick, p)
+		}
+	}
+	if len(pick) == 0 {
+		return Photo{}, false
+	}
+	return OfTheDay(pick, album, today.Format("2006-01-02")), true
+}
+
 // Preview fetches a photo's preview-sized image.
 func (c Client) Preview(ctx context.Context, id string) (Image, error) {
 	b, ct, err := c.do(ctx, http.MethodGet, "/assets/"+url.PathEscape(id)+"/thumbnail?size=preview", nil, MaxImage)

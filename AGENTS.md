@@ -11,9 +11,11 @@ Outpost Hub is a self-hosted home dashboard. It discovers the services
 behind a Caddy reverse proxy (through Caddy's Admin API) and shows them as
 cards, with optional add-ons (Donetick chores, a Time & Date card with
 calendar sync, Linkding bookmark search, Tabs). It also has a `/big-screen`
-family wall display: chores and a people board from Donetick, a calendar
-(BeaconCal plus events added on the wall), timers, a handwritten note,
-an Immich picture of the day, a newspaper screen, and a voice assistant.
+family wall display laid out as a newspaper front page: weather, a
+masthead and clock, an Immich photo from this day in years past, the day
+ahead (BeaconCal plus events added on the wall), a chore report from
+Donetick, tonight's supper, a countdown and a pinned notice, plus timers,
+a handwritten note, the Home Map, an idle newspaper, and a voice assistant.
 
 It is **one Go binary**: Go `net/http`, Go `html/template` pages, vanilla
 JS and CSS, and SQLite through `modernc.org/sqlite` (pure Go, no CGO).
@@ -62,6 +64,7 @@ These have been asked for explicitly. Don't break them.
 cmd/server/main.go        flags/env, opens config + store, starts the server
 internal/config/          the Config types, validation, config.toml parsing
   config.go, cards.go, tabs.go, riveloop.go, bigscreen.go (BigScreen, Member)
+  frontpage.go            front page settings, TonightSupper, ResolveCountdown
   store.go                config.toml file store (read-only seed source)
 internal/store/           SQLite: schema, migrations, load/save, backup, restore
   store.go                schema (CREATE TABLEs), ALTER list, load*/write*
@@ -77,6 +80,8 @@ internal/server/          HTTP handlers; routes are in server.go New()
   bigscreen_more.go       timers, note, photo of the day
   bigscreen_map.go        Home Map: floors (Admin), pins (Edit Pins)
   bigscreen_ha.go         Home Assistant lights list, candle toggle, live sync
+  bigscreen_front.go      front page: /front (supper, countdown, notice, weather),
+                          Open-Meteo cache, place lookup, webhook supper/notice
   wallnets.go             trusted-network fence for the wall
 internal/service/         Caddy discovery -> cards, layout, tabs
 internal/caddy/           Caddy Admin API client
@@ -85,6 +90,7 @@ internal/beaconcal/       BeaconCal client (read, write, access check)
 internal/calendar/        calendar providers: BeaconCal, Local (wall), Combined
 internal/immich/          Immich client (albums, picture of the day)
 internal/homeassistant/   Home Assistant client (light.* states, turn_on/off)
+internal/weather/         Open-Meteo client (current weather, high/low, geocoding)
 internal/floorplan/       floor SVG sanitizer (allowlist of shapes and text)
 internal/linkding/        Linkding search client
 internal/bigscreen/       Big Screen SSE hub (timers, announcements) and note ops
@@ -92,7 +98,8 @@ internal/auth/            admin sign-in, sessions, client keys, rate limits
 internal/icons/           custom icon uploads (resized to 96×96)
 web/templates/            index.html (dashboard + Admin), big-screen.html
 web/static/               app.js, edit.js (Admin + Edit mode), addons.js,
-                          big-screen.js/.css, big-screen-map.js/.css (the
+                          big-screen.js/.css, big-screen-front.css (the
+                          newspaper layout), big-screen-map.js/.css (the
                           Home Map), style.css, motion.js, snow.js
 web/themes/, web/rive/    built-in CSS themes and Rive animation files
 tools/rivgen/             generator for the built-in .riv files
@@ -134,7 +141,7 @@ docker/                   Dockerfile and compose.yaml
   to backup/restore deliberately.
 - **Big Screen live updates.** `internal/bigscreen.Hub` fans out
   Server-Sent Events (`/api/big-screen/events`). Call
-  `s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "tasks"|"calendar"|"map"|"page"})`
+  `s.big.hub.Apply(bigscreen.Action{Action: "refresh", Target: "tasks"|"calendar"|"map"|"front"|"page"})`
   after a change so every display reloads that part.
 - **Caching.** Donetick lists are cached per token (30 s), the people
   board 30 s, the calendar 60 s, and BeaconCal has its own cache. Call the
@@ -168,6 +175,23 @@ docker/                   Dockerfile and compose.yaml
 - The non-destructive access check is `DELETE /api/v1/events/0`: 400 for
   a write key, 403 `read_only_key` for a read-only key, 405 for an old
   BeaconCal.
+
+## Front page facts
+
+- The wall's words come from `GET /api/big-screen/front`; the photo,
+  calendar and chores from their own endpoints. Rules live in pure
+  helpers in `internal/config/frontpage.go` (`TonightSupper`,
+  `ResolveCountdown`, `CountdownTitle`, `DaysUntil`), unit-tested there.
+- Supper: tonight's override only on its own date, else the weekly menu
+  (Sunday first, stored as JSON), else "No supper planned yet".
+- Countdown: pinned wins while its date is today or later; otherwise the
+  nearest `#countdown`/`#milestone` calendar event (two `calendar.MaxRange`
+  windows ahead). The tag is stripped from the title.
+- Weather: Open-Meteo, no key, cached 15 min (5 min after an error);
+  `OUTPOST_OPEN_METEO_URL` / `OUTPOST_OPEN_METEO_GEOCODING_URL` point at a
+  self-hosted one (or a fake in E2E tests).
+- The voice webhook's `tonight_supper` and `notice` write settings through
+  `db.Update` and broadcast `refresh` → `front`.
 
 ## Home Assistant facts
 
